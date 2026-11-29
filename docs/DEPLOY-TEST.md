@@ -17,6 +17,12 @@
 | 管理端 | `127.0.0.1:8788`，由前置反代对外 |
 | 备份 | 同目录 `durlinks-server.bak.<时间戳>`，保留最近 5 份 |
 
+> **反代必配**：只要前面有 Nginx / Lucky / Caddy 等代理，必须在 `durlinks.env` 里设置
+> `DURLINKS_BEHIND_PROXY=true`。v1.8.27 起 `BehindProxy=false` 时**一律不信任** `X-Real-IP` /
+> `X-Forwarded-For`，投稿 IP 会记成 `127.0.0.1`，导致「每 IP 每小时 10 批」限流和 IP 提交排行全部失效。
+> 未显式配置 `DURLINKS_TRUSTED_PROXIES` 时只信任回环地址（适用于代理与本服务同机）；前置代理必须
+> **覆盖**而不是追加这两个头，否则客户端可伪造 IP 绕过限流。
+
 ## 一键部署
 
 ```bash
