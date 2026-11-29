@@ -204,7 +204,7 @@ func nullableInt(v sql.NullInt64) *int {
 
 // ---------- 建表与迁移 ----------
 
-// Init 建表（幂等）、补列、回填字典、种子数据。等价于 EnsureCreated + SchemaUpgrader + DbInitializer。
+// Init creates tables (idempotent), adds missing columns, backfills dictionaries, and seeds defaults.
 func (d *DB) Init(logf func(string, ...any)) error {
 	for _, stmt := range d.schemaStatements() {
 		if _, err := d.sql.Exec(stmt); err != nil {
@@ -440,7 +440,7 @@ func (d *DB) execArgs(sqlText string, args ...any) {
 	_, _ = d.sql.Exec(d.Rebind(sqlText), args...)
 }
 
-// migrate 补齐老库缺的列/表，等价于 SchemaUpgrader。
+// migrate adds missing columns and tables to legacy databases.
 func (d *DB) migrate() error {
 	// TokenVersion：改密码后作废旧 JWT 用
 	if !d.columnExists("Users", "TokenVersion") {

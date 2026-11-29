@@ -1,37 +1,39 @@
-# Durlinks · 链接仓库
+# Durlinks · Link Repository
 
-把散落在浏览器书签、聊天记录、Excel 里的链接收进一个自己的仓库：**用户端免登录搜索，管理端集中整理**。数据完全在自己手里，支持 SQLite / PostgreSQL 双后端，**单个 Go 二进制**同时提供用户端（8789）与管理端（8788）。
+[README_zh.md](README_zh.md)
 
-- 用户端：关键词 / 分组 / 平台 / 标签 / 来源筛选，卡片式布局，手机可用
-- 管理端：链接增删改、发布库、分组标签、Excel 批量导入、AI 补料（摘要 + 标签）、用户与 MFA
-- 部署：**无运行时依赖**，编译出一个二进制丢到 Linux / Windows 机器上就能跑
-- 默认管理员：**`admin`**；初始口令首次启动时随机生成，见启动日志或 `data/admin-initial-password.txt`
+Durlinks collects links scattered across browser bookmarks, chat history, and Excel files into one self-hosted repository. The public site is read-only and needs no login; the admin console centralizes curation. Data stays in your own database. A single Go binary serves both the public port (`8789`) and the admin port (`8788`), backed by SQLite or PostgreSQL.
 
-> 版本 v1.8.27 · 用户端与管理端均由 Go 服务端直接渲染（`Web.Mode=go`、`Web.AdminMode=go`），不依赖静态站产物。
+- Public: keyword, group, platform, tag, and source filters; card layout; mobile-friendly
+- Admin: link CRUD, publishing libraries, category dictionaries, Excel import, AI enrichment, users, and MFA
+- Deployment: no runtime dependency; build one binary and run it on Linux or Windows
+- Default admin account: `admin`; the initial password is generated on first start and written to `data/admin-initial-password.txt`
+
+> Version v1.8.27 · Both ports are rendered directly by the Go server (`Web.Mode=go`, `Web.AdminMode=go`); no separate static site is required.
 
 ---
 
-## 一、快速开始（3 分钟）
+## 1. Quick start
 
-### 1. 编译
+### 1.1 Build
 
-需要 Go 1.27+（仓库 `go.mod` 指定；Go 会自动下载对应 toolchain）。
+Go 1.27+ is required (see `go.mod`; the toolchain is downloaded automatically).
 
 ```bash
-# 本机平台编译：Linux/macOS 产物 run/durlinks-server，Windows 为 run/durlinks-server.exe
+# Host platform: Linux/macOS -> run/durlinks-server, Windows -> run/durlinks-server.exe
 bash deploy/go/build-local.sh
 ```
 
-要部署到 Linux 服务器，用交叉编译脚本（产物是静态二进制，拷过去就能跑）：
+For a Linux server, cross-compile a static binary:
 
 ```bash
-bash deploy/go/build-linux.sh          # amd64，产物 dist/durlinks-server-linux-amd64
-bash deploy/go/build-linux.sh arm64    # ARM 服务器
+bash deploy/go/build-linux.sh          # amd64 -> dist/durlinks-server-linux-amd64
+bash deploy/go/build-linux.sh arm64    # ARM servers
 ```
 
-### 2. 配置（可跳过）
+### 1.2 Configure (optional)
 
-**首次启动时如果没有 `appsettings.json`，程序会自动生成一份并写入 48 位随机 JWT 密钥**，所以解压就能直接跑。只有要改端口、放开局域网访问时才需要编辑它：
+On first start, if `appsettings.json` is absent, the program creates one with a random 48-character JWT secret. Edit it only if you need custom ports or LAN access:
 
 ```json
 {
@@ -39,115 +41,113 @@ bash deploy/go/build-linux.sh arm64    # ARM 服务器
   "Kestrel": { "Host": "0.0.0.0" },
   "Ports": { "Public": 8789, "Admin": 8788 },
   "Web": { "Mode": "go", "AdminMode": "go" },
-  "Jwt": { "Secret": "首次启动自动填入的随机串" }
+  "Jwt": { "Secret": "randomly generated on first start" }
 }
 ```
 
-- 想自己指定密钥：`openssl rand -base64 48`，填进 `Jwt:Secret`（≥32 位；写短了程序会报错而不是悄悄替换）
-- 对外开放把 `Kestrel:Host` 改成 `0.0.0.0`（更推荐只绑本地、用反代暴露）
-- 配置文件用记事本存成 UTF-8 带 BOM 也能读
-- 所有配置项都能用环境变量覆盖，见第三节
-- `appsettings.example.json` 只是参考模板，改它不会被读取
+- To set your own secret: `openssl rand -base64 48`; use at least 32 characters.
+- To listen publicly, set `Kestrel:Host` to `0.0.0.0` (binding locally behind a reverse proxy is preferred).
+- UTF-8 with BOM is accepted for configuration files.
+- Every setting can be overridden by an environment variable (see section 3).
+- `appsettings.example.json` is a reference only; it is not loaded.
 
-### 3. 启动
+### 1.3 Run
 
 ```bash
 cd run
-./durlinks-server          # Windows：durlinks-server.exe
+./durlinks-server          # Windows: durlinks-server.exe
 ```
 
-Windows 发布包更省事：解压后**双击 `start.bat`**，服务启动约 1 秒后转入后台，**关闭窗口不影响运行**；停止服务双击 `stop.bat`。要盯着日志调试就用 `start.bat fg`（前台模式，关窗口即停）。
+Windows release package: unzip and double-click `start.bat`. The service starts in about one second and detaches from the console; closing the window does not stop it. Use `stop.bat` to stop it, or `start.bat fg` for foreground debugging.
 
-- 用户端：<http://localhost:8789>（免登录）
-- 管理端：<http://localhost:8788> → 账号 `admin`，密码见首次启动日志（或 `data/admin-initial-password.txt`）
-- 数据库：`data/durlinks.db`（SQLite，首次启动自动建库并写入默认管理员）
-- 首次启动会打印「已生成随机 JWT 密钥并写入 …」，生成的 `appsettings.json` 相当于密钥文件，别外传
-- 想自定初始口令就设 `DURLINKS_ADMIN_PASSWORD`；不设则随机生成并落盘
-- Windows 后台模式的日志写在 `logs/server.log`（窗口关掉后唯一能看到日志的地方）
+- Public site: <http://localhost:8789> (no login)
+- Admin console: <http://localhost:8788> — account `admin`, password from the startup log or `data/admin-initial-password.txt`
+- Database: `data/durlinks.db` (SQLite, created on first start)
+- The generated `appsettings.json` contains the JWT secret; treat it as a key file.
+- Set `DURLINKS_ADMIN_PASSWORD` to provide the initial password yourself; otherwise a random one is generated and written to disk.
+- Windows background logs: `logs/server.log`
 
-看到两个端口都起来就完事了。不需要额外运行时，也不需要静态站目录。
+Once both ports are up, no additional runtime or static site directory is needed.
 
 ---
 
-## 二、目录结构
+## 2. Repository layout
 
-| 路径 | 说明 |
+| Path | Purpose |
 |---|---|
-| `src/Durlinks.GoServer` | **全部**：Go 服务端，单二进制，SSR 用户端 + 管理端 |
-| `web/` · `webadmin/` | Go 服务端内嵌的前端模板与静态资源（`go:embed`，位于 `src/Durlinks.GoServer/` 下） |
-| `deploy/go/` | Go 构建与本地启动脚本 |
-| `deploy/windows/` | Windows 一键启动脚本（GBK/ANSI 编码，含端口守卫） |
-| `deploy/` | Go 版 Dockerfile / Compose / systemd 单元 |
-| `docs/` | 数据库配置、版本记录 |
+| `src/Durlinks.GoServer` | Complete Go server: single binary, server-rendered public site and admin console |
+| `web/`, `webadmin/` | Embedded templates and static assets under `src/Durlinks.GoServer/` (`go:embed`) |
+| `deploy/go/` | Build and local-start scripts |
+| `deploy/windows/` | Windows start/stop scripts |
+| `deploy/` | Dockerfile, Compose files, and systemd unit |
+| `docs/` | Database notes, deployment notes, and version history |
 
-
-技术栈：Go · `net/http` + `html/template` + `go:embed` · SQLite（modernc）/ PostgreSQL（pgx）· JWT + 口令哈希。
+Stack: Go · `net/http` + `html/template` + `go:embed` · SQLite (modernc) / PostgreSQL (pgx) · JWT and password hashing.
 
 ---
 
-## 三、配置项
+## 3. Configuration
 
-配置文件：`appsettings.json`（放在二进制同目录），环境变量优先级更高。
+Configuration file: `appsettings.json` next to the binary. Environment variables take precedence.
 
-| JSON 键 | 环境变量 | 默认 | 说明 |
+| JSON key | Environment variable | Default | Purpose |
 |---|---|---|---|
-| `Database:Provider` | `DURLINKS_DB_PROVIDER` | `sqlite` | `sqlite` 或 `postgres` |
-| `Database:Path` | `DURLINKS_DB_PATH` | `data/durlinks.db` | SQLite 路径（相对程序目录） |
-| `ConnectionStrings:Postgres` | `DURLINKS_POSTGRES` | — | PostgreSQL 连接串；`postgres://…` 与 `Host=x;Port=5432;…` 两种写法都支持 |
-| `Kestrel:Host` | `DURLINKS_HOST` | `localhost` | 对外服务设 `0.0.0.0` |
-| `Ports:Public` / `Ports:Admin` | `DURLINKS_PORT_PUBLIC` / `DURLINKS_PORT_ADMIN` | `8789` / `8788` | 用户端 / 管理端端口 |
-| `Jwt:Secret` | `DURLINKS_JWT_SECRET` | 自动生成 48 位随机串 | 生产建议自行指定 ≥32 位随机串 |
-| `Web:Mode` / `Web:AdminMode` | — | `go` | `go`=服务端渲染；`static`=托管旧静态站 |
-| `Security:BehindProxy` | — | `false` | 反代后信任 `X-Forwarded-Proto` |
-| `Security:CookieSecure` | — | 自动 | 强制下发 Secure cookie（HTTPS 场景） |
-| `DURLINKS_ADMIN_PASSWORD` | 同左 | 首次启动随机生成 | 仅首次建库生效；不设时写入 `data/admin-initial-password.txt` |
+| `Database:Provider` | `DURLINKS_DB_PROVIDER` | `sqlite` | `sqlite` or `postgres` |
+| `Database:Path` | `DURLINKS_DB_PATH` | `data/durlinks.db` | SQLite path relative to the base directory |
+| `ConnectionStrings:Postgres` | `DURLINKS_POSTGRES` | — | PostgreSQL DSN; both `postgres://…` and `Host=x;Port=5432;…` forms are supported |
+| `Kestrel:Host` | `DURLINKS_HOST` | `localhost` | Set to `0.0.0.0` for public binding |
+| `Ports:Public` / `Ports:Admin` | `DURLINKS_PORT_PUBLIC` / `DURLINKS_PORT_ADMIN` | `8789` / `8788` | Public and admin ports |
+| `Jwt:Secret` | `DURLINKS_JWT_SECRET` | random 48 chars | Use at least 32 random characters in production |
+| `Web:Mode` / `Web:AdminMode` | — | `go` | `go` = server-rendered; `static` = legacy static site |
+| `Security:BehindProxy` | — | `false` | Trust `X-Forwarded-Proto` behind a reverse proxy |
+| `Security:CookieSecure` | — | auto | Force Secure cookie over HTTPS |
+| `DURLINKS_ADMIN_PASSWORD` | same | random on first start | Only used when the database is first created |
 
 ---
 
-## 四、部署方式
+## 4. Deployment
 
-### 4.1 Linux 二进制 + systemd（推荐单机）
+### 4.1 Linux binary with systemd
 
 ```bash
-# 1) 交叉编译（在开发机执行；产物是 Linux 静态二进制，约 21MB，目标机不需要装 Go）
+# 1) Cross-compile on the development machine
 bash deploy/go/build-linux.sh              # amd64
-bash deploy/go/build-linux.sh arm64        # ARM 服务器
+bash deploy/go/build-linux.sh arm64        # ARM
 
-# 2) 服务用户与目录（SQLite 要写 data/，不能用 nobody）
+# 2) Service user and directories
 sudo useradd -r -s /usr/sbin/nologin durlinks 2>/dev/null || true
 sudo mkdir -p /opt/durlinks/app /opt/durlinks/data
 sudo install -m 0755 dist/durlinks-server-linux-amd64 /opt/durlinks/app/durlinks-server
 sudo chown -R durlinks:durlinks /opt/durlinks
 
-# 3) 配置：放二进制同目录，程序启动时自动读 appsettings.json
+# 3) Configuration
 sudo tee /opt/durlinks/app/appsettings.json >/dev/null <<'EOF'
 {
   "Database": { "Provider": "sqlite", "Path": "/opt/durlinks/data/durlinks.db" },
   "Kestrel": { "Host": "0.0.0.0" },
   "Ports": { "Public": 8789, "Admin": 8788 },
   "Web": { "Mode": "go", "AdminMode": "go" },
-  "Jwt": { "Secret": "换成 openssl rand -base64 48 的输出" }
+  "Jwt": { "Secret": "paste-the-output-of-openssl-rand-base64-48" }
 }
 EOF
 sudo chown durlinks:durlinks /opt/durlinks/app/appsettings.json
 sudo chmod 600 /opt/durlinks/app/appsettings.json
 
-# 4) systemd（单元文件仓库里现成的：deploy/durlinks.service）
+# 4) systemd
 sudo cp deploy/durlinks.service /etc/systemd/system/durlinks.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now durlinks
 sudo systemctl status durlinks --no-pager
 ```
 
-要点：
+Notes:
 
-- **JWT 密钥必须 ≥32 位**，否则生产模式直接拒绝启动（含 `CHANGE_ME`、`dev-` 占位符也会被拒）；只做本地调试可设 `DURLINKS_ENV=development`。
-- 用 PostgreSQL：`Database.Provider` 改 `postgres`，再加 `"ConnectionStrings": { "Postgres": "Host=...;Port=5432;Database=durlinks;Username=durlinks;Password=..." }`；也可以完全走环境变量（见 4.4）。
-- 不想用配置文件，就在 unit 里加 `EnvironmentFile=/etc/durlinks/durlinks.env`，键值统一用 `DURLINKS_*`。
-- **导入模板已内置进二进制**，不用再往服务器拷 xlsx；要自定义就放 `/opt/durlinks/app/templates/导入模板.xlsx` 覆盖。
-- 升级 = 换 `/opt/durlinks/app/durlinks-server` + `sudo systemctl restart durlinks`；数据始终在 `/opt/durlinks/data/`。
+- JWT secret must be at least 32 characters; placeholder values containing `CHANGE_ME` or starting with `dev-` are rejected in production.
+- For PostgreSQL, set `Database.Provider` to `postgres` and add `ConnectionStrings:Postgres`.
+- The import template is embedded in the binary; no extra xlsx upload is needed.
+- Upgrade = replace the binary and `sudo systemctl restart durlinks`; data stays under `/opt/durlinks/data/`.
 
-日常增量更新（交叉编译 → SFTP 推送 → sha256 校验 → 原子替换 → 重启 → 探活 → 失败自动回滚）用一条命令，详见 [`docs/DEPLOY-TEST.md`](docs/DEPLOY-TEST.md)：
+Incremental deployment (build → SFTP → sha256 check → atomic replace → restart → health check → rollback) is documented in `docs/DEPLOY-TEST.md`.
 
 ```bash
 bash deploy/go/build-linux.sh amd64 && python deploy/go/remote_deploy.py \
@@ -155,58 +155,47 @@ bash deploy/go/build-linux.sh amd64 && python deploy/go/remote_deploy.py \
   --remote-dir /opt/durlinks-go --health http://127.0.0.1:8789/
 ```
 
-（凭据从根目录 `secrets.env` 读取，不入库；Git Bash 下路径参数前加 `MSYS_NO_PATHCONV=1`。）
+Credentials are read from root-level `secrets.env`, which is not committed.
 
-防火墙只放行反代机器；直接暴露时放行 8789/8788，但**管理端 8788 不要裸露公网**。
+### 4.2 Windows one-click start
 
-### 4.2 Windows 一键启动
-
-`deploy/windows/` 下脚本已处理 GBK 编码与端口占用（重复启动不会报「绑定端口失败」）：
+Scripts under `deploy/windows/` handle GBK encoding and port checks:
 
 ```
-deploy\windows\start.bat             :: 前台启动，Ctrl+C 停止
-deploy\windows\start-background.bat  :: 后台启动
-deploy\windows\stop.bat              :: 停止
+deploy\windows\start.bat             :: foreground, Ctrl+C to stop
+deploy\windows\start-background.bat  :: background
+deploy\windows\stop.bat              :: stop
 ```
 
-工作方式：构建 `run/durlinks-server.exe` → 双击 `start.bat` → 访问 <http://localhost:8788>。
-脚本会检查 8788/8789 是否已被本项目占用；被别的程序占用会拒绝启动，`-force` 只结束本项目的进程。
+Build `run/durlinks-server.exe`, double-click `start.bat`, then open <http://localhost:8788>.
 
-### 4.3 Docker Compose（PostgreSQL）
-
-仓库自带 Go 版 Dockerfile（`deploy/Dockerfile`，多阶段构建，最终镜像只有单个二进制 + CA 证书），开箱即用：
+### 4.3 Docker Compose
 
 ```bash
-# SQLite 单机：JWT 密钥必须≥32 位，直接一条命令起
 JWT_SECRET="$(openssl rand -base64 48)" \
   docker compose -f deploy/docker-compose.yml up -d --build
 
-# PostgreSQL 生产：先 cp deploy/.env.example deploy/.env，改 PG_PASSWORD / JWT_SECRET，再起
+# PostgreSQL production: copy deploy/.env.example to deploy/.env and set PG_PASSWORD / JWT_SECRET
 docker compose -f deploy/docker-compose.prod.yml up -d
-
-# 或单独构建镜像
-docker build -f deploy/Dockerfile -t durlinks-demo:latest .
 ```
 
-Compose 文件在 `deploy/` 下，**要在仓库根目录执行**（构建上下文是仓库根）。
+Run Compose from the repository root; the build context is the repository root.
 
-Go 服务端直接渲染两个端口，不需要 nginx / 静态站容器。环境变量方式与 4.4 相同。
-
-### 4.4 纯环境变量启动（容器 / 无配置文件场景）
+### 4.4 Environment-only start
 
 ```bash
 DURLINKS_DB_PROVIDER=postgres \
 DURLINKS_POSTGRES="Host=db;Port=5432;Database=durlinks;Username=durlinks;Password=xxx" \
 DURLINKS_HOST=0.0.0.0 \
-DURLINKS_JWT_SECRET="至少32位随机串" \
+DURLINKS_JWT_SECRET="<at-least-32-random-chars>" \
 ./durlinks-server
 ```
 
-SQLite 场景更简单，什么都不设，二进制同目录放个 `data/` 就能跑。
+For SQLite, no variables are required; a `data/` directory next to the binary is enough.
 
-### 4.5 反向代理与 HTTPS
+### 4.5 Reverse proxy and HTTPS
 
-两个域名分别指向两个端口：
+Point two hostnames at the two ports:
 
 ```nginx
 server {
@@ -215,8 +204,7 @@ server {
     location / {
         proxy_pass http://127.0.0.1:8789;
         proxy_set_header Host $host;
-        # 投稿限流与「IP 提交排行」靠这两个头取真实 IP：
-        # 必须用 $remote_addr 覆盖，不能写成 $proxy_add_x_forwarded_for（那样客户端能自己伪造）
+        # Override with $remote_addr; never append with $proxy_add_x_forwarded_for.
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
     }
@@ -233,102 +221,93 @@ server {
 }
 ```
 
-- 单域名：`/` 转 8789，`/console/` 转 8788
-- Caddy：`links.example.com { reverse_proxy 127.0.0.1:8789 }`（默认已带 `X-Forwarded-For`）
-- 反代后若登录态异常，在配置里打开 `Security:BehindProxy=true`
-- **真实 IP 前提**：服务端只在 `RemoteAddr` 是回环 / 内网地址时才信 `X-Real-IP`、`X-Forwarded-For` 首段，并要求反代**覆盖**这两个头。若反代只是追加（`$proxy_add_x_forwarded_for`），投稿者可以自己塞一个假 IP 绕过「每 IP 每小时 10 批」。
+Single hostname: proxy `/` to 8789 and `/console/` to 8788. Set `Security:BehindProxy=true` if the login state behaves incorrectly behind a proxy. The proxy must overwrite `X-Real-IP` and `X-Forwarded-For`; otherwise clients can spoof the IP used for submission rate limits.
 
 ---
 
-## 五、数据库
+## 5. Database
 
-- **SQLite（默认）**：零依赖，备份就是拷 `durlinks.db`
-- **PostgreSQL（多人）**：`Database:Provider=postgres` + `ConnectionStrings:Postgres`
-
-初始化 PostgreSQL：
+- SQLite (default): zero dependencies; back up by copying `durlinks.db`.
+- PostgreSQL (multi-user): set `Database:Provider=postgres` and `ConnectionStrings:Postgres`.
 
 ```sql
-CREATE USER durlinks WITH PASSWORD '换成强口令';
+CREATE USER durlinks WITH PASSWORD '<strong-password>';
 CREATE DATABASE durlinks OWNER durlinks;
 ```
 
-切换后端不会自动搬数据；用管理端「导出数据包 / 导出 Excel」迁移。表结构由服务端幂等升级。
+Switching providers does not migrate data automatically; use the admin export/import features. Schema upgrades are idempotent. See `docs/DATABASE.md`.
 
 ---
 
-## 六、备份 / 恢复
-
-Go 单二进制部署没有独立的静态站目录，备份很简单：
+## 6. Backup and restore
 
 ```bash
-# SQLite：停服后直接拷数据库文件
+# SQLite
 cp /opt/durlinks/data/durlinks.db /backup/durlinks-$(date +%F).db
 
-# PostgreSQL：pg_dump
+# PostgreSQL
 pg_dump -U durlinks -Fc durlinks > durlinks-$(date +%F).dump
 
-# 连同运行配置一起留存
+# Keep the configuration as well
 cp /opt/durlinks/app/appsettings.json /backup/
 ```
 
-恢复时反向操作：放回数据库文件 / `pg_restore` 导入，再把 `appsettings.json` 放回程序目录，重启服务。
-
-跨机器换系统时用管理端「导出数据包」拿到 zip（含链接、发布库、统计），在新机导入即可。数据库配置详见 [`docs/DATABASE.md`](docs/DATABASE.md)。
+Restore by putting the database back (or `pg_restore`) and replacing `appsettings.json`, then restart the service. The admin package export produces a zip with links, libraries, and statistics for cross-machine migration.
 
 ---
 
-## 七、Excel 导入
+## 7. Excel import
 
-模板：管理端「导入 Excel」弹窗里的 **↓ 下载导入模板** 直接下载（模板已内置进二进制，部署时不用再额外带文件；要自定义就放 `templates/导入模板.xlsx` 覆盖）。
+Download the template from the admin console's **Import Excel** dialog. The template is embedded in the binary; place a custom `templates/导入模板.xlsx` next to the binary to override it.
 
-13 列：序号 / 链接形式 / 分类 / 名称 / 链接 / 提取码 / 网盘过期时间 / 平台 / 版本 / 附属链接 / 标签 / 备注 / AI摘要。
+Columns: sequence / link type / category / title / URL / extraction code / netdisk expiry / platform / version / sub-links / tags / remarks / AI summary.
 
-- 序号、AI摘要自动生成，不用填
-- 添加时间不再出现在模板里：新建或导入时由服务端写入入库时间
-- 只有「网盘」才填提取码与过期时间
-- 「下载直链」必填平台
-- 大文件（数万行）后台导入，关掉弹窗进度也不丢
-
----
-
-## 八、安全清单（部署后务必做）
-
-1. 登录管理端，**立刻修改 admin 密码**（账号设置 → 修改密码），并删除 `data/admin-initial-password.txt`
-2. 换掉 `Jwt:Secret`，不要用示例值
-3. 数据库使用强口令，且只监听本机/内网
-4. 管理端口 8788 不要直接暴露公网；必须暴露时加反代鉴权或 IP 白名单
-5. 建议给 admin 开启 MFA（账号设置 → 两步验证）
-6. `secrets.env`、`appsettings.json`、数据库文件不要提交到 Git
-7. 投稿限流依赖真实 IP：反代必须**覆盖** `X-Real-IP` / `X-Forwarded-For`（见 4.5），否则限流形同虚设
-8. 通知里的钉钉 webhook、SMTP 密码存库为明文，备份文件请当敏感数据处理；界面只会回显 `********`
+- Sequence and AI summary are generated automatically.
+- Added time is written by the server; it is not part of the template.
+- Extraction code and expiry apply only to netdisk links.
+- Direct-download links require a platform.
+- Large imports run in the background and keep progress after closing the dialog.
 
 ---
 
-## 九、常见问题
+## 8. Security checklist
 
-**绑定端口失败**：程序已在运行，或有别的程序占了 8788/8789。Windows 用 `deploy/windows/stop.bat` 停掉，或 `start.bat -force` 只结束本项目进程。
-
-**改了 CSS/JS 没生效**：前端资源是 `go:embed` 编进二进制的，必须重新编译（`bash deploy/go/build-local.sh`）并重启进程，光改源文件没用。
-
-**管理端能登录但接口 401**：令牌失效或前后端版本不匹配，重新登录；仍是 401 则重新编译部署。
-
-**登录页白屏**：不要再用旧静态站目录，服务端直接渲染模式下用户端/管理端由 Go 生成。
-
-**导入报时间格式错误**：新版本已修复（Excel 时间按 +08:00 转 UTC），旧库请重新导入。
+1. Change the `admin` password immediately and delete `data/admin-initial-password.txt`.
+2. Replace the generated JWT secret with your own strong value.
+3. Use a strong database password and bind the database to localhost or a private network.
+4. Do not expose port 8788 directly to the public internet; use proxy authentication or an IP allowlist.
+5. Enable MFA for `admin`.
+6. Never commit `secrets.env`, `appsettings.json`, or database files.
+7. Ensure the reverse proxy overwrites `X-Real-IP` / `X-Forwarded-For` so rate limits work.
+8. DingTalk webhooks and SMTP passwords are stored in the database; treat backups as sensitive data.
 
 ---
 
-## 十、开发与发布
+## 9. FAQ
+
+**Port already in use** — the service is already running or another process owns 8788/8789. On Windows use `stop.bat`, or `start.bat -force` to stop only this project.
+
+**CSS/JS changes not visible** — assets are embedded via `go:embed`; rebuild with `bash deploy/go/build-local.sh` and restart.
+
+**Admin login works but API returns 401** — the token expired or the binary is out of date; log in again, then rebuild/redeploy if it persists.
+
+**Blank admin login page** — do not use the old static site directory; both pages are rendered by Go.
+
+**Excel time format error** — current builds parse Excel time as +08:00 and store UTC; re-import old files.
+
+---
+
+## 10. Development and release
 
 ```bash
 cd src/Durlinks.GoServer
-go vet ./...                          # 静态检查
-go build -trimpath -ldflags "-s -w" . # 本地编译
-bash ../../deploy/go/build-local.sh   # 完整本地构建 + 部署到 run/
+go vet ./...                          # static checks
+go build -trimpath -ldflags "-s -w" . # local build
+bash ../../deploy/go/build-local.sh   # full local build and deploy to run/
 ```
 
-版本记录见 [`docs/VERSION.md`](docs/VERSION.md)。提交前确认 `git status` 里没有 `secrets.env`、数据库、书签导出表、`.workbuddy/` 记忆目录。
+Version history: `docs/VERSION.md`. Before committing, check `git status` for `secrets.env`, database files, bookmark exports, or `.workbuddy/` memory files.
 
-## 许可
+## License
 
-仓库暂未附带开源许可证文件；如需公开分发，请先补充 LICENSE（例如 MIT）。
+No license file is included yet. Add one (for example MIT) before public distribution.

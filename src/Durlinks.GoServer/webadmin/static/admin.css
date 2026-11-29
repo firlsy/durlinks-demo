@@ -225,7 +225,7 @@ button.primary { background: #4a6178; color: #fff; border-color: #4a6178; }
   .side-name, .side-sub, .side-label, .sidebar nav button span:not(.ico), .u-name, .u-role, .lang-inline span { display: none; }
 }
 
-/* Blazor 全局错误条：默认隐藏，仅异常时由框架显示 */
+/* Global error bar: hidden by default, shown only when the framework reports a failure */
 #blazor-error-ui { display: none; }
 
 /* 首屏加载占位（替代默认 loading 动画，避免黑色块） */
