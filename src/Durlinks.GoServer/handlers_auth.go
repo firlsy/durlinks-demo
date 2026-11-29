@@ -73,18 +73,16 @@ func (a *App) handleMfaCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
+	// 先按真实 IP 做总量限速：只按「IP|用户名」限流时，攻击者换用户名即可绕过，
+	// 每个用户名都能白拿 9 次猜测。反代部署下 realClientIP 取 X-Real-IP，
+	// 直连时退回 RemoteAddr，伪造头无效。
+	if !a.loginIPGuard.allow(a.realClientIP(r)) {
+		writeErr(w, http.StatusTooManyRequests, "登录请求过于频繁，请稍后再试")
+		return
+	}
 	var req LoginRequest
 	if err := decodeJSON(r, &req, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	// 失败计数键：反代部署下 RemoteAddr 是同一个上游地址，等价于按账号限流
-	loginKey := clientIP(r) + "|" + strings.ToLower(strings.TrimSpace(req.Username))
-	// 原子占用一次尝试配额，避免并发请求同时通过检查后再计数（TOCTOU 绕过）
-	if blocked, left := a.loginGuard.reserve(loginKey); blocked {
-		minutes := int(left.Minutes()) + 1
-		writeJSON(w, http.StatusTooManyRequests, APIError{Message: fmt.Sprintf("登录失败次数过多，请 %d 分钟后再试", minutes)})
 		return
 	}
 
@@ -99,7 +97,24 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		code = *req.CaptchaCode
 	}
 	if !a.captcha.Verify(captchaID, code) {
+		// 验证码错误只按 IP 做轻量限频，绝不消耗账号的密码失败额度。
+		// 否则任何人拿错验证码连发 11 次，就能把目标账号锁死 5 分钟，
+		// 且远低于 60 次/5 分钟的总量限流，脚本很容易打中。
+		if !a.captchaGuard.allow(a.realClientIP(r)) {
+			writeErr(w, http.StatusTooManyRequests, "验证码错误次数过多，请稍后再试")
+			return
+		}
 		writeErr(w, http.StatusBadRequest, "验证码错误或已过期")
+		return
+	}
+
+	// 验证码通过后才占用密码尝试额度：只有真正猜密码才会触发账号锁定。
+	// 失败计数键：反代部署下 RemoteAddr 是同一个上游地址，等价于按账号限流。
+	loginKey := clientIP(r) + "|" + strings.ToLower(strings.TrimSpace(req.Username))
+	// 原子占用一次尝试配额，避免并发请求同时通过检查后再计数（TOCTOU 绕过）
+	if blocked, left := a.loginGuard.reserve(loginKey); blocked {
+		minutes := int(left.Minutes()) + 1
+		writeJSON(w, http.StatusTooManyRequests, APIError{Message: fmt.Sprintf("登录失败次数过多，请 %d 分钟后再试", minutes)})
 		return
 	}
 
@@ -108,7 +123,7 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
-	if user == nil || !VerifyPassword(req.Password, user.PasswordHash) {
+	if user == nil || !a.verifyPassword(user, req.Password) {
 		// 计数已在 reserve() 原子完成，这里不再重复 fail
 		writeErr(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
@@ -144,6 +159,24 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		MfaEnabled:  user.MfaEnabled,
 		MfaRequired: user.MfaEnabled,
 	})
+}
+
+// handleLogout 服务端吊销当前账号：TokenVersion+1 让已签发的 Bearer 全部失效。
+// 管理端写接口要求 Bearer，因此这里一定能从 context 拿到 claims；cookie 再清一次，
+// 让页面导航与 API 两条凭证同时失效。
+func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
+	claims := claimsFrom(r)
+	if claims != nil {
+		if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "TokenVersion" = "TokenVersion" + 1 WHERE "Username" = ?`), claims.UniqueName); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: authCookieName, Value: "", Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteStrictMode, MaxAge: -1, Secure: a.cookieSecure(r),
+	})
+	writeOK(w, map[string]string{"message": "已退出"})
 }
 
 func (a *App) handleMe(w http.ResponseWriter, r *http.Request) {
@@ -189,7 +222,7 @@ func (a *App) handleMfaDisable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	codeOK := dto.Code != nil && user.MfaSecret != nil && VerifyTotp(*user.MfaSecret, *dto.Code)
-	pwdOK := dto.Password != nil && VerifyPassword(*dto.Password, user.PasswordHash)
+	pwdOK := dto.Password != nil && a.verifyPassword(user, *dto.Password)
 	if !codeOK && !pwdOK {
 		writeErr(w, http.StatusBadRequest, "动态码或密码错误")
 		return
@@ -223,7 +256,8 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	if !VerifyPassword(dto.CurrentPassword, user.PasswordHash) {
+	// 紧接着就要写入新哈希，不必先做一次无意义的升级
+	if ok, _ := VerifyPassword(dto.CurrentPassword, user.PasswordHash); !ok {
 		writeErr(w, http.StatusBadRequest, "当前密码错误")
 		return
 	}
@@ -317,6 +351,10 @@ func (a *App) handleListUsers(w http.ResponseWriter, r *http.Request) {
 			MfaEnabled: scanBool(mfa), CreatedAt: isoTime(scanTime(createdAt)),
 		})
 	}
+	if err := rows.Err(); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
 	writeOK(w, out)
 }
 
@@ -328,6 +366,11 @@ func (a *App) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.Username) == "" || strings.TrimSpace(req.Password) == "" {
 		writeErr(w, http.StatusBadRequest, "用户名与密码不能为空")
+		return
+	}
+	// 与「修改密码」同一条门槛：管理员建号也不该给出 1 位口令的账号。
+	if len([]rune(strings.TrimSpace(req.Password))) < 8 {
+		writeErr(w, http.StatusBadRequest, "密码至少 8 位")
 		return
 	}
 	var exists int

@@ -8,8 +8,13 @@ Type=simple
 # 按实际部署目录修改
 WorkingDirectory=/opt/durlinks/app
 ExecStart=/opt/durlinks/app/durlinks-server
-# 可选：覆盖首次初始化的管理员口令（不设则为 admin123）
+# 可选：预置首次初始化的管理员口令（不设则随机生成，写入数据目录 admin-initial-password.txt）
 # Environment=DURLINKS_ADMIN_PASSWORD=change-me-now
+# 挂在 HTTPS 反代后面时打开这两项：信任 X-Forwarded-Proto，并给登录 cookie 加 Secure
+# Environment=DURLINKS_BEHIND_PROXY=1
+# Environment=DURLINKS_COOKIE_SECURE=1
+# 生产建议显式指定 JWT 密钥（≥32 位）；不设则首次启动生成到 appsettings.json
+# Environment=DURLINKS_JWT_SECRET=请替换为32位以上随机串
 Restart=always
 RestartSec=3
 LimitNOFILE=65535

@@ -45,11 +45,11 @@ CREATE USER durlinks WITH PASSWORD 'CHANGE_ME';
 CREATE DATABASE durlinks OWNER durlinks;
 ```
 
-程序首次启动自动建表并写入默认管理员 `admin / admin123`（可用 `DURLINKS_ADMIN_PASSWORD` 覆盖初始口令）。
+程序首次启动自动建表并写入管理员 `admin`：初始口令随机生成，打印在启动日志里并写入 `data/admin-initial-password.txt`（可用 `DURLINKS_ADMIN_PASSWORD` 预置）。
 
 ## 3. 注意
 
 - 切换 Provider 后是**两套独立数据**，不会自动迁移。SQLite → PostgreSQL 请用管理端「导出数据包 / 导出 Excel」再导入。
 - 默认 admin 初始密码务必登录后立刻修改。
 - `Jwt:Secret` 部署时改成随机长字符串（`openssl rand -base64 48`），否则令牌可被伪造。
-- Go 服务端直出用户端与管理端，不需要 `StaticFiles` 中的 Blazor 静态站目录；只有 `Web.Mode=static` 回退模式才用得到。
+- Go 服务端直出用户端与管理端，不需要 `StaticFiles` 静态站目录；只有 `Web.Mode=static` 回退模式才用得到。

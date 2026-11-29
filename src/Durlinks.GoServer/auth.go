@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/hmac"
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -18,61 +19,109 @@ import (
 	"time"
 )
 
-// ======================= 密码：PBKDF2-SHA256（与 C# PasswordHelper 完全兼容） =======================
+// ======================= 口令哈希（带参数，可按强度渐进升级） =======================
 
-const pbkdf2Iterations = 100_000
-const pbkdf2KeyLen = 32
+const (
+	// pbkdf2Iterations 是新建哈希使用的迭代次数（OWASP 2023 建议值）。
+	// 老库里 10 万次的哈希仍可验证，登录成功时会自动按这个强度重算一次。
+	pbkdf2Iterations = 600_000
+	pbkdf2KeyLen     = 32
+	// passwordAlgo 标识新格式；不带前缀的 "salt:hash" 是历史格式，按 legacyIterations 验证。
+	passwordAlgo     = "pbkdf2-sha256"
+	legacyIterations = 100_000
+	// 存储里的迭代次数来自数据库，异常大值会让单次登录吃满 CPU；
+	// 这里设一个硬上限，超限直接判为无效哈希。
+	pbkdf2MaxIterations = 1_000_000
+	pbkdf2MaxKeyLen     = 1024
+)
 
-func pbkdf2SHA256(password, salt []byte, iter, keyLen int) []byte {
-	prf := hmac.New(sha256.New, password)
-	hashLen := prf.Size()
-	numBlocks := (keyLen + hashLen - 1) / hashLen
-	var buf [4]byte
-	dk := make([]byte, 0, numBlocks*hashLen)
-	u := make([]byte, hashLen)
-	for block := 1; block <= numBlocks; block++ {
-		prf.Reset()
-		prf.Write(salt)
-		buf[0] = byte(block >> 24)
-		buf[1] = byte(block >> 16)
-		buf[2] = byte(block >> 8)
-		buf[3] = byte(block)
-		prf.Write(buf[:4])
-		dk = prf.Sum(dk)
-		t := dk[len(dk)-hashLen:]
-		copy(u, t)
-		for n := 2; n <= iter; n++ {
-			prf.Reset()
-			prf.Write(u)
-			u = prf.Sum(u[:0])
-			for x := range u {
-				t[x] ^= u[x]
-			}
-		}
+func pbkdf2SHA256(password string, salt []byte, iter, keyLen int) []byte {
+	key, err := pbkdf2.Key(sha256.New, password, salt, iter, keyLen)
+	if err != nil {
+		// iter/keyLen 都是常量，正常不会失败；真失败就返回 nil，让校验必然不通过
+		return nil
 	}
-	return dk[:keyLen]
+	return key
 }
 
-// HashPassword 输出 "base64(salt):base64(hash)"，与 C# 一致。
+// HashPassword 输出 "pbkdf2-sha256$<iter>$<saltB64>$<hashB64>"。
+// 参数随哈希一起存，将来再提高强度时老口令仍能验证。
 func HashPassword(password string) string {
 	salt := make([]byte, 16)
 	_, _ = rand.Read(salt)
-	hash := pbkdf2SHA256([]byte(password), salt, pbkdf2Iterations, pbkdf2KeyLen)
-	return base64.StdEncoding.EncodeToString(salt) + ":" + base64.StdEncoding.EncodeToString(hash)
+	sum := pbkdf2SHA256(password, salt, pbkdf2Iterations, pbkdf2KeyLen)
+	return fmt.Sprintf("%s$%d$%s$%s", passwordAlgo, pbkdf2Iterations,
+		base64.StdEncoding.EncodeToString(salt), base64.StdEncoding.EncodeToString(sum))
 }
 
-func VerifyPassword(password, stored string) bool {
+// VerifyPassword 校验口令，并告知是否需要按当前强度重新哈希。
+// 调用方（登录）在成功后就地升级，用户无感知地完成迁移。
+func VerifyPassword(password, stored string) (ok bool, needsRehash bool) {
+	stored = strings.TrimSpace(stored)
+	if stored == "" {
+		return false, false
+	}
+
+	// 新格式：pbkdf2-sha256$iter$salt$hash
+	if strings.HasPrefix(stored, passwordAlgo+"$") {
+		parts := strings.Split(stored, "$")
+		if len(parts) != 4 {
+			return false, false
+		}
+		iter, err := strconv.Atoi(parts[1])
+		if err != nil || iter <= 0 || iter > pbkdf2MaxIterations {
+			return false, false
+		}
+		salt, err1 := base64.StdEncoding.DecodeString(parts[2])
+		expected, err2 := base64.StdEncoding.DecodeString(parts[3])
+		if err1 != nil || err2 != nil || len(salt) == 0 || len(expected) == 0 || len(expected) > pbkdf2MaxKeyLen {
+			return false, false
+		}
+		actual := pbkdf2SHA256(password, salt, iter, len(expected))
+		if subtle.ConstantTimeCompare(expected, actual) != 1 {
+			return false, false
+		}
+		return true, iter < pbkdf2Iterations || len(expected) != pbkdf2KeyLen
+	}
+
+	// 历史格式：base64(salt):base64(hash)，固定 10 万次
 	parts := strings.Split(stored, ":")
 	if len(parts) != 2 {
-		return false
+		return false, false
 	}
 	salt, err1 := base64.StdEncoding.DecodeString(parts[0])
 	expected, err2 := base64.StdEncoding.DecodeString(parts[1])
-	if err1 != nil || err2 != nil {
+	if err1 != nil || err2 != nil || len(salt) == 0 || len(expected) == 0 {
+		return false, false
+	}
+	actual := pbkdf2SHA256(password, salt, legacyIterations, len(expected))
+	if subtle.ConstantTimeCompare(expected, actual) != 1 {
+		return false, false
+	}
+	return true, true
+}
+
+// verifyPassword 校验口令，校验通过时把旧强度的哈希就地升级。
+// 只改 PasswordHash，不碰 TokenVersion：用户无感知，当前登录继续有效。
+// 升级失败只记日志，不能让一次本来正确的登录因为写库失败而被拒绝。
+func (a *App) verifyPassword(user *User, password string) bool {
+	if user == nil {
 		return false
 	}
-	actual := pbkdf2SHA256([]byte(password), salt, pbkdf2Iterations, pbkdf2KeyLen)
-	return subtle.ConstantTimeCompare(expected, actual) == 1
+	ok, needsRehash := VerifyPassword(password, user.PasswordHash)
+	if !ok {
+		return false
+	}
+	if needsRehash {
+		newHash := HashPassword(password)
+		if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "PasswordHash" = ? WHERE "Id" = ? AND "PasswordHash" = ?`),
+			newHash, user.ID, user.PasswordHash); err != nil {
+			a.logf("口令哈希升级失败（用户 %d）：%v", user.ID, err)
+		} else {
+			user.PasswordHash = newHash
+		}
+	}
+	return true
 }
 
 // ======================= JWT (HS256) =======================
@@ -283,19 +332,68 @@ func (c *CaptchaStore) Generate(ticket string) (string, string) {
 			randomInt(120), randomInt(38), randomInt(120), randomInt(38))
 	}
 	colors := []string{"#1e3a8a", "#3730a3", "#0f766e", "#9a3412"}
-	// 每个可见字符后插入随机零宽字符：浏览器渲染不可见，但脚本用 textContent
-	// 直接提取会得到带 U+200B/U+200C 的串，提交后校验失败，挡住简单正则抓取。
-	zeroWidth := []string{"&#8203;", "&#8204;", "&#8205;"}
+	// 用点阵矩形画字符，不输出任何 <text> 节点。
+	// 之前的实现把字符明文写在 <text> 里（只夹了几个零宽字符），脚本去掉
+	// &#8203; 之类的实体就能直接读到答案，验证码等于不存在。
 	for i, ch := range code {
-		x := 12 + i*27
-		y := 26 + randomInt(4)
-		color := colors[randomInt(4)]
+		glyph, ok := captchaGlyphs[ch]
+		if !ok {
+			continue
+		}
+		x := 10 + i*27
+		y := 4 + randomInt(6)
+		color := colors[randomInt(len(colors))]
 		rotate := randomInt(30) - 15
-		fmt.Fprintf(&sb, "<text x='%d' y='%d' font-family='Arial,sans-serif' font-size='22' font-weight='bold' fill='%s' transform='rotate(%d %d %d)'>%c%s</text>\n",
-			x, y, color, rotate, x, y, ch, zeroWidth[randomInt(len(zeroWidth))])
+		fmt.Fprintf(&sb, "<g transform='translate(%d %d) rotate(%d 7 10)' fill='%s'>", x, y, rotate, color)
+		for row := 0; row < 7; row++ {
+			for col := 0; col < 5; col++ {
+				if glyph[row]&(1<<uint(4-col)) == 0 {
+					continue
+				}
+				fmt.Fprintf(&sb, "<rect x='%d' y='%d' width='2' height='3'/>", col*3, row*3)
+			}
+		}
+		sb.WriteString("</g>")
 	}
 	sb.WriteString("</svg>\n")
 	return id, sb.String()
+}
+
+// captchaGlyphs 是验证码用的 5x7 点阵字库：每行 5 个位，最高位是最左边一点。
+// 只用系统自带的位图字形，不依赖服务器字体，也不用在响应里泄露明文。
+var captchaGlyphs = map[byte][7]uint8{
+	'A': {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11},
+	'B': {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E},
+	'C': {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E},
+	'D': {0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E},
+	'E': {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F},
+	'F': {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10},
+	'G': {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F},
+	'H': {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11},
+	'J': {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C},
+	'K': {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11},
+	'L': {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F},
+	'M': {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11},
+	'N': {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11},
+	'P': {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10},
+	'Q': {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D},
+	'R': {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11},
+	'S': {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E},
+	'T': {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04},
+	'U': {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E},
+	'V': {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04},
+	'W': {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11},
+	'X': {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11},
+	'Y': {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04},
+	'Z': {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F},
+	'2': {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F},
+	'3': {0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E},
+	'4': {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02},
+	'5': {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E},
+	'6': {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E},
+	'7': {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08},
+	'8': {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E},
+	'9': {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C},
 }
 
 // Verify 校验并消费（一次性）。

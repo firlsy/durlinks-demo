@@ -16,6 +16,7 @@ var webAssets embed.FS
 
 var indexTemplate = template.Must(template.New("index.html").Funcs(template.FuncMap{
 	"short": shortURL,
+	"head":  headStrings,
 }).ParseFS(webAssets, "web/templates/index.html"))
 
 // 用户端每页条数选项；第一个即默认值，改这里时记得同步 publicMaxPageSize。
@@ -37,6 +38,14 @@ func shortURL(u string) string {
 		return string(r[:60]) + "…"
 	}
 	return u
+}
+
+// headStrings 截断候选项：分组/平台可能有上千个，全塞进 datalist 会把首屏 HTML 撑大。
+func headStrings(items []string, n int) []string {
+	if n > 0 && len(items) > n {
+		return items[:n]
+	}
+	return items
 }
 
 // linkView 是模板用的扁平结构：LinkDto 里大量 *string，直接进模板会输出指针地址。
@@ -162,23 +171,22 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	items, total, err := a.db.queryLinks(lq, true)
+	// 计数 → 夹页码 → 取数：越界页码直接落到最后一页，而不是先查空页再改显示
+	items, total, page, size, err := a.db.queryLinksClamped(lq, true, publicMaxPageSize)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "查询失败："+err.Error())
+		// 对外只给固定文案：SQL 片段、表名、驱动信息不能出现在公网页面里
+		writeInternalErr(w, err)
 		return
 	}
+	lq.Page = page
 
 	totalPages := 0
-	if lq.PageSize > 0 {
-		totalPages = (total + lq.PageSize - 1) / lq.PageSize
+	if size > 0 {
+		totalPages = (total + size - 1) / size
 	}
 	maxPage := totalPages
 	if maxPage < 1 {
 		maxPage = 1
-	}
-	// 页码越界时夹回有效范围（否则空列表配「第 99/3 页」很怪）
-	if page > maxPage {
-		page = maxPage
 	}
 
 	libs, _ := a.publicLibraries("web")

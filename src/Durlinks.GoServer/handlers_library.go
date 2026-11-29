@@ -201,6 +201,102 @@ func (a *App) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]string{"message": "已保存"})
 }
 
+// handleSetAllLibraryChannel POST /api/admin/libraries/channel
+// 一键把「全部发布库」在某个渠道（网页端 / 客户端）的可见性改成同一个值。
+// 只动展示开关，不碰名称、排序与链接，误操作可直接再点一次恢复。
+func (a *App) handleSetAllLibraryChannel(w http.ResponseWriter, r *http.Request) {
+	var dto struct {
+		Channel string `json:"channel"`
+		Visible *bool  `json:"visible"`
+	}
+	if err := decodeJSON(r, &dto, 1<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var col string
+	switch strings.ToLower(strings.TrimSpace(dto.Channel)) {
+	case "web":
+		col = `"VisibleOnWeb"`
+	case "client":
+		col = `"VisibleOnClient"`
+	default:
+		writeErr(w, http.StatusBadRequest, "渠道参数无效（web / client）")
+		return
+	}
+	if dto.Visible == nil {
+		writeErr(w, http.StatusBadRequest, "缺少 visible 参数")
+		return
+	}
+	res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "PublishLibraries" SET `+col+` = ? WHERE "IsDeleted" = `+a.db.False()), a.db.BoolValue(*dto.Visible))
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	n, _ := res.RowsAffected()
+	msg := "已隐藏全部发布库"
+	if *dto.Visible {
+		msg = "已显示全部发布库"
+	}
+	writeOK(w, map[string]any{"message": msg, "count": n})
+}
+
+// handleReorderLibraries POST /api/admin/libraries/order
+// 按提交的 id 顺序把 SortOrder 重排成 1..n；要求 id 全部属于未删除的发布库且不重复。
+func (a *App) handleReorderLibraries(w http.ResponseWriter, r *http.Request) {
+	var dto LibraryOrderRequest
+	if err := decodeJSON(r, &dto, 1<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(dto.IDs) == 0 {
+		writeErr(w, http.StatusBadRequest, "顺序不能为空")
+		return
+	}
+	active := map[int]bool{}
+	rows, err := a.db.sql.Query(`SELECT "Id" FROM "PublishLibraries" WHERE "IsDeleted" = ` + a.db.False())
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err == nil {
+			active[id] = true
+		}
+	}
+	rows.Close()
+	if len(dto.IDs) != len(active) {
+		writeErr(w, http.StatusBadRequest, "顺序必须包含全部发布库")
+		return
+	}
+	seen := map[int]bool{}
+	for _, id := range dto.IDs {
+		if !active[id] || seen[id] {
+			writeErr(w, http.StatusBadRequest, "顺序参数不合法")
+			return
+		}
+		seen[id] = true
+	}
+
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	for i, id := range dto.IDs {
+		if _, err := tx.Exec(a.db.Rebind(`UPDATE "PublishLibraries" SET "SortOrder" = ? WHERE "Id" = ?`), i+1, id); err != nil {
+			_ = tx.Rollback()
+			writeInternalErr(w, err)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	writeOK(w, map[string]any{"message": "顺序已保存", "count": len(dto.IDs)})
+}
+
 // handleDeleteLibrary POST /api/admin/libraries/{id}/delete（密码二次确认 + 连带软删除链接）
 func (a *App) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r, "id")
@@ -220,7 +316,7 @@ func (a *App) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "登录状态已失效，请重新登录")
 		return
 	}
-	if strings.TrimSpace(req.Password) == "" || !VerifyPassword(req.Password, user.PasswordHash) {
+	if strings.TrimSpace(req.Password) == "" || !a.verifyPassword(user, req.Password) {
 		a.logf("删除发布库被拒绝：%s 密码校验未通过，库 Id=%d", claims.UniqueName, id)
 		writeErr(w, http.StatusBadRequest, "密码错误，未执行删除")
 		return

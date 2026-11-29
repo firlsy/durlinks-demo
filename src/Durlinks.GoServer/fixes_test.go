@@ -1,0 +1,631 @@
+package main
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"math/bits"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// newTestApp 起一个临时 SQLite 库，跑完自动清理。
+func newTestApp(t *testing.T) *App {
+	t.Helper()
+	cfg := &Config{}
+	cfg.Database.Provider = "sqlite"
+	cfg.Database.Path = "test.db"
+	cfg.BatchEnrich.MinIntervalMs = 100
+	db, err := OpenDB(cfg, t.TempDir())
+	if err != nil {
+		t.Fatalf("打开测试库失败: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Init(func(string, ...any) {}); err != nil {
+		t.Fatalf("初始化测试库失败: %v", err)
+	}
+	return &App{db: db, cfg: cfg}
+}
+
+// 节流器：第一次调用不能等（否则每个请求都白等一个间隔），紧接着的第二次必须等满间隔。
+// 修复前 lastAt 是零值（公元 1 年），wait 恒为负数，节流等于没开。
+func TestThrottleLLMActuallyThrottles(t *testing.T) {
+	a := &App{cfg: &Config{}}
+	a.cfg.BatchEnrich.MinIntervalMs = 80
+	llmThrottle.lastAt = time.Time{} // 回到"刚启动"的状态
+
+	ctx := t.Context()
+	start := time.Now()
+	if err := a.throttleLLM(ctx); err != nil {
+		t.Fatalf("首次调用不应报错: %v", err)
+	}
+	if d := time.Since(start); d > 40*time.Millisecond {
+		t.Fatalf("首次调用不该等待，实际等了 %v", d)
+	}
+
+	start = time.Now()
+	if err := a.throttleLLM(ctx); err != nil {
+		t.Fatalf("第二次调用不应报错: %v", err)
+	}
+	if d := time.Since(start); d < 50*time.Millisecond {
+		t.Fatalf("第二次调用应等约 80ms，实际只有 %v（节流没生效）", d)
+	}
+}
+
+// 取消后批量补料必须能收尾：修复前 worker 全退、生产者卡在无缓冲通道上，
+// close(jobs)/wg.Wait() 永不执行，状态永远停在"运行中"。
+func TestRunBatchEnrichCancelFinishes(t *testing.T) {
+	a := newTestApp(t)
+	a.cfg.BatchEnrich.MinIntervalMs = 20
+
+	// 先取库 id 再开事务：SQLite 单连接，事务会独占唯一的连接
+	libID, err := a.db.resolveLibraryID(nil)
+	if err != nil || libID == nil {
+		t.Fatalf("取默认发布库失败: %v", err)
+	}
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 40; i++ {
+		if _, err := a.insertLink(tx, &Link{
+			SortOrder: i, LinkType: "官网/普通网址", GroupName: "未分类",
+			Title: "t", URL: "https://example.com/" + itoa(i), LibraryID: libID,
+		}); err != nil {
+			t.Fatalf("插入测试链接失败: %v", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	// LLM 未配置：每次调用都会很快失败，正好让 40 条迅速跑完
+	ctx, started := globalBatch.start("missing")
+	if !started {
+		globalBatch.update(func(s *BatchEnrichStatus) { s.Running = false })
+		t.Skip("已存在运行中的补料任务")
+	}
+	go func() {
+		time.Sleep(5 * time.Millisecond)
+		globalBatch.requestCancel()
+	}()
+	done := make(chan struct{})
+	go func() {
+		a.runBatchEnrich(ctx, &LlmConfig{}, "missing", 40, 4, 0, nil)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("取消后 runBatchEnrich 未返回：生产者/消费者死锁")
+	}
+	if s := globalBatch.snapshot(); s.Running {
+		t.Fatalf("取消后状态仍为运行中: %+v", s)
+	}
+	globalBatch.update(func(s *BatchEnrichStatus) { s.Running = false })
+}
+
+// 页码先夹后查：越界页码要落到最后一页并拿到数据，而不是空列表配「第 N/N 页」。
+func TestQueryLinksClampedPage(t *testing.T) {
+	a := newTestApp(t)
+	libID, err := a.db.resolveLibraryID(nil)
+	if err != nil || libID == nil {
+		t.Fatalf("取默认发布库失败: %v", err)
+	}
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 45; i++ {
+		if _, err := a.insertLink(tx, &Link{
+			SortOrder: i, LinkType: "官网/普通网址", GroupName: "未分类",
+			Title: "t", URL: "https://example.com/" + itoa(i), LibraryID: libID,
+		}); err != nil {
+			t.Fatalf("插入测试链接失败: %v", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	items, total, page, size, err := a.db.queryLinksClamped(
+		LinkQuery{Page: 99, PageSize: 20}, false, adminMaxPageSize)
+	if err != nil {
+		t.Fatalf("查询失败: %v", err)
+	}
+	if total != 45 || page != 3 || size != 20 {
+		t.Fatalf("total/page/size = %d/%d/%d，期望 45/3/20", total, page, size)
+	}
+	if len(items) != 5 {
+		t.Fatalf("第 3 页应有 5 条，实际 %d 条（越界页码没被夹回）", len(items))
+	}
+}
+
+// IP 规则：CIDR 必须真的生效，精确匹配优先，多条命中时黑名单优先。
+func TestIPRuleKindMatchesCIDR(t *testing.T) {
+	a := newTestApp(t)
+	for _, r := range []struct {
+		ip   string
+		kind int
+	}{
+		{"10.0.0.5", IPRuleWhite},
+		{"192.168.1.0/24", IPRuleBlack},
+		{"192.168.2.0/24", IPRuleWhite},
+	} {
+		if err := a.setIPRule(r.ip, r.kind, ""); err != nil {
+			t.Fatalf("写入规则 %s 失败: %v", r.ip, err)
+		}
+	}
+
+	cases := []struct {
+		ip   string
+		want int
+	}{
+		{"10.0.0.5", IPRuleWhite},     // 精确命中
+		{"192.168.1.77", IPRuleBlack}, // 落进黑名单网段
+		{"192.168.2.9", IPRuleWhite},  // 落进白名单网段
+		{"172.16.0.1", IPRuleNone},    // 谁都不匹配
+	}
+	for _, c := range cases {
+		got, _, err := a.ipRuleKind(c.ip)
+		if err != nil {
+			t.Fatalf("查询 %s 失败: %v", c.ip, err)
+		}
+		if got != c.want {
+			t.Errorf("%s 规则 = %d，期望 %d", c.ip, got, c.want)
+		}
+	}
+}
+
+// 限流 map 超限时必须降到阈值以下。修复前每轮只删一个 key，海量 IP 能把内存刷爆。
+func TestQueryLimiterCleanupShrinks(t *testing.T) {
+	q := newQueryLimiter(time.Minute, 10)
+	now := time.Now()
+	for i := 0; i < 25000; i++ {
+		q.data["k"+itoa(i)] = &queryWindow{count: 1, firstAt: now}
+	}
+	q.allow("fresh")
+	if n := len(q.data); n > 15001 {
+		t.Fatalf("清理后仍有 %d 条，期望降到 15000 附近", n)
+	}
+}
+
+// 锁到期后必须重新计数，否则用户等满 5 分钟再试一次会立刻被再锁 5 分钟。
+func TestLoginLimiterResetsAfterLockExpiry(t *testing.T) {
+	l := newLoginLimiter()
+	key := "1.2.3.4|admin"
+	for i := 0; i < loginMaxFails; i++ {
+		if blocked, _ := l.reserve(key); blocked {
+			t.Fatalf("第 %d 次就被锁了", i+1)
+		}
+	}
+	if blocked, _ := l.reserve(key); !blocked {
+		t.Fatal("超过失败上限后应被锁定")
+	}
+
+	// 模拟锁定已过期
+	l.mu.Lock()
+	l.data[key].lockedTo = time.Now().Add(-time.Second)
+	l.data[key].firstAt = time.Now().Add(-6 * time.Minute)
+	l.mu.Unlock()
+
+	if blocked, _ := l.reserve(key); blocked {
+		t.Fatal("锁定到期后不应再拦，应重新开始计数")
+	}
+	l.mu.Lock()
+	count := l.data[key].count
+	l.mu.Unlock()
+	if count != 1 {
+		t.Fatalf("锁定到期后计数应重置为 1，实际 %d", count)
+	}
+}
+
+// 分类名带英文逗号会让「逗号包裹」的多值匹配永远失配，必须拒收。
+func TestNormalizeCategoryNameRejectsComma(t *testing.T) {
+	cases := []struct {
+		in   string
+		want bool
+	}{
+		{"音乐", true},
+		{"  音乐  ", true},
+		{"音乐,电影", false},
+		{"", false},
+		{strings.Repeat("长", 201), false},
+		{strings.Repeat("长", 200), true},
+	}
+	for _, c := range cases {
+		in := c.in
+		if _, ok := normalizeCategoryName(&in); ok != c.want {
+			t.Errorf("normalizeCategoryName(%q) = %v，期望 %v", c.in, ok, c.want)
+		}
+	}
+}
+
+// 快照截断不能把多字节字符劈成一半。
+func TestTruncateUTF8KeepsValidRunes(t *testing.T) {
+	src := []byte(strings.Repeat("中文", 1000))
+	for _, max := range []int{1, 2, 3, 5, 7, 10, 101, 1000} {
+		got := truncateUTF8(src, max)
+		if !utf8.Valid(got) {
+			t.Fatalf("max=%d 截断后不是合法 UTF-8", max)
+		}
+		if len(got) > max {
+			t.Fatalf("max=%d 截断后长度 %d 超限", max, len(got))
+		}
+	}
+}
+
+// 验证码不能再把答案以 <text> 明文写进 SVG（否则脚本正则即可破解）。
+func TestCaptchaHasNoPlainText(t *testing.T) {
+	c := NewCaptchaStore()
+	id, svg := c.Generate("")
+	if id == "" {
+		t.Fatal("验证码 id 为空")
+	}
+	if strings.Contains(svg, "<text") {
+		t.Fatal("SVG 里仍有 <text> 节点，验证码明文可被脚本直接提取")
+	}
+	if !strings.Contains(svg, "<rect") {
+		t.Fatal("SVG 里没有绘制任何字形")
+	}
+	code := c.store[id].code
+	if !c.Verify(id, code) {
+		t.Fatal("正确验证码应校验通过")
+	}
+	if c.Verify(id, code) {
+		t.Fatal("验证码必须一次性消费")
+	}
+}
+
+// 事务内解析发布库必须走 tx：SQLite 只有一条连接，事务独占它，
+// 此时再用 d.sql 查询会等一条永远拿不到的连接，整个服务一起卡死。
+// PUT /api/admin/links/{id} 就踩过这个坑（编辑链接必带 libraryId）。
+func TestResolveLibraryIDInsideTxDoesNotBlock(t *testing.T) {
+	a := newTestApp(t)
+	libID, err := a.db.resolveLibraryID(nil)
+	if err != nil || libID == nil {
+		t.Fatalf("取默认发布库失败: %v", err)
+	}
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	done := make(chan error, 1)
+	go func() {
+		_, qerr := a.db.resolveLibraryIDQ(tx, libID)
+		done <- qerr
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("事务内查询失败: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("事务内查询被阻塞：SQLite 单连接死锁")
+	}
+}
+
+// 字符集里的每个字符都必须有字形：漏一个的话验证码会少画一个字符，
+// 用户按屏幕输入永远校验不过，等于把登录锁死。
+func TestCaptchaGlyphsCoverCharset(t *testing.T) {
+	c := NewCaptchaStore()
+	for _, ch := range c.chars {
+		glyph, ok := captchaGlyphs[ch]
+		if !ok {
+			t.Fatalf("字符 %c 没有点阵字形", ch)
+		}
+		n := 0
+		for _, row := range glyph {
+			n += bits.OnesCount8(row)
+		}
+		if n < 8 || n > 24 {
+			t.Errorf("字形 %c 亮点数 %d 不合理（可能画错）", ch, n)
+		}
+	}
+}
+
+// 分号分隔的连接串必须能转成 pgx 认识的 URL：
+// 直接把 "Host=x;Port=5432;..." 交给 pgx 会静默变成 localhost + 空库名。
+func TestNormalizePostgresDSN(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"分号形式", "Host=db;Port=5433;Database=durlinks;Username=u;Password=p@ss",
+			"postgres://u:p%40ss@db:5433/durlinks"},
+		{"带 sslmode", "Host=db;Database=d;Username=u;Password=p;SslMode=disable",
+			"postgres://u:p@db:5432/d?sslmode=disable"},
+		{"URL 形式原样", "postgres://u:p@db:5432/d", "postgres://u:p@db:5432/d"},
+		{"空格分隔原样", "host=db port=5432 dbname=d", "host=db port=5432 dbname=d"},
+		{"缺主机原样", "Database=d;Username=u", "Database=d;Username=u"},
+	}
+	for _, c := range cases {
+		if got := normalizePostgresDSN(c.in); got != c.want {
+			t.Errorf("%s: got %q want %q", c.name, got, c.want)
+		}
+	}
+	// 生成的串必须真的能被 pgx 解析出正确的主机与库名
+	cfg, err := pgx.ParseConfig(normalizePostgresDSN("Host=db;Port=5433;Database=durlinks;Username=u;Password=p"))
+	if err != nil {
+		t.Fatalf("转换后的连接串 pgx 解析失败: %v", err)
+	}
+	if cfg.Host != "db" || cfg.Port != 5433 || cfg.Database != "durlinks" || cfg.User != "u" {
+		t.Fatalf("解析结果不对: host=%s port=%d db=%s user=%s", cfg.Host, cfg.Port, cfg.Database, cfg.User)
+	}
+}
+
+// 安全响应头必须真的下发，否则公网部署等于裸奔（可被 iframe 嵌套 / MIME 嗅探）。
+func TestSecurityHeaders(t *testing.T) {
+	a := &App{}
+	h := a.securityHeadersMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+
+	for k, want := range map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Referrer-Policy":        "no-referrer",
+	} {
+		if got := rec.Header().Get(k); got != want {
+			t.Errorf("%s = %q，期望 %q", k, got, want)
+		}
+	}
+	csp := rec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "default-src 'self'") {
+		t.Errorf("CSP 缺少关键指令: %q", csp)
+	}
+}
+
+// 标签删除两步走：第一次带回 inUse 的 409，带 force=1 才真正删（并解除关联）。
+func TestDeleteTagTwoStep(t *testing.T) {
+	a := newTestApp(t)
+	libID, err := a.db.resolveLibraryID(nil)
+	if err != nil || libID == nil {
+		t.Fatalf("取默认发布库失败: %v", err)
+	}
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkID, err := a.insertLink(tx, &Link{
+		SortOrder: 1, LinkType: "官网/普通网址", GroupName: "未分类",
+		Title: "t", URL: "https://example.com/a", LibraryID: libID,
+	})
+	if err != nil {
+		t.Fatalf("插入链接失败: %v", err)
+	}
+	if err := a.replaceTags(tx, linkID, []string{"在用标签"}); err != nil {
+		t.Fatalf("写入标签失败: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	do := func(force bool) *httptest.ResponseRecorder {
+		target := "/api/admin/categories/tag?name=" + url.QueryEscape("在用标签")
+		if force {
+			target += "&force=1"
+		}
+		req := httptest.NewRequest("DELETE", target, nil)
+		req.SetPathValue("kind", "tag")
+		rec := httptest.NewRecorder()
+		a.handleDeleteCategory(rec, req)
+		return rec
+	}
+
+	rec := do(false)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("第一次删除应返回 409，实际 %d（%s）", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		InUse   int    `json:"inUse"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("响应不是合法 JSON: %v", err)
+	}
+	if body.InUse != 1 {
+		t.Fatalf("inUse = %d，期望 1", body.InUse)
+	}
+	if !a.categoryExists("tag", "在用标签") {
+		t.Fatal("未带 force 时标签不应被删除")
+	}
+
+	rec2 := do(true)
+	if rec2.Code != http.StatusNoContent {
+		t.Fatalf("带 force 删除应返回 204，实际 %d（%s）", rec2.Code, rec2.Body.String())
+	}
+	if a.categoryExists("tag", "在用标签") {
+		t.Fatal("带 force 后标签应已删除")
+	}
+	var links int
+	if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "LinkTags" WHERE "LinkId" = ?`), linkID).Scan(&links); err != nil {
+		t.Fatal(err)
+	}
+	if links != 0 {
+		t.Fatalf("标签关联应被清除，实际还剩 %d 条", links)
+	}
+}
+
+// 批量删除标签时，仍在使用的必须跳过（不能一次误勾把几十条链接的标签清空）。
+func TestBatchDeleteTagsSkipsInUse(t *testing.T) {
+	a := newTestApp(t)
+	libID, err := a.db.resolveLibraryID(nil)
+	if err != nil || libID == nil {
+		t.Fatalf("取默认发布库失败: %v", err)
+	}
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkID, err := a.insertLink(tx, &Link{
+		SortOrder: 1, LinkType: "官网/普通网址", GroupName: "未分类",
+		Title: "t", URL: "https://example.com/b", LibraryID: libID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.replaceTags(tx, linkID, []string{"在用"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	// 再建一个孤立标签
+	if _, err := a.db.sql.Exec(`INSERT INTO "Tags" ("Name") VALUES ('闲置')`); err != nil {
+		t.Fatal(err)
+	}
+
+	body := `{"names":["在用","闲置"]}`
+	req := httptest.NewRequest("POST", "/api/admin/categories/tag/batch-delete", strings.NewReader(body))
+	req.SetPathValue("kind", "tag")
+	rec := httptest.NewRecorder()
+	a.handleBatchDeleteCategories(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("批量删除返回 %d（%s）", rec.Code, rec.Body.String())
+	}
+	var res CategoryBatchDeleteResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Deleted) != 1 || res.Deleted[0] != "闲置" {
+		t.Fatalf("应只删除闲置标签，实际 deleted=%v", res.Deleted)
+	}
+	if len(res.Skipped) != 1 || res.Skipped[0] != "在用" {
+		t.Fatalf("在用标签应被跳过，实际 skipped=%v", res.Skipped)
+	}
+}
+
+// 分块软删除：块大小小于总数时也要一条不漏。
+func TestSoftDeleteInChunks(t *testing.T) {
+	a := newTestApp(t)
+	libID, err := a.db.resolveLibraryID(nil)
+	if err != nil || libID == nil {
+		t.Fatalf("取默认发布库失败: %v", err)
+	}
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []int
+	for i := 0; i < 7; i++ {
+		id, err := a.insertLink(tx, &Link{
+			SortOrder: i, LinkType: "官网/普通网址", GroupName: "未分类",
+			Title: "t", URL: "https://example.com/c" + itoa(i), LibraryID: libID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := a.softDeleteInChunks(ids, 3)
+	if err != nil {
+		t.Fatalf("分块删除失败: %v", err)
+	}
+	if n != 7 {
+		t.Fatalf("应删除 7 条，实际 %d", n)
+	}
+	var left int
+	if err := a.db.sql.QueryRow(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False()).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 {
+		t.Fatalf("仍有 %d 条未删除", left)
+	}
+	// 重复执行不应重复计数
+	if n2, _ := a.softDeleteInChunks(ids, 2); n2 != 0 {
+		t.Fatalf("重复删除应影响 0 条，实际 %d", n2)
+	}
+}
+
+// 新格式自带迭代次数；历史格式（只存 salt:hash）仍按旧强度验证并标记需要升级。
+func legacyPasswordHash(password string) string {
+	salt := []byte("legacy-salt-1234")
+	sum := pbkdf2SHA256(password, salt, legacyIterations, pbkdf2KeyLen)
+	return base64.StdEncoding.EncodeToString(salt) + ":" + base64.StdEncoding.EncodeToString(sum)
+}
+
+func TestVerifyPasswordFormats(t *testing.T) {
+	const pwd = "correct horse battery staple"
+
+	newHash := HashPassword(pwd)
+	if ok, needs := VerifyPassword(pwd, newHash); !ok || needs {
+		t.Fatalf("新格式校验应通过且无需升级: ok=%v needs=%v", ok, needs)
+	}
+	if ok, _ := VerifyPassword("wrong-password", newHash); ok {
+		t.Fatal("错误口令校验不应通过")
+	}
+
+	oldHash := legacyPasswordHash(pwd)
+	if ok, needs := VerifyPassword(pwd, oldHash); !ok || !needs {
+		t.Fatalf("历史格式校验应通过并标记升级: ok=%v needs=%v", ok, needs)
+	}
+	if ok, _ := VerifyPassword("wrong-password", oldHash); ok {
+		t.Fatal("历史格式下错误口令也不应通过")
+	}
+}
+
+// 登录校验成功后，旧哈希必须就地升级；TokenVersion 不能变（否则当前会话会被踢下线）。
+func TestVerifyPasswordUpgradesLegacyHash(t *testing.T) {
+	a := newTestApp(t)
+	const pwd = "legacy-pass-123"
+	oldHash := legacyPasswordHash(pwd)
+	if _, err := a.db.sql.Exec(a.db.Rebind(`INSERT INTO "Users"
+		("Username","PasswordHash","Role","MfaSecret","MfaEnabled","TokenVersion","CreatedAt")
+		VALUES (?,?,?,?,?,?,?)`),
+		"legacy-user", oldHash, int(RoleAdmin), nil, a.db.BoolValue(false), 7, a.db.now()); err != nil {
+		t.Fatal(err)
+	}
+	u, err := a.findUserByUsername("legacy-user")
+	if err != nil || u == nil {
+		t.Fatalf("读取测试用户失败: %v", err)
+	}
+	if !a.verifyPassword(u, pwd) {
+		t.Fatal("正确口令应通过校验")
+	}
+	if u.PasswordHash == oldHash {
+		t.Fatal("内存中的哈希未被升级")
+	}
+	if strings.HasPrefix(u.PasswordHash, passwordAlgo+"$") == false {
+		t.Fatalf("升级后不是新格式: %q", u.PasswordHash)
+	}
+	if ok, needs := VerifyPassword(pwd, u.PasswordHash); !ok || needs {
+		t.Fatalf("升级后应校验通过且无需再次升级: ok=%v needs=%v", ok, needs)
+	}
+
+	var storedHash string
+	var tokenVersion int
+	if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT "PasswordHash","TokenVersion" FROM "Users" WHERE "Id" = ?`), u.ID).
+		Scan(&storedHash, &tokenVersion); err != nil {
+		t.Fatal(err)
+	}
+	if storedHash != u.PasswordHash {
+		t.Fatal("升级后的哈希没有写回数据库")
+	}
+	if tokenVersion != 7 {
+		t.Fatalf("升级口令哈希不应使已有 token 失效，TokenVersion=%d", tokenVersion)
+	}
+
+	// 口令错误时不能升级
+	if a.verifyPassword(u, "definitely-wrong") {
+		t.Fatal("错误口令不应通过")
+	}
+	if u.PasswordHash != storedHash {
+		t.Fatal("口令错误时不应改动哈希")
+	}
+}

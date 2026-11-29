@@ -24,7 +24,12 @@ type App struct {
 	auth         *Auth
 	captcha      *CaptchaStore
 	loginGuard   *loginLimiter
+	loginIPGuard *queryLimiter
+	// captchaGuard 只统计验证码错误，独立于账号密码失败计数：
+	// 验证码填错不该把目标账号锁死，但也不能让脚本无限制试验证码。
+	captchaGuard *queryLimiter
 	mfaGuard     *queryLimiter
+	submitGuard  *queryLimiter
 	cfg          *Config
 	baseDir      string
 	webMode      string
@@ -53,7 +58,7 @@ func (a *App) cookieSecure(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	if a.cfg != nil && a.cfg.Security.BehindProxy {
+	if a.cfg != nil && a.cfg.Security.BehindProxy && a.trustedProxy(r) {
 		return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
 	}
 	return false
@@ -73,6 +78,8 @@ func main() {
 	)
 	flag.Parse()
 
+	enableUTF8Console()
+
 	log.SetFlags(log.LstdFlags)
 	logf := func(format string, args ...any) { log.Printf(format, args...) }
 
@@ -89,6 +96,9 @@ func main() {
 	if err == nil {
 		base = absBase
 	}
+	// 后台模式（start.bat 默认）：日志同时落一份到 logs/server.log，
+	// 窗口关掉之后还能查。
+	enableDetachedLogging(base)
 
 	cfgPath := *configPath
 	if cfgPath == "" {
@@ -105,16 +115,14 @@ func main() {
 		log.Fatalf("配置加载失败: %v", err)
 	}
 
-	// JWT 密钥校验：生产必须显式配置 >=32 位、不含占位符；开发环境自动生成
-	secret := strings.TrimSpace(cfg.Jwt.Secret)
-	isDev := strings.EqualFold(os.Getenv("DURLINKS_ENV"), "development") ||
-		strings.EqualFold(os.Getenv("ASPNETCORE_ENVIRONMENT"), "Development")
-	if len(secret) < 32 || strings.Contains(strings.ToUpper(secret), "CHANGE_ME") || strings.HasPrefix(strings.ToLower(secret), "dev-") {
-		if !isDev {
-			log.Fatalf("生产环境必须通过 Jwt.Secret/DURLINKS_JWT_SECRET 配置至少 32 位的随机密钥（不得含 CHANGE_ME/dev- 等占位符）；本地调试可设 DURLINKS_ENV=development")
-		}
-		secret = randomSecret(48)
-		logf("开发环境：已自动生成临时 JWT 密钥")
+	// JWT 密钥：已配置且合规则直接用；未配置或仍是占位符则自动生成并写回配置，
+	// 保证解压即用（Windows 双击 start.bat 无需手工改名/填密钥）。
+	secret, secretPath, err := EnsureJWTSecret(cfg, cfgPath, base)
+	if err != nil {
+		log.Fatalf("JWT 密钥配置无效: %v", err)
+	}
+	if secretPath != "" {
+		logf("已生成随机 JWT 密钥并写入 %s（该文件含密钥，请勿外传）", secretPath)
 	}
 
 	db, err := OpenDB(cfg, base)
@@ -133,11 +141,16 @@ func main() {
 	logf("数据库就绪：%s %s", provider, target)
 
 	app := &App{
-		db:           db,
-		auth:         NewAuth(secret),
-		captcha:      NewCaptchaStore(),
-		loginGuard:   newLoginLimiter(),
+		db:         db,
+		auth:       NewAuth(secret),
+		captcha:    NewCaptchaStore(),
+		loginGuard: newLoginLimiter(),
+		// 全局按真实 IP 限速：只按 IP+用户名限流的话，攻击者换用户名就能绕过，
+		// 每个用户名白拿 9 次猜测机会。这里给单个 IP 一个总量上限。
+		loginIPGuard: newQueryLimiter(5*time.Minute, 60),
+		captchaGuard: newQueryLimiter(5*time.Minute, 20),
 		mfaGuard:     newQueryLimiter(10*time.Minute, 30),
+		submitGuard:  newQueryLimiter(10*time.Minute, 5),
 		cfg:          cfg,
 		webMode:      cfg.Web.Mode,
 		adminWebMode: cfg.Web.AdminMode,
@@ -176,29 +189,43 @@ func main() {
 		MaxHeaderBytes:    1 << 20,
 	}
 
+	// 先显式 bind，再交给 Serve：端口占用能立刻报错，
+	// 也不再需要"启动后拨测端口"那种会和 goroutine 抢时序的假警告。
+	publicLn, err := net.Listen("tcp", publicSrv.Addr)
+	if err != nil {
+		log.Fatalf("用户端监听失败(%s): %v（端口被占用时改 appsettings.json 的 ports.public）", publicSrv.Addr, err)
+	}
+	adminLn, err := net.Listen("tcp", adminSrv.Addr)
+	if err != nil {
+		_ = publicLn.Close()
+		log.Fatalf("管理端监听失败(%s): %v（端口被占用时改 appsettings.json 的 ports.admin）", adminSrv.Addr, err)
+	}
+
+	// 先把入口地址打出来，再决定是否脱离控制台：脱离之后窗口里的输出就断了。
+	logf("用户端 http://localhost:%d（只读）", app.publicPort)
+	logf("管理端 http://localhost:%d（全权限）", app.adminPort)
+
+	// start.bat 默认设 DURLINKS_DETACH=1：端口都绑定成功后脱离控制台，
+	// 之后关掉 cmd 窗口不会把服务一起结束。
+	detachConsoleIfRequested(logf)
+
 	errCh := make(chan error, 2)
 	go func() {
-		logf("用户端 http://localhost:%d（只读）", app.publicPort)
-		if err := publicSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := publicSrv.Serve(publicLn); err != nil && err != http.ErrServerClosed {
 			errCh <- fmt.Errorf("用户端启动失败(%s): %w", publicSrv.Addr, err)
 		}
 	}()
 	go func() {
-		logf("管理端 http://localhost:%d（全权限）", app.adminPort)
-		if err := adminSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := adminSrv.Serve(adminLn); err != nil && err != http.ErrServerClosed {
 			errCh <- fmt.Errorf("管理端启动失败(%s): %w", adminSrv.Addr, err)
 		}
 	}()
 
-	// 端口是否真的监听成功（快速失败，避免"启动即退出但无提示"）
-	for _, p := range []int{app.publicPort, app.adminPort} {
-		addr := net.JoinHostPort(bindHost, itoa(p))
-		conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
-		if err != nil {
-			logf("警告：端口 %s 未就绪：%v", addr, err)
-		} else {
-			conn.Close()
-		}
+	// 前台调试模式（start.bat fg）设 DURLINKS_WATCH_PARENT=1：关掉控制台窗口时
+	// cmd 先退出，服务跟着停，方便边看日志边改配置。
+	quit := make(chan struct{}, 1)
+	if os.Getenv("DURLINKS_WATCH_PARENT") != "" {
+		go watchParent(quit, logf)
 	}
 
 	stop := make(chan os.Signal, 1)
@@ -208,6 +235,8 @@ func main() {
 		log.Fatalf("服务异常: %v", err)
 	case <-stop:
 		logf("收到退出信号，正在关闭…")
+	case <-quit:
+		logf("正在关闭…")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
@@ -223,6 +252,11 @@ func (a *App) portGuard(next http.Handler) http.Handler {
 		path := r.URL.Path
 		isAPI := strings.HasPrefix(strings.ToLower(path), "/api")
 		if isAPI {
+			// 投稿是用户端唯一允许的写操作，路径写死，不放宽到任何前缀。
+			if r.Method == http.MethodPost && path == "/api/submit" {
+				next.ServeHTTP(w, r)
+				return
+			}
 			isPublicAPI := strings.HasPrefix(path, "/api/links") ||
 				strings.HasPrefix(path, "/api/filters") ||
 				strings.HasPrefix(path, "/api/libraries")
@@ -304,6 +338,27 @@ func superAdminOnly(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// securityHeadersMW 统一安全响应头：防 MIME 嗅探、防被 iframe 嵌套（点击劫持）、
+// 限制脚本/表单只能来自本站。
+//
+// 页面本身大量使用内联 onclick 与 style 属性（SSR 模板的既有写法），
+// 所以 script-src / style-src 必须保留 'unsafe-inline'；即便如此，
+// 「外域脚本、外域表单提交、被 iframe 嵌套」这三类都已被挡住。
+// 注意：web.mode=static 托管静态站产物时需要额外放行 wasm-unsafe-eval。
+func (a *App) securityHeadersMW(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy",
+			"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "+
+				"script-src 'self' 'unsafe-inline'; connect-src 'self'; "+
+				"frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (a *App) recoverMW(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
@@ -341,8 +396,14 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/auth/login", a.handleLogin)
 
 	if !admin {
+		// 用户端投稿：POST，其余接口在只读端口一律 GET。
+		mux.HandleFunc("POST /api/submit", a.handleSubmitLink)
 		return mux
 	}
+
+	// 登出只在管理端注册：cookie 不按端口隔离，用户端若也暴露该接口，
+	// 未认证请求也能跨平台清掉管理端的同名 cookie。
+	mux.HandleFunc("POST /api/auth/logout", a.handleLogout)
 
 	// 账号
 	mux.HandleFunc("GET /api/auth/me", a.handleMe)
@@ -367,6 +428,21 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/admin/links/move", a.handleMoveLinks)
 	mux.HandleFunc("POST /api/admin/links/copy", a.handleCopyLinks)
 	mux.HandleFunc("POST /api/admin/links/dedupe", a.handleDedupe)
+	mux.HandleFunc("POST /api/admin/submissions/{id}/approve", a.handleApproveSubmission)
+	mux.HandleFunc("POST /api/admin/submissions/{id}/reject", a.handleRejectSubmission)
+	// 投稿批次（投稿ID）：按批次查看与整批审核
+	mux.HandleFunc("GET /api/admin/submissions/batches", a.handleAdminSubmissionBatches)
+	mux.HandleFunc("GET /api/admin/submissions/batches/{id}", a.handleAdminSubmissionBatchDetail)
+	mux.HandleFunc("POST /api/admin/submissions/batches/{id}/approve", a.handleAdminBatchDecision)
+	mux.HandleFunc("POST /api/admin/submissions/batches/{id}/reject", a.handleAdminBatchDecision)
+	// 投稿 IP 白 / 黑名单与提交次数排行
+	mux.HandleFunc("GET /api/admin/submissions/ips", a.handleAdminIPStats)
+	mux.HandleFunc("POST /api/admin/submissions/ips", a.handleAdminSetIPRule)
+	mux.HandleFunc("DELETE /api/admin/submissions/ips/{ip}", a.handleAdminDeleteIPRule)
+	// 通知渠道（钉钉 / 邮件）
+	mux.HandleFunc("GET /api/admin/notify", superAdminOnly(a.handleGetNotifyConfig))
+	mux.HandleFunc("PUT /api/admin/notify", superAdminOnly(a.handleSaveNotifyConfig))
+	mux.HandleFunc("POST /api/admin/notify/test", superAdminOnly(a.handleTestNotify))
 	mux.HandleFunc("POST /api/admin/import/links", a.handleImportLinks)
 	mux.HandleFunc("POST /api/admin/import/links/parse", a.handleParseLinks)
 
@@ -374,6 +450,8 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("GET /api/admin/libraries", a.handleAdminLibraries)
 	mux.HandleFunc("POST /api/admin/libraries", a.handleCreateLibrary)
 	mux.HandleFunc("PUT /api/admin/libraries/{id}", a.handleUpdateLibrary)
+	mux.HandleFunc("POST /api/admin/libraries/channel", a.handleSetAllLibraryChannel)
+	mux.HandleFunc("POST /api/admin/libraries/order", a.handleReorderLibraries)
 	mux.HandleFunc("POST /api/admin/libraries/{id}/delete", a.handleDeleteLibrary)
 	mux.HandleFunc("DELETE /api/admin/libraries/{id}", a.handleDeleteLibraryLegacy)
 
@@ -457,7 +535,7 @@ func (a *App) publicHandler() http.Handler {
 		}
 		a.staticHandler(a.userSite, true).ServeHTTP(w, r)
 	})
-	return a.recoverMW(a.logMW(a.portGuard(handler)))
+	return a.securityHeadersMW(a.recoverMW(a.logMW(a.portGuard(handler))))
 }
 
 func (a *App) adminHandler() http.Handler {
@@ -468,7 +546,7 @@ func (a *App) adminHandler() http.Handler {
 			mux.ServeHTTP(w, r)
 			return
 		}
-		// go 模式：管理控制台由 Go 渲染（模板 + embed），不再依赖 Blazor 产物
+		// go 模式：管理控制台由服务端渲染（模板 + embed）
 		if a.adminWebMode == "go" {
 			switch {
 			case path == "/" || path == "/login" || path == "/login.html":
@@ -487,7 +565,7 @@ func (a *App) adminHandler() http.Handler {
 		}
 		a.staticHandler(a.adminSite, false).ServeHTTP(w, r)
 	})
-	return a.recoverMW(a.logMW(a.authMiddleware(handler)))
+	return a.securityHeadersMW(a.recoverMW(a.logMW(a.authMiddleware(handler))))
 }
 
 func randomSecret(n int) string {

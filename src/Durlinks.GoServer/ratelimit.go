@@ -61,7 +61,10 @@ func (l *loginLimiter) reserve(key string) (bool, time.Duration) {
 	if ok && a.lockedTo.After(now) {
 		return true, time.Until(a.lockedTo)
 	}
-	if !ok || now.Sub(a.firstAt) > loginWindowSize {
+	// 锁定到期后必须重新计数：否则 count 仍停在 10，用户等满 5 分钟再试一次
+	// 会立刻再次锁 5 分钟，提示的「5 分钟后重试」永远不成立。
+	lockExpired := ok && !a.lockedTo.IsZero()
+	if !ok || lockExpired || now.Sub(a.firstAt) > loginWindowSize {
 		a = &loginAttempt{count: 1, firstAt: now}
 		l.data[key] = a
 		return false, 0
@@ -129,9 +132,13 @@ func (q *queryLimiter) allow(key string) bool {
 		}
 		q.lastGC = now
 		if len(q.data) > 20000 {
+			// 必须删到阈值以下：只删一条的话，每分钟只回落 1 个 key，
+			// 海量不同 IP 的刷法能让 map 无限增长（内存 DoS）
 			for k := range q.data {
 				delete(q.data, k)
-				break
+				if len(q.data) <= 15000 {
+					break
+				}
 			}
 		}
 	}

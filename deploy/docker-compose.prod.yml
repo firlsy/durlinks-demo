@@ -37,12 +37,21 @@ services:
       DURLINKS_POSTGRES: "Host=db;Port=5432;Database=${PG_DATABASE:-durlinks_demo};Username=${PG_USER:-durlinks_demo};Password=${PG_PASSWORD}"
       DURLINKS_HOST: "0.0.0.0"
       DURLINKS_JWT_SECRET: "${JWT_SECRET:?请在 .env 中设置 JWT_SECRET}"
+      # 只监听 127.0.0.1，前面必然有反代：信任 X-Forwarded-Proto，登录 cookie 带 Secure
+      DURLINKS_BEHIND_PROXY: "true"
+      DURLINKS_COOKIE_SECURE: "true"
       TZ: Asia/Shanghai
     volumes:
       - ./data:/app/data
     ports:
       - "127.0.0.1:8789:8789"
       - "127.0.0.1:8788:8788"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8789/api/links?pageSize=1 >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     restart: unless-stopped
 
 volumes:

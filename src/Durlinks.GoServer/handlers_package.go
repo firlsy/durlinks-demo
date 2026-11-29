@@ -29,7 +29,7 @@ func (a *App) handleExportPackage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "登录状态已失效，请重新登录")
 		return
 	}
-	if strings.TrimSpace(req.Password) == "" || !VerifyPassword(req.Password, user.PasswordHash) {
+	if strings.TrimSpace(req.Password) == "" || !a.verifyPassword(user, req.Password) {
 		a.logf("导出数据包被拒绝：%s 密码校验未通过", claims.UniqueName)
 		writeErr(w, http.StatusBadRequest, "密码错误，未执行导出")
 		return

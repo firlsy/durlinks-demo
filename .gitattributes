@@ -1,0 +1,23 @@
+# 统一换行符：脚本/源码入库一律 LF，Windows 批处理保持 CRLF
+# 否则 Windows 上 clone 出来的 .sh 带 \r，bash 直接报 $'\r': command not found
+* text=auto
+
+*.sh      text eol=lf
+*.bash    text eol=lf
+*.service text eol=lf
+*.go      text eol=lf
+*.html    text eol=lf
+*.js      text eol=lf
+*.css     text eol=lf
+*.json    text eol=lf
+*.yml     text eol=lf
+*.yaml    text eol=lf
+*.md      text eol=lf
+
+*.bat     text eol=crlf
+*.cmd     text eol=crlf
+*.ps1     text eol=crlf
+
+*.xlsx binary
+*.png  binary
+*.exe  binary

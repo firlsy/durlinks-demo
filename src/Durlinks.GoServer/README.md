@@ -1,6 +1,6 @@
 # Durlinks Go 服务端
 
-Durlinks 链接仓库的 Go 服务端（由原 ASP.NET Core 版重写）。单进程监听两个端口，行为、路由、JSON 契约与原服务端保持一致：
+Durlinks 链接仓库的 Go 服务端。单进程监听两个端口，对外提供用户端与管理端接口：
 
 - 用户端 `:8789` —— 只读，仅放行公开搜索的 GET 接口
 - 管理端 `:8788` —— 全权限，除登录/验证码外均需 JWT
@@ -24,7 +24,7 @@ DURLINKS_ENV=development ./durlinks-server.exe -base ./run
 DURLINKS_JWT_SECRET="<至少32位随机串>" ./durlinks-server.exe -base /opt/durlinks
 ```
 
-首次启动自动建库、建 `admin` 账号（默认 `admin/admin123`，可用 `DURLINKS_ADMIN_PASSWORD` 覆盖）、建默认发布库与 LLM 配置占位行。
+首次启动自动建库、建 `admin` 账号（初始口令随机生成并写入 `data/admin-initial-password.txt`，可用 `DURLINKS_ADMIN_PASSWORD` 预置）、建默认发布库与 LLM 配置占位行。
 
 ### 目录结构（`-base` 指向的目录）
 
@@ -71,11 +71,10 @@ wwwroot-admin/       可选：static 模式的管理端静态站（go 模式不�
 
 环境变量优先：`DURLINKS_DB_PROVIDER`、`DURLINKS_DB_PATH`、`DURLINKS_POSTGRES`、`DURLINKS_PORT_PUBLIC`、`DURLINKS_PORT_ADMIN`、`DURLINKS_JWT_SECRET`、`DURLINKS_HOST`、`DURLINKS_STATIC_USER`、`DURLINKS_STATIC_ADMIN`、`DURLINKS_ADMIN_PASSWORD`、`DURLINKS_ENV`。
 
-也兼容 ASP.NET 风格的 `Ports__Public`、`Jwt__Secret` 等写法。
 
 ## 实现进度
 
-已实现（与 C# 版行为对齐）：
+已实现：
 
 | 模块 | 接口 |
 | --- | --- |
@@ -102,8 +101,8 @@ wwwroot-admin/       可选：static 模式的管理端静态站（go 模式不�
 补料提示词要求按名称与链接指向内容生成 2–4 个标准短标签（禁止组织名、孤立版本、状态词、域名与泛词），摘要简洁，结果以 JSON 返回；
 写回时**摘要覆盖、标签只增不删**（不会抹掉人工打的标签）。标签库可用「分组管理 → 标签 → 整理标签」做历史归一。
 
-## 与 C# 版的兼容性
+## 数据与格式兼容
 
-- 密码哈希沿用 PBKDF2-SHA256（100000 次，`base64(salt):base64(hash)`），可直接复用旧库的 `Users.PasswordHash`
-- 表名/列名为 EF 生成的 PascalCase，旧 SQLite/PostgreSQL 库可直接打开（启动时自动补列与字典回填）
+- 历史口令哈希（旧强度）仍可验证，登录成功后自动升级到新强度；新建账号直接写新格式
+- 表名/列名为 PascalCase，既有 SQLite/PostgreSQL 库可直接打开（启动时自动补列与字典回填）
 - JWT 为 HS256，`iss=durlinks`、`aud=durlinks-admin`，claims 用 `nameid`/`unique_name`/`role`

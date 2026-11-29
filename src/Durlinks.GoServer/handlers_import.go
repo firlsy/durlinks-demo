@@ -1,7 +1,6 @@
 package main
 
 import (
-	"database/sql"
 	_ "embed"
 	"fmt"
 	"io"
@@ -51,9 +50,9 @@ func trimCell(s string) string {
 // 解压炸弹防护：xlsx 是 zip 包，压缩后几 MB 可膨胀到数 GB。
 // 上传体积上限 64MB，这里把解压总量压到 128MB、单表 XML 内存上限 16MB。
 const (
-	maxXlsxRows       = 50000  // 单次导入最大数据行
-	maxXlsxCols       = 200    // 最大列数
-	maxXlsxCellRunes  = 32767  // 单单元格最大字符数（Excel 原生上限）
+	maxXlsxRows       = 50000 // 单次导入最大数据行
+	maxXlsxCols       = 200   // 最大列数
+	maxXlsxCellRunes  = 32767 // 单单元格最大字符数（Excel 原生上限）
 	maxXlsxUnzipBytes = 128 << 20
 	maxXlsxXMLBytes   = 16 << 20
 )
@@ -158,7 +157,7 @@ type parsedLink struct {
 	Tags []string
 }
 
-// mapXlsxRow 列名映射（与 C# MapRow 一致）。
+// mapXlsxRow 按列名映射 Excel 单元格。
 func mapXlsxRow(cells xlsxRow, rowNo, sortOrder int, warnings *[]string) *parsedLink {
 	get := func(name string) string {
 		for k, v := range cells {
@@ -191,8 +190,11 @@ func mapXlsxRow(cells xlsxRow, rowNo, sortOrder int, warnings *[]string) *parsed
 			l.SortOrder = n
 		}
 	}
-	if created := get("添加时间"); created != "" {
-		l.CreatedAt = parseExcelTime(created)
+	// 导出包带「添加时间」列，导入时按原时间回填；没有该列或解析不了才用入库时刻。
+	if raw := get("添加时间"); raw != "" {
+		if t := parseExcelTime(raw); !t.IsZero() {
+			l.CreatedAt = t
+		}
 	}
 
 	for i, line := range splitLines(url) {
@@ -264,9 +266,16 @@ func parseExcelTime(raw string) time.Time {
 		t := base.Add(time.Duration(serial*24) * time.Hour)
 		return t.Add(-8 * time.Hour)
 	}
+	// 导出格式是 UTC 的 RFC3339（带毫秒）：Z 在自定义 layout 里只是普通字符，
+	// 用 ParseInLocation 会按北京时间解释，往返一次时间就偏了 8 小时。
+	if strings.HasSuffix(raw, "Z") || strings.Contains(raw, "+") {
+		if t, err := time.Parse(time.RFC3339, raw); err == nil {
+			return t.UTC()
+		}
+	}
 	for _, layout := range []string{
-		"2006-01-02 15:04:05", "2006/1/2 15:04:05", "2006-01-02T15:04:05",
-		"2006-01-02", "2006/1/2", time.RFC3339,
+		"2006-01-02 15:04:05", "2006/1/2 15:04:05",
+		"2006-01-02T15:04:05", "2006-01-02", "2006/1/2",
 	} {
 		if t, err := time.ParseInLocation(layout, raw, time.FixedZone("CST", 8*3600)); err == nil {
 			return t.UTC()
@@ -287,7 +296,15 @@ func (a *App) importParsedLinks(links []*parsedLink, libraryID int, source Impor
 	defer importMu.Unlock()
 
 	seen := map[string]bool{}
-	if rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Url" FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "LibraryId" = ?`), libraryID); err == nil {
+	// 加载已有 URL 快照：查询中途失败必须中止导入。
+	// 之前忽略了 err 与 rows.Err()，拿到半份快照就继续跑，会把已存在的链接重复导入。
+	if rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Url" FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "LibraryId" = ?`), libraryID); err != nil {
+		failed = len(links)
+		if progress != nil {
+			progress(0, 0, 0, failed)
+		}
+		return
+	} else {
 		for rows.Next() {
 			var u string
 			if err := rows.Scan(&u); err == nil {
@@ -296,11 +313,25 @@ func (a *App) importParsedLinks(links []*parsedLink, libraryID int, source Impor
 				}
 			}
 		}
+		qerr := rows.Err()
 		rows.Close()
+		if qerr != nil {
+			failed = len(links)
+			if progress != nil {
+				progress(0, 0, 0, failed)
+			}
+			return
+		}
 	}
 
 	processed := 0
-	var pending []*parsedLink
+	type pendingItem struct {
+		pl  *parsedLink
+		key string
+	}
+	var pending []pendingItem
+	// batchSeen 只负责本批内去重；真正入库后才写进 seen。
+	batchSeen := map[string]bool{}
 	flush := func() {
 		if len(pending) == 0 {
 			return
@@ -308,13 +339,15 @@ func (a *App) importParsedLinks(links []*parsedLink, libraryID int, source Impor
 		tx, err := a.db.sql.Begin()
 		if err != nil {
 			failed += len(pending)
-			pending = nil
+			pending, batchSeen = nil, map[string]bool{}
 			return
 		}
 		// panic 时回滚，避免 SQLite 单连接被永久占用导致后续请求全部挂死
 		defer tx.Rollback()
 		committed := 0
-		for idx, pl := range pending {
+		committedKeys := []string{}
+		for idx, item := range pending {
+			pl := item.pl
 			// 每条一个 SAVEPOINT：任一步失败就回滚该条，避免留下无标签/无附属数据的半成品链接
 			sp := fmt.Sprintf("sp_import_%d", idx)
 			if _, err := tx.Exec(`SAVEPOINT ` + sp); err != nil {
@@ -359,6 +392,9 @@ func (a *App) importParsedLinks(links []*parsedLink, libraryID int, source Impor
 			if ok {
 				_, _ = tx.Exec(`RELEASE SAVEPOINT ` + sp)
 				committed++
+				if item.key != "" {
+					committedKeys = append(committedKeys, item.key)
+				}
 			} else {
 				_, _ = tx.Exec(`ROLLBACK TO SAVEPOINT ` + sp)
 				_, _ = tx.Exec(`RELEASE SAVEPOINT ` + sp)
@@ -370,8 +406,14 @@ func (a *App) importParsedLinks(links []*parsedLink, libraryID int, source Impor
 			failed += committed
 		} else {
 			imported += committed
+			// 关键：只有整批提交成功后才登记 URL。
+			// 之前在入 pending 时就写 seen，一旦 SAVEPOINT 回滚或 Commit 失败，
+			// 链接一条没进库，后面同 URL 的行却全被当作「仓库里已有」跳过。
+			for _, k := range committedKeys {
+				seen[k] = true
+			}
 		}
-		pending = nil
+		pending, batchSeen = nil, map[string]bool{}
 	}
 
 	for _, pl := range links {
@@ -379,15 +421,30 @@ func (a *App) importParsedLinks(links []*parsedLink, libraryID int, source Impor
 			break
 		}
 		processed++
-		// Excel 里同样可能有 javascript:/data: 之类的脏链接，导入阶段就挡掉
-		if safe, err := sanitizeLinkURL(pl.URL); err != nil {
+		// Excel 里同样可能有 javascript:/data: 之类的脏链接，导入阶段就挡掉。
+		// 「链接」列允许多行，必须逐行检查；附属链接同样逐条检查。
+		safeURL, err := sanitizeMultilineURL(pl.URL)
+		if err != nil {
 			failed++
 			continue
-		} else {
-			pl.URL = safe
+		}
+		pl.URL = safeURL
+		pl.URLs = splitLines(safeURL)
+		unsafeSub := false
+		for i := range pl.SubLinks {
+			safe, err := sanitizeLinkURL(pl.SubLinks[i].URL)
+			if err != nil || safe == "" {
+				unsafeSub = true
+				break
+			}
+			pl.SubLinks[i].URL = safe
+		}
+		if unsafeSub {
+			failed++
+			continue
 		}
 		key := normalizeURLKey(pl.URL)
-		if key != "" && seen[key] {
+		if key != "" && (seen[key] || batchSeen[key]) {
 			skipped++
 			if progress != nil && processed%200 == 0 {
 				progress(processed, imported, skipped, failed)
@@ -395,9 +452,9 @@ func (a *App) importParsedLinks(links []*parsedLink, libraryID int, source Impor
 			continue
 		}
 		if key != "" {
-			seen[key] = true
+			batchSeen[key] = true
 		}
-		pending = append(pending, pl)
+		pending = append(pending, pendingItem{pl: pl, key: key})
 		if len(pending) >= 500 {
 			flush()
 			if progress != nil {
@@ -719,14 +776,18 @@ func (a *App) buildLinksXLSX(items []LinkDto) ([]byte, error) {
 	f.SetActiveSheet(idx)
 	// excelize.NewFile 默认带一个空 Sheet1，不删的话用户打开先看到一张空表
 	_ = f.DeleteSheet("Sheet1")
-	headers := []string{"序号", "链接形式", "分类", "名称", "链接", "提取码", "网盘过期时间", "平台", "版本", "备注", "AI摘要", "标签", "添加时间"}
+	headers := []string{"序号", "链接形式", "分类", "名称", "链接", "附属链接", "提取码", "网盘过期时间", "平台", "版本", "备注", "AI摘要", "标签", "添加时间"}
 	for i, h := range headers {
 		cell, _ := excelize.CoordinatesToCellName(i+1, 1)
 		_ = f.SetCellValue(sheet, cell, h)
 	}
 	for i, it := range items {
 		row := i + 2
-		values := []any{it.SortOrder, it.LinkType, it.GroupName, it.Title, it.URL,
+		subs := make([]string, 0, len(it.SubLinks))
+		for _, sl := range it.SubLinks {
+			subs = append(subs, sl.URL)
+		}
+		values := []any{it.SortOrder, it.LinkType, it.GroupName, it.Title, it.URL, strings.Join(subs, "\n"),
 			ptrStr(it.ExtractCode), ptrStr(it.ExpireAt), ptrStr(it.Platform), ptrStr(it.Version),
 			ptrStr(it.Remark), ptrStr(it.Summary), strings.Join(it.Tags, ";"), it.CreatedAt}
 		for c, v := range values {
@@ -758,5 +819,3 @@ func (a *App) handleExportEnriched(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", itoa(len(blob)))
 	_, _ = w.Write(blob)
 }
-
-var _ = sql.ErrNoRows

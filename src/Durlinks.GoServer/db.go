@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,6 +18,8 @@ import (
 type DB struct {
 	sql *sql.DB
 	pg  bool
+	// path 是 SQLite 文件路径（PostgreSQL 为空），用于把首次初始口令写在同一目录
+	path string
 }
 
 func (d *DB) IsPostgres() bool { return d.pg }
@@ -71,14 +74,15 @@ func OpenDB(cfg *Config, baseDir string) (*DB, error) {
 		driver string
 		dsn    string
 		pg     bool
+		dbPath string
 	)
 	if cfg.Database.Provider == "postgres" {
 		if strings.TrimSpace(cfg.ConnectionStrings.Postgres) == "" {
 			return nil, fmt.Errorf("使用 PostgreSQL 时必须配置 ConnectionStrings:Postgres")
 		}
-		driver, dsn, pg = "pgx", cfg.ConnectionStrings.Postgres, true
+		driver, dsn, pg = "pgx", normalizePostgresDSN(cfg.ConnectionStrings.Postgres), true
 	} else {
-		dbPath := ResolvePath(baseDir, cfg.Database.Path)
+		dbPath = ResolvePath(baseDir, cfg.Database.Path)
 		if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 			return nil, err
 		}
@@ -101,7 +105,10 @@ func OpenDB(cfg *Config, baseDir string) (*DB, error) {
 	if err := conn.Ping(); err != nil {
 		return nil, err
 	}
-	return &DB{sql: conn, pg: pg}, nil
+	if pg {
+		return &DB{sql: conn, pg: true}, nil
+	}
+	return &DB{sql: conn, pg: false, path: dbPath}, nil
 }
 
 func (d *DB) Close() error { return d.sql.Close() }
@@ -171,7 +178,7 @@ func parseTimeString(s string) time.Time {
 	return time.Time{}
 }
 
-// isoTime 输出 ASP.NET 风格的 ISO8601（UTC，毫秒精度），前端 new Date() 可直接解析。
+// isoTime 输出 ISO8601（UTC，毫秒精度），前端 new Date() 可直接解析。
 func isoTime(t time.Time) string {
 	if t.IsZero() {
 		return time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
@@ -261,6 +268,7 @@ func (d *DB) schemaStatements() []string {
 		"ImportSource" INTEGER NOT NULL,
 		"IsHidden" %s NOT NULL,
 		"IsDeleted" %s NOT NULL,
+		"SubmissionState" INTEGER NOT NULL DEFAULT 0,
 		"LibraryId" INTEGER NULL
 	)`, pkf("PK_Links"), text, text, text, text, text, text, text, text, text, text, ts, boolT, boolT))...)
 	for _, idx := range []struct{ name, col string }{
@@ -347,6 +355,48 @@ func (d *DB) schemaStatements() []string {
 		"UpdatedAt" %s NOT NULL
 	)`, pkf("PK_LlmConfigs"), text, text, text, text, text, text, text, text, boolT, boolT, ts))...)
 
+	// 投稿批次：一次投稿生成一个批次号，批次下挂 1-10 条链接。
+	out = append(out, stmt(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS "Submissions" (
+		"Id" %s,
+		"Ip" %s NOT NULL,
+		"UserAgent" %s NOT NULL,
+		"LibraryId" INTEGER NULL,
+		"ItemCount" INTEGER NOT NULL,
+		"Status" INTEGER NOT NULL DEFAULT 0,
+		"Content" %s NOT NULL,
+		"CreatedAt" %s NOT NULL
+	)`, pkf("PK_Submissions"), text, text, text, ts))...)
+	out = append(out, `CREATE INDEX IF NOT EXISTS "IX_Submissions_Ip" ON "Submissions" ("Ip")`)
+	out = append(out, `CREATE INDEX IF NOT EXISTS "IX_Submissions_CreatedAt" ON "Submissions" ("CreatedAt")`)
+
+	// 投稿 IP 规则：Kind 1=白名单（豁免每小时次数限制），2=黑名单（直接拒绝）
+	out = append(out, stmt(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS "SubmitIpRules" (
+		"Id" %s,
+		"Ip" %s NOT NULL,
+		"Kind" INTEGER NOT NULL,
+		"Note" %s NOT NULL,
+		"CreatedAt" %s NOT NULL
+	)`, pkf("PK_SubmitIpRules"), text, text, ts))...)
+	out = append(out, `CREATE UNIQUE INDEX IF NOT EXISTS "IX_SubmitIpRules_Ip" ON "SubmitIpRules" ("Ip")`)
+
+	// 通知渠道：单行配置（Id=1），不用键值表是为了字段类型明确、迁移简单。
+	out = append(out, stmt(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS "NotifyConfigs" (
+		"Id" INTEGER NOT NULL PRIMARY KEY,
+		"DingEnabled" %s NOT NULL,
+		"DingWebhook" %s NOT NULL,
+		"DingSecret" %s NOT NULL,
+		"MailEnabled" %s NOT NULL,
+		"SmtpHost" %s NOT NULL,
+		"SmtpPort" INTEGER NOT NULL,
+		"SmtpUser" %s NOT NULL,
+		"SmtpPassword" %s NOT NULL,
+		"MailFrom" %s NOT NULL,
+		"MailTo" %s NOT NULL,
+		"UseTLS" %s NOT NULL,
+		"Template" %s NOT NULL,
+		"UpdatedAt" %s NOT NULL
+	)`, boolT, text, text, boolT, text, text, text, text, text, boolT, text, ts))...)
+
 	return out
 }
 
@@ -402,6 +452,17 @@ func (d *DB) migrate() error {
 			return err
 		}
 	}
+	// 投稿状态：0=普通链接，1=待审核，2=已通过，3=已拒绝
+	if !d.columnExists("Links", "SubmissionState") {
+		d.execIgnore(`ALTER TABLE "Links" ADD COLUMN "SubmissionState" INTEGER NOT NULL DEFAULT 0`)
+	}
+	// 索引必须放在补列之后建：老库没有该列时先建索引会直接让启动失败
+	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_Links_SubmissionState" ON "Links" ("SubmissionState")`)
+	// 投稿批次号：一次投稿生成一个 Submissions.Id，链接挂到该批次下，管理端按批次查看/审核
+	if !d.columnExists("Links", "SubmissionId") {
+		d.execIgnore(`ALTER TABLE "Links" ADD COLUMN "SubmissionId" INTEGER NULL`)
+	}
+	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_Links_SubmissionId" ON "Links" ("SubmissionId")`)
 	if !d.columnExists("LlmConfigs", "Name") {
 		d.execIgnore(`ALTER TABLE "LlmConfigs" ADD COLUMN "Name" TEXT NOT NULL DEFAULT ''`)
 	}
@@ -476,25 +537,34 @@ func (d *DB) seed(logf func(string, ...any)) error {
 		}
 	}
 
-	// 3) 默认管理员：admin / $DURLINKS_ADMIN_PASSWORD，缺省 admin123
+	// 3) 默认管理员：admin。口令优先取 $DURLINKS_ADMIN_PASSWORD；
+	// 没有环境变量时随机生成，写进数据库同目录的 admin-initial-password.txt 并打印。
+	// 公网部署不能有"写在 README 里的固定口令"，那等于把后台钥匙公开挂在网上。
 	var userCount int
 	if err := d.sql.QueryRow(`SELECT COUNT(*) FROM "Users"`).Scan(&userCount); err != nil {
 		return err
 	}
-	adminPwd := os.Getenv("DURLINKS_ADMIN_PASSWORD")
-	if adminPwd == "" {
-		adminPwd = "admin123"
-	}
 	if userCount == 0 {
+		adminPwd := strings.TrimSpace(os.Getenv("DURLINKS_ADMIN_PASSWORD"))
+		generated := adminPwd == ""
+		if generated {
+			adminPwd = randomSecret(24)
+		}
 		hash := HashPassword(adminPwd)
 		if _, err := d.sql.Exec(d.Rebind(`INSERT INTO "Users" ("Username","PasswordHash","Role","MfaSecret","MfaEnabled","CreatedAt") VALUES (?,?,?,?,?,?)`),
 			"admin", hash, int(RoleSuperAdmin), nil, d.BoolValue(false), d.now()); err != nil {
 			return err
 		}
-		if os.Getenv("DURLINKS_ADMIN_PASSWORD") == "" {
-			logf("已创建默认管理员账号 admin（口令取自内置默认值，仅限本地开发）；生产环境请设置 DURLINKS_ADMIN_PASSWORD 环境变量后重建数据库")
-		} else {
+		if !generated {
 			logf("已创建管理员账号 admin（口令取自 DURLINKS_ADMIN_PASSWORD）")
+		} else {
+			// 初始口令只写 0600 文件，不再进入任何日志；后台日志曾是 0644，
+			// 明文写进去等于把超管钥匙挂在同一台机器的公共目录里。
+			if p := d.writeInitialPassword(adminPwd); p != "" {
+				logf("已创建管理员账号 admin，初始口令已写入 %s（首次登录后请立即修改密码并删除该文件）", p)
+			} else {
+				logf("已创建管理员账号 admin，但初始口令文件写入失败；请检查数据目录权限或改用 DURLINKS_ADMIN_PASSWORD 预置口令")
+			}
 		}
 	}
 
@@ -524,6 +594,34 @@ func (d *DB) seed(logf func(string, ...any)) error {
 		return err
 	}
 	return nil
+}
+
+// writeInitialPassword 把首次生成的随机口令落到数据库同目录，方便后台运行时查看。
+// 返回文件路径；写不了（只读目录等）返回空串，由调用方退化为只打印日志。
+func (d *DB) writeInitialPassword(pwd string) string {
+	if strings.TrimSpace(d.path) == "" {
+		return ""
+	}
+	p := filepath.Join(filepath.Dir(d.path), "admin-initial-password.txt")
+	body := "Durlinks 管理员初始口令\n用户名：admin\n口令：" + pwd +
+		"\n\n首次登录后请立即修改密码，并删除本文件。\n"
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return ""
+	}
+	if _, err := f.WriteString(body); err != nil {
+		_ = f.Close()
+		return ""
+	}
+	if err := f.Close(); err != nil {
+		return ""
+	}
+	// 老版本可能已生成 0644 文件；这里同时收紧已有文件的权限，
+	// Windows 上则由平台专用实现写真正的 NTFS ACL（os.Chmod 只切只读位）。
+	if err := restrictPrivatePath(p, 0o600); err != nil {
+		return ""
+	}
+	return p
 }
 
 func (d *DB) now() any {
@@ -602,7 +700,7 @@ func (d *DB) backfillCategories() error {
 	// 标签：把已挂在链接上的标签补进字典
 	rows3, err := d.sql.Query(`SELECT DISTINCT tg."Name" FROM "LinkTags" lt JOIN "Tags" tg ON tg."Id" = lt."TagId"`)
 	if err != nil {
-		return nil
+		return err
 	}
 	var tagNames []string
 	for rows3.Next() {
@@ -611,7 +709,11 @@ func (d *DB) backfillCategories() error {
 			tagNames = append(tagNames, n)
 		}
 	}
+	qerr := rows3.Err()
 	rows3.Close()
+	if qerr != nil {
+		return qerr
+	}
 	for _, n := range tagNames {
 		if strings.TrimSpace(n) == "" {
 			continue
@@ -623,4 +725,74 @@ func (d *DB) backfillCategories() error {
 		}
 	}
 	return nil
+}
+
+// normalizePostgresDSN 兼容两种连接串写法：
+//   - 推荐的 URL 形式：postgres://user:pass@host:5432/db?sslmode=disable
+//   - 分号分隔的 keyword=value 形式：Host=x;Port=5432;Database=y;Username=u;Password=p
+//
+// pgx 只认 URL 与「空格分隔的 keyword=value」。把分号形式直接丢给 pgx 不会报错，
+// 而是静默回落成 host=localhost、database="" —— 部署时报「连不上 localhost」，
+// 排查方向会被完全带偏（deploy/docker-compose.prod.yml 正是这么写的）。
+func normalizePostgresDSN(dsn string) string {
+	s := strings.TrimSpace(dsn)
+	if s == "" || !strings.Contains(s, ";") {
+		return s
+	}
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "postgres://") || strings.HasPrefix(low, "postgresql://") {
+		// URL 形式里也可能带分号（密码），不能当分隔符处理
+		return s
+	}
+
+	kv := map[string]string{}
+	for _, part := range strings.Split(s, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			return s // 不是规整的 k=v，交回 pgx 自己判断
+		}
+		kv[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
+	}
+	get := func(keys ...string) string {
+		for _, k := range keys {
+			if v := kv[k]; v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	host := get("host", "server", "hostaddr", "data source")
+	if host == "" || strings.ContainsAny(host, "/,") {
+		// 多主机或 unix socket 这类写法拼不成 URL，原样放行
+		return s
+	}
+	port := get("port")
+	if port == "" {
+		port = "5432"
+	}
+	db := get("database", "dbname", "initial catalog")
+	user := get("username", "user", "user id", "uid")
+	pwd := get("password", "pwd")
+
+	u := &url.URL{Scheme: "postgres", Host: host + ":" + port, Path: "/" + db}
+	if user != "" {
+		u.User = url.UserPassword(user, pwd)
+	}
+	// 其余键（sslmode、connect_timeout 等）原样带到查询串
+	extra := url.Values{}
+	for k, v := range kv {
+		switch k {
+		case "host", "server", "hostaddr", "data source",
+			"port", "database", "dbname", "initial catalog",
+			"username", "user", "user id", "uid", "password", "pwd":
+			continue
+		}
+		extra.Set(k, v)
+	}
+	u.RawQuery = extra.Encode()
+	return u.String()
 }

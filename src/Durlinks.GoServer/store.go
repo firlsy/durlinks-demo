@@ -14,6 +14,13 @@ func (d *DB) likeOp() string {
 	return "LIKE"
 }
 
+// escapeLike 转义 % 和 _，否则分类名里的通配符会变成匹配模式。
+// 所有逗号包裹的原子匹配都必须加 ESCAPE '\' 并使用本函数。
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
+
 func (d *DB) concat(parts ...string) string {
 	return strings.Join(parts, " || ")
 }
@@ -57,25 +64,25 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (string, []any) {
 	if len(q.Groups) > 0 {
 		var ors []string
 		for _, g := range q.Groups {
-			ors = append(ors, d.concat(`','`, `l."GroupName"`, `','`)+` LIKE ?`)
-			args = append(args, "%,"+g+",%")
+			ors = append(ors, d.concat(`','`, `l."GroupName"`, `','`)+` `+d.likeOp()+` ? ESCAPE '\'`)
+			args = append(args, "%,"+escapeLike(g)+",%")
 		}
 		conds = append(conds, "("+strings.Join(ors, " OR ")+")")
 	} else if q.Group != "" {
-		conds = append(conds, d.concat(`','`, `l."GroupName"`, `','`)+` LIKE ?`)
-		args = append(args, "%,"+q.Group+",%")
+		conds = append(conds, d.concat(`','`, `l."GroupName"`, `','`)+` `+d.likeOp()+` ? ESCAPE '\'`)
+		args = append(args, "%,"+escapeLike(q.Group)+",%")
 	}
 
 	if len(q.Platforms) > 0 {
 		var ors []string
 		for _, p := range q.Platforms {
-			ors = append(ors, d.concat(`','`, `COALESCE(l."Platform",'')`, `','`)+` LIKE ?`)
-			args = append(args, "%,"+p+",%")
+			ors = append(ors, d.concat(`','`, `COALESCE(l."Platform",'')`, `','`)+` `+d.likeOp()+` ? ESCAPE '\'`)
+			args = append(args, "%,"+escapeLike(p)+",%")
 		}
 		conds = append(conds, "("+strings.Join(ors, " OR ")+")")
 	} else if q.Platform != "" {
-		conds = append(conds, d.concat(`','`, `COALESCE(l."Platform",'')`, `','`)+` LIKE ?`)
-		args = append(args, "%,"+q.Platform+",%")
+		conds = append(conds, d.concat(`','`, `COALESCE(l."Platform",'')`, `','`)+` `+d.likeOp()+` ? ESCAPE '\'`)
+		args = append(args, "%,"+escapeLike(q.Platform)+",%")
 	}
 
 	if len(q.ImportSources) > 0 {
@@ -102,6 +109,12 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (string, []any) {
 		args = append(args, q.Tag)
 	}
 
+	// 链接形式（单值列，直接等值匹配）
+	if q.LinkType != "" {
+		conds = append(conds, `l."LinkType" = ?`)
+		args = append(args, q.LinkType)
+	}
+
 	return " WHERE " + strings.Join(conds, " AND "), args
 }
 
@@ -111,6 +124,43 @@ const (
 	publicMaxPageSize = 1000
 	adminMaxPageSize  = 1000
 )
+
+// countLinks 只做计数（与 queryLinks 用同一套 WHERE，口径必然一致）。
+func (d *DB) countLinks(q LinkQuery, public bool) (int, error) {
+	where, args := d.buildLinkWhere(q, public)
+	base := ` FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"` + where
+	var total int
+	err := d.sql.QueryRow(d.Rebind(`SELECT COUNT(*)`+base), args...).Scan(&total)
+	return total, err
+}
+
+// queryLinksClamped 先计数、把页码夹进有效范围，再取当页数据。
+//
+// 页面直接拿用户输入的 page 去查，查到空页之后再把页码「纠正」成有效值，
+// 会出现「第 5/5 页 · 没有匹配的链接」这种自相矛盾的画面。计数在前就没有这个窗口。
+func (d *DB) queryLinksClamped(q LinkQuery, public bool, maxSize int) (items []LinkDto, total, page, pageSize int, err error) {
+	q.Page = max(1, q.Page)
+	pageSize = clamp(q.PageSize, 1, maxSize)
+	q.PageSize = pageSize
+
+	total, err = d.countLinks(q, public)
+	if err != nil {
+		return nil, 0, q.Page, pageSize, err
+	}
+	maxPage := 1
+	if total > 0 {
+		maxPage = (total + pageSize - 1) / pageSize
+	}
+	if q.Page > maxPage {
+		q.Page = maxPage
+	}
+	page = q.Page
+	if total == 0 {
+		return []LinkDto{}, 0, page, pageSize, nil
+	}
+	items, _, err = d.queryLinks(q, public)
+	return items, total, page, pageSize, err
+}
 
 // queryLinks 分页查询链接并补齐 urls / subLinks / tags。
 func (d *DB) queryLinks(q LinkQuery, public bool) ([]LinkDto, int, error) {
@@ -229,6 +279,10 @@ func (d *DB) attachDetails(items []LinkDto) error {
 			it.Urls = append(it.Urls, u)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
 	rows.Close()
 
 	rows2, err := d.sql.Query(d.Rebind(`SELECT "LinkId","Url","Title" FROM "LinkSubLinks" WHERE "LinkId" IN (`+ph+`) ORDER BY "SortOrder","Id"`), ids...)
@@ -249,6 +303,10 @@ func (d *DB) attachDetails(items []LinkDto) error {
 			it.SubLinks = append(it.SubLinks, SubLinkDto{URL: u, Title: nullableString(title)})
 		}
 	}
+	if err := rows2.Err(); err != nil {
+		rows2.Close()
+		return err
+	}
 	rows2.Close()
 
 	rows3, err := d.sql.Query(d.Rebind(`SELECT lt."LinkId", tg."Name" FROM "LinkTags" lt JOIN "Tags" tg ON tg."Id"=lt."TagId" WHERE lt."LinkId" IN (`+ph+`) ORDER BY tg."Name"`), ids...)
@@ -268,15 +326,28 @@ func (d *DB) attachDetails(items []LinkDto) error {
 			it.Tags = append(it.Tags, name)
 		}
 	}
+	if err := rows3.Err(); err != nil {
+		rows3.Close()
+		return err
+	}
 	rows3.Close()
 	return nil
 }
 
 // resolveLibraryID 未指定或无效时回退第一个可用库；指定的库不存在返回 nil。
 func (d *DB) resolveLibraryID(libraryID *int) (*int, error) {
+	return d.resolveLibraryIDQ(d.sql, libraryID)
+}
+
+// resolveLibraryIDQ 与 resolveLibraryID 相同，但可以在事务内调用。
+//
+// SQLite 只开了一条连接（见 OpenDB），事务会独占它：在 tx 里再调 d.sql.*
+// 会等一条永远拿不到的空闲连接，请求和整个服务一起卡死。
+// 事务内的所有查询都必须走 tx，这个函数就是给那种场景用的。
+func (d *DB) resolveLibraryIDQ(q dbQuerier, libraryID *int) (*int, error) {
 	if libraryID != nil && *libraryID > 0 {
 		var n int
-		err := d.sql.QueryRow(d.Rebind(`SELECT COUNT(*) FROM "PublishLibraries" WHERE "Id" = ? AND "IsDeleted" = `+d.False()), *libraryID).Scan(&n)
+		err := q.QueryRow(d.Rebind(`SELECT COUNT(*) FROM "PublishLibraries" WHERE "Id" = ? AND "IsDeleted" = `+d.False()), *libraryID).Scan(&n)
 		if err != nil {
 			return nil, err
 		}
@@ -286,7 +357,7 @@ func (d *DB) resolveLibraryID(libraryID *int) (*int, error) {
 		return libraryID, nil
 	}
 	var id sql.NullInt64
-	err := d.sql.QueryRow(`SELECT "Id" FROM "PublishLibraries" WHERE "IsDeleted" = ` + d.False() + ` ORDER BY "SortOrder","Id" LIMIT 1`).Scan(&id)
+	err := q.QueryRow(`SELECT "Id" FROM "PublishLibraries" WHERE "IsDeleted" = ` + d.False() + ` ORDER BY "SortOrder","Id" LIMIT 1`).Scan(&id)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil

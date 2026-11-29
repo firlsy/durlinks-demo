@@ -50,6 +50,7 @@ appsettings.Production.json
 
 # 本地联调临时目录（mock LLM / playwright / 测试库 / 发布产物）
 .tmp-test/
+.tmp-preview/
 .tmp-scan/
 .tmp-win-publish/
 node_modules/

@@ -49,19 +49,19 @@ type dbQuerier interface {
 }
 
 // multiValueInUse 判断多值字段中是否含有某个原子值（逗号包裹精确匹配）。
-func (a *App) multiValueInUse(q dbQuerier, col, name string) bool {
-	sql := a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE ` + a.db.concat(`','`, `"`+col+`"`, `','`) + ` LIKE ?`)
+func (a *App) multiValueInUse(q dbQuerier, col, name string) (bool, error) {
+	sql := a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE ` + a.db.concat(`','`, `"`+col+`"`, `','`) + ` ` + a.db.likeOp() + ` ? ESCAPE '\'`)
 	var n int
-	if err := q.QueryRow(sql, "%,"+name+",%").Scan(&n); err != nil {
-		return false
+	if err := q.QueryRow(sql, "%,"+escapeLike(name)+",%").Scan(&n); err != nil {
+		return false, err
 	}
-	return n > 0
+	return n > 0, nil
 }
 
 // renameMultiValue 在多值字段中把 old 原子替换为 new，逐行拆分重组，避免误伤同串里的其它值。
 func (a *App) renameMultiValue(q dbQuerier, col, old, new string) error {
 	rows, err := q.Query(a.db.Rebind(`SELECT "Id", "`+col+`" FROM "Links" WHERE `+
-		a.db.concat(`','`, `"`+col+`"`, `','`)+` LIKE ?`), "%,"+old+",%")
+		a.db.concat(`','`, `"`+col+`"`, `','`)+` `+a.db.likeOp()+` ? ESCAPE '\'`), "%,"+escapeLike(old)+",%")
 	if err != nil {
 		return err
 	}
@@ -137,6 +137,11 @@ func normalizeCategoryName(v *string) (string, bool) {
 	if name == "" || len([]rune(name)) > 200 {
 		return "", false
 	}
+	// 分组/平台是多值字段，用英文逗号分隔；名字里带逗号会让
+	// `','||列||',' LIKE '%,名字,%'` 永远匹配不上，重命名时还会被拆成两项。
+	if strings.ContainsRune(name, ',') {
+		return "", false
+	}
 	return name, true
 }
 
@@ -165,7 +170,7 @@ func (a *App) handleCreateCategory(w http.ResponseWriter, r *http.Request) {
 	}
 	name, valid := normalizeCategoryName(req.Name)
 	if !valid {
-		writeErr(w, http.StatusBadRequest, "名称不能为空，且不能超过 200 个字符")
+		writeErr(w, http.StatusBadRequest, "名称不能为空、不能超过 200 个字符，也不能包含英文逗号")
 		return
 	}
 	if a.categoryExists(kind, name) {
@@ -195,7 +200,7 @@ func (a *App) handleRenameCategory(w http.ResponseWriter, r *http.Request) {
 	oldName, ok1 := normalizeCategoryName(req.OldName)
 	newName, ok2 := normalizeCategoryName(req.NewName)
 	if !ok1 || !ok2 {
-		writeErr(w, http.StatusBadRequest, "名称不能为空，且不能超过 200 个字符")
+		writeErr(w, http.StatusBadRequest, "名称不能为空、不能超过 200 个字符，也不能包含英文逗号")
 		return
 	}
 	if oldName == newName {
@@ -245,7 +250,12 @@ func (a *App) handleRenameCategory(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]string{"name": newName})
 }
 
-// handleDeleteCategory DELETE /api/admin/categories/{kind}?name=
+// handleDeleteCategory DELETE /api/admin/categories/{kind}?name=[&force=1]
+//
+// 分组 / 平台 / 链接形式是链接上的自由文本，字典项只是下拉候选：仍被使用时直接拒绝。
+// 标签是真正的外键关系，删除会连带摘掉链接上的标签，因此改成两步：
+//   - 不带 force 且仍在使用：返回 409 + inUse 条数，前端弹二次确认；
+//   - 带 force：先删 LinkTags 再删标签（不可撤销）。
 func (a *App) handleDeleteCategory(w http.ResponseWriter, r *http.Request) {
 	kind := strings.ToLower(r.PathValue("kind"))
 	k, ok := categoryKinds[kind]
@@ -262,13 +272,23 @@ func (a *App) handleDeleteCategory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "项目不存在")
 		return
 	}
+	force := r.URL.Query().Get("force") == "1"
+
 	if k.linkCol != "" {
 		used := false
 		if isMultiValueCol(k.linkCol) {
-			used = a.multiValueInUse(a.db.sql, k.linkCol, name)
+			var err error
+			used, err = a.multiValueInUse(a.db.sql, k.linkCol, name)
+			if err != nil {
+				writeInternalErr(w, err)
+				return
+			}
 		} else {
 			var n int
-			_ = a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "`+k.linkCol+`" = ?`), name).Scan(&n)
+			if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "`+k.linkCol+`" = ?`), name).Scan(&n); err != nil {
+				writeInternalErr(w, err)
+				return
+			}
 			used = n > 0
 		}
 		if used {
@@ -276,13 +296,55 @@ func (a *App) handleDeleteCategory(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	defer tx.Rollback()
+
 	if kind == "tag" {
 		var tagID int
-		if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT "Id" FROM "Tags" WHERE "Name" = ?`), name).Scan(&tagID); err == nil {
-			_, _ = a.db.sql.Exec(a.db.Rebind(`DELETE FROM "LinkTags" WHERE "TagId" = ?`), tagID)
+		if err := tx.QueryRow(a.db.Rebind(`SELECT "Id" FROM "Tags" WHERE "Name" = ?`), name).Scan(&tagID); err != nil {
+			if err == sql.ErrNoRows {
+				writeErr(w, http.StatusNotFound, "项目不存在")
+				return
+			}
+			writeInternalErr(w, err)
+			return
+		}
+		var used int
+		if err := tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "LinkTags" WHERE "TagId" = ?`), tagID).Scan(&used); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		if used > 0 && !force {
+			// 让前端带着「还剩几条」去弹二次确认，而不是一句干巴巴的 409
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"message": "该标签仍被 " + itoa(used) + " 条链接使用",
+				"inUse":   used,
+			})
+			return
+		}
+		// 摘关联与删标签必须同事务：中途失败不能留下「标签还在、关联全丢」。
+		if used > 0 {
+			if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "LinkTags" WHERE "TagId" = ?`), tagID); err != nil {
+				writeInternalErr(w, err)
+				return
+			}
+		}
+		if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "Tags" WHERE "Id" = ?`), tagID); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+	} else {
+		if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "`+k.table+`" WHERE "Name" = ?`), name); err != nil {
+			writeInternalErr(w, err)
+			return
 		}
 	}
-	if _, err := a.db.sql.Exec(a.db.Rebind(`DELETE FROM "`+k.table+`" WHERE "Name" = ?`), name); err != nil {
+	if err := tx.Commit(); err != nil {
 		writeInternalErr(w, err)
 		return
 	}
@@ -322,41 +384,76 @@ func (a *App) handleBatchDeleteCategories(w http.ResponseWriter, r *http.Request
 
 	result := CategoryBatchDeleteResult{Deleted: []string{}, Skipped: []string{}}
 	if kind == "tag" {
-		// 先解除关联，再删标签
+		// 批量删除同样遵守「在用则跳过」：确认框里写的就是这个语义。
+		// 需要强删就单个走两步确认（?force=1），避免一次误勾把几十条链接的标签清空。
 		ph := strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")
 		args := strArgs(names)
-		if rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id","Name" FROM "Tags" WHERE "Name" IN (`+ph+`)`), args...); err == nil {
-			type pair struct {
-				id   int
-				name string
+		rows, err := a.db.sql.Query(a.db.Rebind(`SELECT t."Id", t."Name", COUNT(lt."LinkId")
+			FROM "Tags" t LEFT JOIN "LinkTags" lt ON lt."TagId" = t."Id"
+			WHERE t."Name" IN (`+ph+`) GROUP BY t."Id", t."Name"`), args...)
+		if err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		type pair struct {
+			id   int
+			name string
+			used int
+		}
+		var pairs []pair
+		for rows.Next() {
+			var p pair
+			if err := rows.Scan(&p.id, &p.name, &p.used); err != nil {
+				rows.Close()
+				writeInternalErr(w, err)
+				return
 			}
-			var pairs []pair
-			for rows.Next() {
-				var p pair
-				if err := rows.Scan(&p.id, &p.name); err == nil {
-					pairs = append(pairs, p)
-				}
-			}
+			pairs = append(pairs, p)
+		}
+		if err := rows.Err(); err != nil {
 			rows.Close()
-			for _, p := range pairs {
-				_, _ = a.db.sql.Exec(a.db.Rebind(`DELETE FROM "LinkTags" WHERE "TagId" = ?`), p.id)
-				_, _ = a.db.sql.Exec(a.db.Rebind(`DELETE FROM "Tags" WHERE "Id" = ?`), p.id)
-				result.Deleted = append(result.Deleted, p.name)
+			writeInternalErr(w, err)
+			return
+		}
+		rows.Close()
+		for _, p := range pairs {
+			if p.used > 0 {
+				result.Skipped = append(result.Skipped, p.name)
+				continue
 			}
+			// 与单个删除保持同一原子性：关联和标签要么一起删，要么都不动。
+			tx, err := a.db.sql.Begin()
+			if err != nil {
+				result.Skipped = append(result.Skipped, p.name)
+				continue
+			}
+			if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "LinkTags" WHERE "TagId" = ?`), p.id); err != nil {
+				_ = tx.Rollback()
+				result.Skipped = append(result.Skipped, p.name)
+				continue
+			}
+			if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "Tags" WHERE "Id" = ?`), p.id); err != nil {
+				_ = tx.Rollback()
+				result.Skipped = append(result.Skipped, p.name)
+				continue
+			}
+			if err := tx.Commit(); err != nil {
+				result.Skipped = append(result.Skipped, p.name)
+				continue
+			}
+			result.Deleted = append(result.Deleted, p.name)
 		}
 		sort.Strings(result.Deleted)
+		sort.Strings(result.Skipped)
+		// 只补齐「既没删掉、也没被记为跳过」的名字（不存在的项），
+		// 否则"在用"会被上面和这里各记一次，前端看到重复项。
 		for _, n := range names {
-			found := false
-			for _, d := range result.Deleted {
-				if d == n {
-					found = true
-					break
-				}
+			if containsString(result.Deleted, n) || containsString(result.Skipped, n) {
+				continue
 			}
-			if !found {
-				result.Skipped = append(result.Skipped, n)
-			}
+			result.Skipped = append(result.Skipped, n)
 		}
+		sort.Strings(result.Skipped)
 		writeOK(w, result)
 		return
 	}
@@ -366,21 +463,39 @@ func (a *App) handleBatchDeleteCategories(w http.ResponseWriter, r *http.Request
 	if isMultiValueCol(k.linkCol) {
 		// 多值字段：原子匹配，避免 "音乐,电影" 中的 "音乐" 被漏检
 		for _, name := range names {
-			if a.multiValueInUse(a.db.sql, k.linkCol, name) {
+			inUse, err := a.multiValueInUse(a.db.sql, k.linkCol, name)
+			if err != nil {
+				writeInternalErr(w, err)
+				return
+			}
+			if inUse {
 				used[name] = true
 			}
 		}
 	} else {
 		ph := strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")
-		if rows, err := a.db.sql.Query(a.db.Rebind(`SELECT DISTINCT "`+k.linkCol+`" FROM "Links" WHERE "`+k.linkCol+`" IN (`+ph+`)`), strArgs(names)...); err == nil {
-			for rows.Next() {
-				var v sql.NullString
-				if err := rows.Scan(&v); err == nil && v.Valid {
-					used[v.String] = true
-				}
-			}
-			rows.Close()
+		rows, err := a.db.sql.Query(a.db.Rebind(`SELECT DISTINCT "`+k.linkCol+`" FROM "Links" WHERE "`+k.linkCol+`" IN (`+ph+`)`), strArgs(names)...)
+		if err != nil {
+			writeInternalErr(w, err)
+			return
 		}
+		for rows.Next() {
+			var v sql.NullString
+			if err := rows.Scan(&v); err != nil {
+				rows.Close()
+				writeInternalErr(w, err)
+				return
+			}
+			if v.Valid {
+				used[v.String] = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			writeInternalErr(w, err)
+			return
+		}
+		rows.Close()
 	}
 	for _, name := range names {
 		if used[name] {
@@ -538,4 +653,13 @@ func (a *App) handleNormalizeTags(w http.ResponseWriter, r *http.Request) {
 		"removed": removed,
 		"message": fmt.Sprintf("整理完成：规范 %d 项，合并 %d 项，删除 %d 项", renamed, merged, removed),
 	})
+}
+
+func containsString(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }

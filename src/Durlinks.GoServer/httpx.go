@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func nowTime() time.Time { return time.Now().UTC() }
@@ -85,6 +86,7 @@ func parseLinkQuery(r *http.Request) LinkQuery {
 		Group:    strings.TrimSpace(r.URL.Query().Get("group")),
 		Tag:      strings.TrimSpace(r.URL.Query().Get("tag")),
 		Platform: strings.TrimSpace(r.URL.Query().Get("platform")),
+		LinkType: strings.TrimSpace(r.URL.Query().Get("linkType")),
 		Channel:  strings.ToLower(strings.TrimSpace(r.URL.Query().Get("channel"))),
 		Page:     queryInt(r, "page", 1),
 		PageSize: queryInt(r, "pageSize", 20),
@@ -129,6 +131,19 @@ func pathID(r *http.Request, name string) (int, bool) {
 		return 0, false
 	}
 	return n, true
+}
+
+// truncateUTF8 按字节上限截断，但不会切断多字节字符。
+// 直接 b[:max] 可能把中文/emoji 劈成两半，写进库里就是非法 UTF-8。
+func truncateUTF8(b []byte, max int) []byte {
+	if max <= 0 || len(b) <= max {
+		return b
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(b[cut]) {
+		cut--
+	}
+	return b[:cut]
 }
 
 func strPtr(s string) *string { return &s }

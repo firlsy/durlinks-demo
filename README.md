@@ -4,10 +4,10 @@
 
 - 用户端：关键词 / 分组 / 平台 / 标签 / 来源筛选，卡片式布局，手机可用
 - 管理端：链接增删改、发布库、分组标签、Excel 批量导入、AI 补料（摘要 + 标签）、用户与 MFA
-- 部署：**不需要 .NET 运行时**，编译出一个二进制丢到 Linux / Windows 机器上就能跑
-- 默认管理员账户：**`admin` / `admin123`**（首次登录后请立即修改）
+- 部署：**无运行时依赖**，编译出一个二进制丢到 Linux / Windows 机器上就能跑
+- 默认管理员：**`admin`**；初始口令首次启动时随机生成，见启动日志或 `data/admin-initial-password.txt`
 
-> 版本 v1.8.26 · 用户端与管理端均由 Go 服务端直接渲染（`Web.Mode=go`、`Web.AdminMode=go`），不再依赖 Blazor 静态产物。
+> 版本 v1.8.27 · 用户端与管理端均由 Go 服务端直接渲染（`Web.Mode=go`、`Web.AdminMode=go`），不依赖静态站产物。
 
 ---
 
@@ -29,23 +29,25 @@ bash deploy/go/build-linux.sh          # amd64，产物 dist/durlinks-server-lin
 bash deploy/go/build-linux.sh arm64    # ARM 服务器
 ```
 
-### 2. 配置
+### 2. 配置（可跳过）
 
-首次构建会在 `run/` 生成 `appsettings.json`（已存在则保留）。关键项：
+**首次启动时如果没有 `appsettings.json`，程序会自动生成一份并写入 48 位随机 JWT 密钥**，所以解压就能直接跑。只有要改端口、放开局域网访问时才需要编辑它：
 
 ```json
 {
   "Database": { "Provider": "sqlite", "Path": "data/durlinks.db" },
-  "Kestrel": { "Host": "localhost" },
+  "Kestrel": { "Host": "0.0.0.0" },
   "Ports": { "Public": 8789, "Admin": 8788 },
   "Web": { "Mode": "go", "AdminMode": "go" },
-  "Jwt": { "Secret": "换成至少 32 位的随机串" }
+  "Jwt": { "Secret": "首次启动自动填入的随机串" }
 }
 ```
 
-- 生成 JWT 密钥：`openssl rand -base64 48`
+- 想自己指定密钥：`openssl rand -base64 48`，填进 `Jwt:Secret`（≥32 位；写短了程序会报错而不是悄悄替换）
 - 对外开放把 `Kestrel:Host` 改成 `0.0.0.0`（更推荐只绑本地、用反代暴露）
+- 配置文件用记事本存成 UTF-8 带 BOM 也能读
 - 所有配置项都能用环境变量覆盖，见第三节
+- `appsettings.example.json` 只是参考模板，改它不会被读取
 
 ### 3. 启动
 
@@ -54,12 +56,16 @@ cd run
 ./durlinks-server          # Windows：durlinks-server.exe
 ```
 
-- 用户端：<http://localhost:8789>（免登录）
-- 管理端：<http://localhost:8788> → 账号 `admin` / 密码 `admin123`
-- 数据库：`run/data/durlinks.db`（SQLite，首次启动自动建库并写入默认管理员）
-- 首次建库可用环境变量 `DURLINKS_ADMIN_PASSWORD` 覆盖初始口令
+Windows 发布包更省事：解压后**双击 `start.bat`**，服务启动约 1 秒后转入后台，**关闭窗口不影响运行**；停止服务双击 `stop.bat`。要盯着日志调试就用 `start.bat fg`（前台模式，关窗口即停）。
 
-看到两个端口都起来就完事了。没有 `.NET`，没有 `dotnet run`，没有 Blazor 静态目录。
+- 用户端：<http://localhost:8789>（免登录）
+- 管理端：<http://localhost:8788> → 账号 `admin`，密码见首次启动日志（或 `data/admin-initial-password.txt`）
+- 数据库：`data/durlinks.db`（SQLite，首次启动自动建库并写入默认管理员）
+- 首次启动会打印「已生成随机 JWT 密钥并写入 …」，生成的 `appsettings.json` 相当于密钥文件，别外传
+- 想自定初始口令就设 `DURLINKS_ADMIN_PASSWORD`；不设则随机生成并落盘
+- Windows 后台模式的日志写在 `logs/server.log`（窗口关掉后唯一能看到日志的地方）
+
+看到两个端口都起来就完事了。不需要额外运行时，也不需要静态站目录。
 
 ---
 
@@ -74,9 +80,8 @@ cd run
 | `deploy/` | Go 版 Dockerfile / Compose / systemd 单元 |
 | `docs/` | 数据库配置、版本记录 |
 
-历史 .NET 源码（Server / Web / AdminWeb / Shared / Desktop）已从版本控制移除，仅本地保留作迁移参考，不推送、不需要。
 
-技术栈：Go · `net/http` + `html/template` + `go:embed` · SQLite（modernc）/ PostgreSQL（pgx）· JWT + PBKDF2。
+技术栈：Go · `net/http` + `html/template` + `go:embed` · SQLite（modernc）/ PostgreSQL（pgx）· JWT + 口令哈希。
 
 ---
 
@@ -88,14 +93,14 @@ cd run
 |---|---|---|---|
 | `Database:Provider` | `DURLINKS_DB_PROVIDER` | `sqlite` | `sqlite` 或 `postgres` |
 | `Database:Path` | `DURLINKS_DB_PATH` | `data/durlinks.db` | SQLite 路径（相对程序目录） |
-| `ConnectionStrings:Postgres` | `DURLINKS_POSTGRES` | — | PostgreSQL 连接串 |
+| `ConnectionStrings:Postgres` | `DURLINKS_POSTGRES` | — | PostgreSQL 连接串；`postgres://…` 与 `Host=x;Port=5432;…` 两种写法都支持 |
 | `Kestrel:Host` | `DURLINKS_HOST` | `localhost` | 对外服务设 `0.0.0.0` |
 | `Ports:Public` / `Ports:Admin` | `DURLINKS_PORT_PUBLIC` / `DURLINKS_PORT_ADMIN` | `8789` / `8788` | 用户端 / 管理端端口 |
-| `Jwt:Secret` | `DURLINKS_JWT_SECRET` | 占位符 | **生产必须 ≥32 位随机串** |
+| `Jwt:Secret` | `DURLINKS_JWT_SECRET` | 自动生成 48 位随机串 | 生产建议自行指定 ≥32 位随机串 |
 | `Web:Mode` / `Web:AdminMode` | — | `go` | `go`=服务端渲染；`static`=托管旧静态站 |
 | `Security:BehindProxy` | — | `false` | 反代后信任 `X-Forwarded-Proto` |
 | `Security:CookieSecure` | — | 自动 | 强制下发 Secure cookie（HTTPS 场景） |
-| `DURLINKS_ADMIN_PASSWORD` | 同左 | `admin123` | 仅首次建库时生效 |
+| `DURLINKS_ADMIN_PASSWORD` | 同左 | 首次启动随机生成 | 仅首次建库生效；不设时写入 `data/admin-initial-password.txt` |
 
 ---
 
@@ -141,6 +146,16 @@ sudo systemctl status durlinks --no-pager
 - 不想用配置文件，就在 unit 里加 `EnvironmentFile=/etc/durlinks/durlinks.env`，键值统一用 `DURLINKS_*`。
 - **导入模板已内置进二进制**，不用再往服务器拷 xlsx；要自定义就放 `/opt/durlinks/app/templates/导入模板.xlsx` 覆盖。
 - 升级 = 换 `/opt/durlinks/app/durlinks-server` + `sudo systemctl restart durlinks`；数据始终在 `/opt/durlinks/data/`。
+
+日常增量更新（交叉编译 → SFTP 推送 → sha256 校验 → 原子替换 → 重启 → 探活 → 失败自动回滚）用一条命令，详见 [`docs/DEPLOY-TEST.md`](docs/DEPLOY-TEST.md)：
+
+```bash
+bash deploy/go/build-linux.sh amd64 && python deploy/go/remote_deploy.py \
+  --binary dist/durlinks-server-linux-amd64 --service durlinks-go \
+  --remote-dir /opt/durlinks-go --health http://127.0.0.1:8789/
+```
+
+（凭据从根目录 `secrets.env` 读取，不入库；Git Bash 下路径参数前加 `MSYS_NO_PATHCONV=1`。）
 
 防火墙只放行反代机器；直接暴露时放行 8789/8788，但**管理端 8788 不要裸露公网**。
 
@@ -197,18 +212,31 @@ SQLite 场景更简单，什么都不设，二进制同目录放个 `data/` 就�
 server {
     listen 443 ssl http2;
     server_name links.example.com;
-    location / { proxy_pass http://127.0.0.1:8789; proxy_set_header Host $host; }
+    location / {
+        proxy_pass http://127.0.0.1:8789;
+        proxy_set_header Host $host;
+        # 投稿限流与「IP 提交排行」靠这两个头取真实 IP：
+        # 必须用 $remote_addr 覆盖，不能写成 $proxy_add_x_forwarded_for（那样客户端能自己伪造）
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+    }
 }
 server {
     listen 443 ssl http2;
     server_name links-admin.example.com;
-    location / { proxy_pass http://127.0.0.1:8788; proxy_set_header Host $host; }
+    location / {
+        proxy_pass http://127.0.0.1:8788;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+    }
 }
 ```
 
 - 单域名：`/` 转 8789，`/console/` 转 8788
-- Caddy：`links.example.com { reverse_proxy 127.0.0.1:8789 }`
+- Caddy：`links.example.com { reverse_proxy 127.0.0.1:8789 }`（默认已带 `X-Forwarded-For`）
 - 反代后若登录态异常，在配置里打开 `Security:BehindProxy=true`
+- **真实 IP 前提**：服务端只在 `RemoteAddr` 是回环 / 内网地址时才信 `X-Real-IP`、`X-Forwarded-For` 首段，并要求反代**覆盖**这两个头。若反代只是追加（`$proxy_add_x_forwarded_for`），投稿者可以自己塞一个假 IP 绕过「每 IP 每小时 10 批」。
 
 ---
 
@@ -253,9 +281,10 @@ cp /opt/durlinks/app/appsettings.json /backup/
 
 模板：管理端「导入 Excel」弹窗里的 **↓ 下载导入模板** 直接下载（模板已内置进二进制，部署时不用再额外带文件；要自定义就放 `templates/导入模板.xlsx` 覆盖）。
 
-14 列：序号 / 链接形式 / 分类 / 名称 / 链接 / 提取码 / 网盘过期时间 / 平台 / 版本 / 附属链接 / 添加时间 / 标签 / 备注 / AI摘要。
+13 列：序号 / 链接形式 / 分类 / 名称 / 链接 / 提取码 / 网盘过期时间 / 平台 / 版本 / 附属链接 / 标签 / 备注 / AI摘要。
 
 - 序号、AI摘要自动生成，不用填
+- 添加时间不再出现在模板里：新建或导入时由服务端写入入库时间
 - 只有「网盘」才填提取码与过期时间
 - 「下载直链」必填平台
 - 大文件（数万行）后台导入，关掉弹窗进度也不丢
@@ -264,12 +293,14 @@ cp /opt/durlinks/app/appsettings.json /backup/
 
 ## 八、安全清单（部署后务必做）
 
-1. 登录管理端，**立刻修改 admin 密码**（账号设置 → 修改密码）
+1. 登录管理端，**立刻修改 admin 密码**（账号设置 → 修改密码），并删除 `data/admin-initial-password.txt`
 2. 换掉 `Jwt:Secret`，不要用示例值
 3. 数据库使用强口令，且只监听本机/内网
 4. 管理端口 8788 不要直接暴露公网；必须暴露时加反代鉴权或 IP 白名单
 5. 建议给 admin 开启 MFA（账号设置 → 两步验证）
 6. `secrets.env`、`appsettings.json`、数据库文件不要提交到 Git
+7. 投稿限流依赖真实 IP：反代必须**覆盖** `X-Real-IP` / `X-Forwarded-For`（见 4.5），否则限流形同虚设
+8. 通知里的钉钉 webhook、SMTP 密码存库为明文，备份文件请当敏感数据处理；界面只会回显 `********`
 
 ---
 
@@ -281,7 +312,7 @@ cp /opt/durlinks/app/appsettings.json /backup/
 
 **管理端能登录但接口 401**：令牌失效或前后端版本不匹配，重新登录；仍是 401 则重新编译部署。
 
-**登录页白屏**：不要再用旧 Blazor 静态站目录，Go 模式下用户端/管理端由服务端直接渲染。
+**登录页白屏**：不要再用旧静态站目录，服务端直接渲染模式下用户端/管理端由 Go 生成。
 
 **导入报时间格式错误**：新版本已修复（Excel 时间按 +08:00 转 UTC），旧库请重新导入。
 

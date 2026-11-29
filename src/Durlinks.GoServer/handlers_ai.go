@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -17,7 +18,7 @@ import (
 
 // ======================= LLM 调用（OpenAI 兼容协议） =======================
 
-// chatURL 把用户填的 endpoint 归一成 chat/completions 地址。
+// chatURL 把用户填的 endpoint 归一成 OpenAI chat/completions 地址。
 // 兼容三种填法：…/v1、…/v1/chat/completions、以及只填域名（自动补 /v1）。
 func chatURL(endpoint string) string {
 	e := strings.TrimSuffix(strings.TrimSpace(endpoint), "/")
@@ -31,10 +32,57 @@ func chatURL(endpoint string) string {
 	return e + "/v1/chat/completions"
 }
 
+// anthropicMessagesURL 归一成 Anthropic Messages API 地址。
+func anthropicMessagesURL(endpoint string) string {
+	e := strings.TrimSuffix(strings.TrimSpace(endpoint), "/")
+	low := strings.ToLower(e)
+	if strings.HasSuffix(low, "/v1/messages") || strings.HasSuffix(low, "/messages") {
+		return e
+	}
+	if strings.HasSuffix(low, "/v1") || strings.HasSuffix(low, "/v1beta") {
+		return e + "/messages"
+	}
+	return e + "/v1/messages"
+}
+
+// geminiGenerateURL 归一成 Gemini generateContent 地址。
+func geminiGenerateURL(endpoint, model string) string {
+	e := strings.TrimSuffix(strings.TrimSpace(endpoint), "/")
+	low := strings.ToLower(e)
+	if strings.HasSuffix(low, ":generatecontent") {
+		return e
+	}
+	if strings.HasSuffix(low, "/v1beta") {
+		return e + "/models/" + url.PathEscape(model) + ":generateContent"
+	}
+	if strings.HasSuffix(low, "/models") {
+		return e + "/" + url.PathEscape(model) + ":generateContent"
+	}
+	return e + "/v1beta/models/" + url.PathEscape(model) + ":generateContent"
+}
+
+// responsesURL 归一成 OpenAI Responses API 地址。
+func responsesURL(endpoint string) string {
+	e := strings.TrimSuffix(strings.TrimSpace(endpoint), "/")
+	low := strings.ToLower(e)
+	if strings.HasSuffix(low, "/v1/responses") || strings.HasSuffix(low, "/responses") {
+		return e
+	}
+	if strings.HasSuffix(low, "/v1") {
+		return e + "/responses"
+	}
+	return e + "/v1/responses"
+}
+
 type chatChoice struct {
 	Message struct {
 		Content string `json:"content"`
 	} `json:"message"`
+}
+
+type textPart struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
 }
 
 type chatResponse struct {
@@ -42,6 +90,56 @@ type chatResponse struct {
 	Error   *struct {
 		Message string `json:"message"`
 	} `json:"error"`
+	Content []textPart `json:"content"`
+	Output  []struct {
+		Content []textPart `json:"content"`
+	} `json:"output"`
+	Candidates []struct {
+		Content struct {
+			Parts []struct {
+				Text string `json:"text"`
+			} `json:"parts"`
+		} `json:"content"`
+	} `json:"candidates"`
+}
+
+// extractChatText 按协议解析模型输出；探测接口按协议发不同鉴权头，
+// 真正调用也必须按协议解析，否则 Anthropic/Gemini 会“测通但用不了”。
+func extractChatText(payload []byte, protocol string) (string, error) {
+	var parsed chatResponse
+	if err := json.Unmarshal(payload, &parsed); err != nil {
+		return "", fmt.Errorf("响应不是合法 JSON: %w", err)
+	}
+	if parsed.Error != nil && parsed.Error.Message != "" {
+		return "", fmt.Errorf("模型返回错误: %s", parsed.Error.Message)
+	}
+	var b strings.Builder
+	switch protocol {
+	case "anthropic":
+		for _, p := range parsed.Content {
+			b.WriteString(p.Text)
+		}
+	case "gemini":
+		for _, c := range parsed.Candidates {
+			for _, p := range c.Content.Parts {
+				b.WriteString(p.Text)
+			}
+		}
+	case "openai_responses":
+		for _, o := range parsed.Output {
+			for _, p := range o.Content {
+				b.WriteString(p.Text)
+			}
+		}
+	default:
+		if len(parsed.Choices) > 0 {
+			return parsed.Choices[0].Message.Content, nil
+		}
+	}
+	if s := strings.TrimSpace(b.String()); s != "" {
+		return s, nil
+	}
+	return "", fmt.Errorf("模型没有返回内容")
 }
 
 // llmThrottle 全局最小请求间隔，避免批量补料以最大并发猛打 LLM API 耗尽额度。
@@ -61,8 +159,17 @@ func (a *App) throttleLLM(ctx context.Context) error {
 	// 锁内只计算本次应等待到的时间点，绝不在持锁时 sleep，
 	// 避免单个长等待阻塞所有 LLM 请求。
 	llmThrottle.mu.Lock()
-	wait := minInterval - time.Since(llmThrottle.lastAt)
-	llmThrottle.lastAt = time.Now().Add(wait)
+	now := time.Now()
+	var wait time.Duration
+	// lastAt 是零值时说明服务刚起来：首个请求直接放行（不能因为"上次调用在公元 1 年"
+	// 就算出一个负数等待，那样节流会永远不生效）。
+	if !llmThrottle.lastAt.IsZero() {
+		wait = minInterval - now.Sub(llmThrottle.lastAt)
+		if wait < 0 {
+			wait = 0
+		}
+	}
+	llmThrottle.lastAt = now.Add(wait)
 	llmThrottle.mu.Unlock()
 	if wait > 0 {
 		timer := time.NewTimer(wait)
@@ -77,6 +184,8 @@ func (a *App) throttleLLM(ctx context.Context) error {
 }
 
 // callChat 发一次 chat 请求，返回模型输出的原文。
+// 探测（probeLLM）按协议使用不同鉴权头，这里必须构造同样协议格式的请求，
+// 否则 Anthropic / Gemini / OpenAI Responses 会“测试通过、实际调用失败”。
 func (a *App) callChat(ctx context.Context, cfg *LlmConfig, systemPrompt, userPrompt string, maxTokens int) (string, error) {
 	if cfg == nil {
 		return "", fmt.Errorf("未配置 LLM")
@@ -93,26 +202,62 @@ func (a *App) callChat(ctx context.Context, cfg *LlmConfig, systemPrompt, userPr
 	if maxTokens <= 0 {
 		maxTokens = 800
 	}
-	body := map[string]any{
-		"model":       cfg.Model,
-		"messages":    []map[string]string{{"role": "system", "content": systemPrompt}, {"role": "user", "content": userPrompt}},
-		"temperature": 0.3,
-		"max_tokens":  maxTokens,
-	}
-	if normalizeProtocol(cfg.Protocol) == "openai" {
-		// 多数兼容站支持 JSON 模式；不支持时会忽略该字段
-		body["response_format"] = map[string]string{"type": "json_object"}
+	protocol := normalizeProtocol(cfg.Protocol)
+	var endpoint string
+	var body map[string]any
+	headers := map[string]string{"Content-Type": "application/json"}
+	switch protocol {
+	case "anthropic":
+		endpoint = anthropicMessagesURL(cfg.ApiEndpoint)
+		headers["x-api-key"] = cfg.ApiKey
+		headers["anthropic-version"] = "2023-06-01"
+		body = map[string]any{
+			"model": cfg.Model, "max_tokens": maxTokens, "system": systemPrompt,
+			"messages": []map[string]string{{"role": "user", "content": userPrompt}},
+		}
+	case "gemini":
+		endpoint = geminiGenerateURL(cfg.ApiEndpoint, cfg.Model)
+		headers["x-goog-api-key"] = cfg.ApiKey
+		body = map[string]any{
+			"system_instruction": map[string]any{
+				"parts": []map[string]string{{"text": systemPrompt}},
+			},
+			"contents": []map[string]any{{
+				"role":  "user",
+				"parts": []map[string]string{{"text": userPrompt}},
+			}},
+			"generationConfig": map[string]any{"maxOutputTokens": maxTokens},
+		}
+	case "openai_responses":
+		endpoint = responsesURL(cfg.ApiEndpoint)
+		headers["Authorization"] = "Bearer " + cfg.ApiKey
+		body = map[string]any{
+			"model": cfg.Model, "instructions": systemPrompt, "input": userPrompt,
+			"max_output_tokens": maxTokens,
+		}
+	default:
+		endpoint = chatURL(cfg.ApiEndpoint)
+		headers["Authorization"] = "Bearer " + cfg.ApiKey
+		body = map[string]any{
+			"model":       cfg.Model,
+			"messages":    []map[string]string{{"role": "system", "content": systemPrompt}, {"role": "user", "content": userPrompt}},
+			"temperature": 0.3,
+			"max_tokens":  maxTokens,
+			// 多数兼容站支持 JSON 模式；不支持时会忽略该字段
+			"response_format": map[string]string{"type": "json_object"},
+		}
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatURL(cfg.ApiEndpoint), bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+cfg.ApiKey)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 
 	resp, err := llmHTTPClient().Do(req)
 	if err != nil {
@@ -123,17 +268,7 @@ func (a *App) callChat(ctx context.Context, cfg *LlmConfig, systemPrompt, userPr
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(payload), 300))
 	}
-	var parsed chatResponse
-	if err := json.Unmarshal(payload, &parsed); err != nil {
-		return "", fmt.Errorf("响应不是合法 JSON: %w", err)
-	}
-	if parsed.Error != nil && parsed.Error.Message != "" {
-		return "", fmt.Errorf("模型返回错误: %s", parsed.Error.Message)
-	}
-	if len(parsed.Choices) == 0 {
-		return "", fmt.Errorf("模型没有返回内容")
-	}
-	return parsed.Choices[0].Message.Content, nil
+	return extractChatText(payload, protocol)
 }
 
 // extractJSONBlock 兼容 ```json 包裹与前后夹带说明文字。
@@ -164,32 +299,32 @@ type enrichResult struct {
 var (
 	tagBareVersionRE = regexp.MustCompile(`^(?:\d+(?:\.\d+)*|版本\d+(?:\.\d+)*)$`)
 	// 组织名、站点名、状态词都不适合做内容标签；它们的存在会让标签库迅速膨胀。
-	tagNoiseRE = regexp.MustCompile(`(?i)(基金会|社区|有限公司|股份|科技|软件|ltd|inc|llc|gmbh|co\.?kg|corporation|company|team|project|foundation|systems|solutions|official|官方|https?|www\.|镜像站|镜像源|下载站)`)
+	tagNoiseRE   = regexp.MustCompile(`(?i)(基金会|社区|有限公司|股份|科技|软件|ltd|inc|llc|gmbh|co\.?kg|corporation|company|team|project|foundation|systems|solutions|official|官方|https?|www\.|镜像站|镜像源|下载站)`)
 	tagGenericRE = regexp.MustCompile(`(?i)^(下载|镜像|镜像站|官网|普通网址|网址|链接|网络|repo|org|com|net|html|iso|img|vhd|qcow2|下载镜像|安装镜像|系统安装镜像|启动安装镜像|云服务器镜像|最新|稳定版|正式版|滚动版|有效|待验证|已归档|需授权|常用|linux发行版|linux 发行版|dvd)$`)
 	// 把长期积累的同义/带组织后缀标签收敛到统一名称。
 	tagCanonical = map[string]string{
 		"arm64": "aarch64", "amd64": "x86_64", "x64": "x86_64", "x86-64": "x86_64",
 		"debianproject（spi）": "Debian", "debianproject(spi)": "Debian",
 		"canonical ltd.": "Ubuntu", "canonical ltd": "Ubuntu", "canonicalltd.": "Ubuntu", "canonicalltd": "Ubuntu",
-		"openatomopeneuler（开放原子开源基金会）": "openEuler",
+		"openatomopeneuler（开放原子开源基金会）":      "openEuler",
 		"rockyenterprisesoftwarefoundation": "Rocky Linux",
-		"almalinuxosfoundation": "AlmaLinux",
-		"archlinux社区": "Arch Linux",
-		"thefreebsdproject": "FreeBSD",
-		"fedoraproject（redhat赞助）": "Fedora",
-		"linuxmintteam": "Linux Mint",
-		"suse/opensuseproject": "openSUSE",
-		"麒麟软件有限公司": "Kylin",
-		"redhat/centosproject": "CentOS",
-		"腾讯云": "Tencent Cloud",
-		"ixsystems·inc.": "TrueNAS",
-		"武汉深之度科技有限公司": "Deepin",
-		"统信软件技术有限公司": "UOS",
-		"proxmoxserversolutionsgmbh": "Proxmox VE",
-		"offensivesecurity": "Kali Linux",
-		"阿里云计算有限公司": "Alibaba Cloud Linux",
-		"manjarogmbh&co.kg": "Manjaro",
-		"飞牛网络科技（深圳）有限公司": "飞牛 NAS",
+		"almalinuxosfoundation":             "AlmaLinux",
+		"archlinux社区":                       "Arch Linux",
+		"thefreebsdproject":                 "FreeBSD",
+		"fedoraproject（redhat赞助）":           "Fedora",
+		"linuxmintteam":                     "Linux Mint",
+		"suse/opensuseproject":              "openSUSE",
+		"麒麟软件有限公司":                          "Kylin",
+		"redhat/centosproject":              "CentOS",
+		"腾讯云":                               "Tencent Cloud",
+		"ixsystems·inc.":                    "TrueNAS",
+		"武汉深之度科技有限公司":                       "Deepin",
+		"统信软件技术有限公司":                        "UOS",
+		"proxmoxserversolutionsgmbh":        "Proxmox VE",
+		"offensivesecurity":                 "Kali Linux",
+		"阿里云计算有限公司":                         "Alibaba Cloud Linux",
+		"manjarogmbh&co.kg":                 "Manjaro",
+		"飞牛网络科技（深圳）有限公司":                    "飞牛 NAS",
 		"dvd": "DVD ISO", "dvd镜像": "DVD ISO", "dvd安装镜像": "DVD ISO", "dvd iso": "DVD ISO",
 		"iso镜像": "ISO", "iso": "ISO",
 		"netinst安装镜像": "Netinst ISO", "网络安装镜像": "Netinst ISO", "网络安装": "Netinst ISO",
@@ -355,7 +490,7 @@ func (a *App) applyEnrich(linkID int, r enrichResult, overwriteSummary bool) err
 			return err
 		}
 	}
-	// 已有关联标签先查出来，避免复合主键冲突（C# 版正是踩了这个坑）
+	// 已有关联标签先查出来，避免重复插入撞复合主键
 	existing := map[string]bool{}
 	rows, err := tx.Query(a.db.Rebind(`SELECT tg."Name" FROM "LinkTags" lt JOIN "Tags" tg ON tg."Id"=lt."TagId" WHERE lt."LinkId" = ?`), linkID)
 	if err != nil {
@@ -638,14 +773,16 @@ func (a *App) runBatchEnrich(ctx context.Context, cfg *LlmConfig, mode string, l
 		return
 	}
 
-	jobs := make(chan int)
+	jobs := make(chan int, concurrency)
 	var wg sync.WaitGroup
 	for i := 0; i < concurrency; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for id := range jobs {
-				if globalBatch.isCancelled() {
+				// ctx 被取消（用户点取消）时立刻收工；只靠 isCancelled 会在
+				// 生产者已经阻塞在 jobs <- id 上时把所有接收者撤走，任务永久卡住
+				if ctx.Err() != nil || globalBatch.isCancelled() {
 					return
 				}
 				var (
@@ -687,11 +824,15 @@ func (a *App) runBatchEnrich(ctx context.Context, cfg *LlmConfig, mode string, l
 			}
 		}()
 	}
+	// 生产者必须可被取消，否则 worker 全退后 jobs <- id 会永久阻塞，
+	// close(jobs)/wg.Wait()/状态收尾都不执行，任务就一直显示"运行中"
+sendLoop:
 	for _, id := range ids {
-		if globalBatch.isCancelled() {
-			break
+		select {
+		case jobs <- id:
+		case <-ctx.Done():
+			break sendLoop
 		}
-		jobs <- id
 	}
 	close(jobs)
 	wg.Wait()

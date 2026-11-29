@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>DurLinks 链接仓库 · 搜索</title>
-<link rel="stylesheet" href="/assets/css/app.css?v=4">
+<link rel="stylesheet" href="/assets/css/app.css?v=10">
 <link rel="icon" type="image/png" href="/assets/favicon.png">
 </head>
 <body>
@@ -44,6 +44,13 @@
         <option value="1"{{ if eq .Source "1" }} selected{{ end }}>AI接入</option>
       </select>
       <button type="submit" class="search-go">搜索</button>
+      {{ if .Libraries }}
+      <button type="button" class="contribute-btn" id="openSubmit" aria-haspopup="dialog">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor"
+             stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+        <span>投稿</span>
+      </button>
+      {{ end }}
     </form>
 
     <p class="count">共 <b>{{ .Total }}</b> 条结果 · 第 {{ .Page }}/{{ .MaxPage }} 页{{ if .SelLibrary }}<span class="count-x">{{ .LibName }}</span>{{ end }}{{ if .Q }}<span class="count-x">关键词「{{ .Q }}」</span>{{ end }}</p>
@@ -128,6 +135,71 @@
 
 </div>
 
+{{ if .Libraries }}
+<dialog class="dlg dlg-submit" id="submitDialog" aria-labelledby="submitTitle">
+  <div class="dlg-card">
+    <div class="dlg-head">
+      <div>
+        <h2 class="dlg-title" id="submitTitle">投稿链接</h2>
+        <p class="dlg-sub">一次最多 10 条。每行一条，字段与「新建链接」一致，输入框可以换行。</p>
+      </div>
+      <button type="button" class="dlg-x" data-close aria-label="关闭投稿窗口">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
+             stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+
+    <form class="dlg-form dlg-form-wide" id="submitForm" novalidate>
+      <div class="fg fg-full sub-toolbar">
+        <button type="button" class="sub-add" id="addDraftBtn">＋ 再加一条</button>
+        <span class="sub-hint">先点「克隆」复制上一行，再改链接和名称更快</span>
+        <span class="sub-count" id="draftCount">1 / 10</span>
+      </div>
+
+      <div class="fg fg-full">
+        <div class="sub-draft-labels" aria-hidden="true">
+          <span></span><span>链接形式</span><span>名称</span><span>URL</span><span>分组</span>
+          <span>平台</span><span>标签</span><span>版本</span><span>备注</span><span>操作</span>
+        </div>
+        <div id="submitDrafts" class="sub-drafts"></div>
+      </div>
+
+      <div class="fg fg-full">
+        <label class="fg-label" for="sf-lib">发布到</label>
+        <select class="fg-input fg-select" id="sf-lib" name="libraryId">
+          {{ range .Libraries }}<option value="{{ .ID }}"{{ if eq .ID $.SelLibrary }} selected{{ end }}>{{ .Name }}</option>{{ end }}
+        </select>
+      </div>
+
+      <div class="hp" aria-hidden="true"><label>网站<input type="text" id="sf-website" name="website" tabindex="-1" autocomplete="off"></label></div>
+
+      <p class="dlg-err" id="submitErr" role="alert" hidden></p>
+    </form>
+
+    <div class="dlg-foot">
+      <span class="dlg-note">请勿投稿违法或侵权内容</span>
+      <div class="dlg-btns">
+        <button type="button" class="btn-ghost" data-close>取消</button>
+        <button type="button" class="btn-primary" id="submitBtn">提交投稿</button>
+      </div>
+    </div>
+
+    <div class="dlg-done" id="submitDone" hidden>
+      <span class="done-ico" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor"
+             stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+      </span>
+      <h3 class="done-title" id="doneTitle" tabindex="-1">投稿已提交</h3>
+      <p class="done-sub" id="doneSub">管理员审核通过后，它会出现在列表里。感谢分享。</p>
+      <div class="done-btns">
+        <button type="button" class="btn-ghost" id="againBtn">再投一个</button>
+        <button type="button" class="btn-primary" data-close>完成</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+{{ end }}
+
 <script>
 // 顶栏高度写进 CSS 变量，左侧发布库栏才能刚好吸附在它下面
 (function () {
@@ -164,6 +236,255 @@ document.addEventListener('click', function (e) {
   if (!i) return;
   var init = i.value;
   i.addEventListener('change', function () { if (i.value !== init) i.form.submit(); });
+})();
+
+// 投稿弹窗：原生 <dialog>，多行草稿（每行一条），支持「克隆」与「再加一条」，一次最多 10 条
+(function () {
+  var dlg = document.getElementById('submitDialog');
+  if (!dlg || typeof dlg.showModal !== 'function') return;
+  var form = document.getElementById('submitForm');
+  var errBox = document.getElementById('submitErr');
+  var donePanel = document.getElementById('submitDone');
+  var doneSub = document.getElementById('doneSub');
+  var submitBtn = document.getElementById('submitBtn');
+  var draftsBox = document.getElementById('submitDrafts');
+  var countEl = document.getElementById('draftCount');
+  var addBtn = document.getElementById('addDraftBtn');
+  var opener = null;
+  var busy = false;
+  var MAX = 10;
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  // 输入框自动增高：内容换行后跟着长高，最多 120px。
+  function grow(el) {
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight + 2, 120) + 'px';
+  }
+
+  function draftHTML(opt) {
+    opt = opt || {};
+    function ta(cls, ph, val) {
+      return '<textarea class="sd ' + cls + '" rows="1" placeholder="' + ph + '" spellcheck="false" autocomplete="off">' +
+        esc(val || '') + '</textarea>';
+    }
+    return '<div class="sub-draft">' +
+      '<span class="sub-draft-no"></span>' +
+      ta('sd-type', '形式', opt.linkType) +
+      ta('sd-title', '名称', opt.title) +
+      ta('sd-url', 'URL', opt.url) +
+      ta('sd-group', '分组', opt.groupName) +
+      ta('sd-platform', '平台', opt.platform) +
+      ta('sd-tags', '标签', opt.tags) +
+      ta('sd-version', '版本', opt.version) +
+      ta('sd-remark', '备注', opt.remark) +
+      '<span class="sub-draft-ops"><button type="button" class="sd-clone" title="复制这一行">克隆</button>' +
+      '<button type="button" class="sd-del" title="删除这一行">×</button></span>' +
+      '<label class="sub-draft-sub"><span>附属链接</span>' +
+      ta('sd-sub', '多个用换行或逗号分隔', opt.subLinks) + '</label>' +
+      '</div>';
+  }
+
+  function rows() { return draftsBox.querySelectorAll('.sub-draft'); }
+
+  function renumber() {
+    var list = rows();
+    for (var i = 0; i < list.length; i++) {
+      list[i].querySelector('.sub-draft-no').textContent = String(i + 1);
+      var del = list[i].querySelector('.sd-del');
+      if (del) del.disabled = list.length <= 1;
+      var clone = list[i].querySelector('.sd-clone');
+      if (clone) clone.disabled = list.length >= MAX;
+    }
+    if (countEl) countEl.textContent = list.length + ' / ' + MAX;
+    if (addBtn) addBtn.disabled = list.length >= MAX;
+  }
+
+  function bindRow(row) {
+    var areas = row.querySelectorAll('textarea.sd');
+    for (var i = 0; i < areas.length; i++) {
+      (function (el) {
+        el.addEventListener('input', function () { grow(el); });
+        grow(el);
+      })(areas[i]);
+    }
+  }
+
+  function addDraft(opt, before) {
+    if (rows().length >= MAX) return null;
+    var wrap = document.createElement('div');
+    wrap.innerHTML = draftHTML(opt);
+    var row = wrap.firstChild;
+    if (before && before.parentNode) before.parentNode.insertBefore(row, before.nextSibling);
+    else draftsBox.appendChild(row);
+    bindRow(row);
+    renumber();
+    var first = row.querySelector('textarea.sd');
+    if (first && !opt) first.focus();
+    return row;
+  }
+
+  function readRow(row) {
+    function v(cls) { var e = row.querySelector(cls); return e ? (e.value || '').trim() : ''; }
+    function list(cls) {
+      return v(cls).split(/[\n,;，；]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+    }
+    return {
+      linkType: v('.sd-type'), title: v('.sd-title'), url: v('.sd-url'),
+      groupName: v('.sd-group'), platform: v('.sd-platform'),
+      version: v('.sd-version'), remark: v('.sd-remark'),
+      tags: list('.sd-tags'), subLinks: list('.sd-sub')
+    };
+  }
+
+  function collect() {
+    var list = rows(), out = [];
+    for (var i = 0; i < list.length; i++) {
+      var it = readRow(list[i]);
+      if (!it.title && !it.url) continue; // 空行忽略
+      out.push(it);
+    }
+    return out;
+  }
+
+  function showError(msg) {
+    errBox.textContent = msg;
+    errBox.hidden = false;
+  }
+  function clearError() {
+    errBox.hidden = true;
+    errBox.textContent = '';
+  }
+
+  function resetForm() {
+    if (form) form.reset();
+    clearError();
+    if (form) form.hidden = false;
+    donePanel.hidden = true;
+    busy = false;
+    submitBtn.disabled = false;
+    submitBtn.textContent = '提交投稿';
+    draftsBox.innerHTML = '';
+    addDraft();
+  }
+
+  function open(trigger) {
+    opener = trigger || document.getElementById('openSubmit');
+    resetForm();
+    dlg.showModal();
+    document.body.classList.add('dlg-open');
+    window.setTimeout(function () {
+      var f = draftsBox.querySelector('.sd-url');
+      if (f) f.focus();
+    }, 40);
+  }
+
+  function close() {
+    if (dlg.open) dlg.close();
+    document.body.classList.remove('dlg-open');
+    if (opener && opener.focus) opener.focus();
+  }
+
+  var openBtn = document.getElementById('openSubmit');
+  if (openBtn) openBtn.addEventListener('click', function () { open(openBtn); });
+
+  // 投稿弹窗只认右上角 ×（和「取消」按钮）关闭，点遮罩空白处【不关闭】。
+  // 原生 <dialog> 的 ::backdrop 本来就不会因为点击而关闭，这里不再自己监听鼠标，
+  // 免得手滑点到弹窗外就把辛苦填好的一整批链接丢掉。Esc 仍然可用（键盘操作，不是点空白）。
+
+  dlg.addEventListener('cancel', function (e) { e.preventDefault(); close(); });
+  dlg.addEventListener('close', function () { document.body.classList.remove('dlg-open'); });
+
+  Array.prototype.forEach.call(dlg.querySelectorAll('[data-close]'), function (b) {
+    b.addEventListener('click', close);
+  });
+
+  draftsBox.addEventListener('click', function (e) {
+    var row = e.target.closest ? e.target.closest('.sub-draft') : null;
+    if (!row) return;
+    if (e.target.classList.contains('sd-del')) {
+      if (rows().length <= 1) return;
+      row.remove();
+      renumber();
+      return;
+    }
+    if (e.target.classList.contains('sd-clone')) {
+      addDraft(readRow(row), row);
+    }
+  });
+
+  if (addBtn) addBtn.addEventListener('click', function () { addDraft(null, rows()[rows().length - 1]); });
+
+  document.getElementById('againBtn').addEventListener('click', function () {
+    resetForm();
+    var f = draftsBox.querySelector('.sd-url');
+    if (f) f.focus();
+  });
+
+  document.getElementById('submitBtn').addEventListener('click', function () {
+    if (busy) return;
+    clearError();
+
+    var items = collect();
+    if (!items.length) { showError('请至少填写一条链接'); return; }
+    if (items.length > MAX) { showError('一次最多提交 ' + MAX + ' 条'); return; }
+    for (var i = 0; i < items.length; i++) {
+      if (!items[i].url) { showError('第 ' + (i + 1) + ' 行还没填链接'); return; }
+      if (!items[i].title) { showError('第 ' + (i + 1) + ' 行还没填名称'); return; }
+      if (/^(javascript|data|vbscript):/i.test(items[i].url.replace(/[\s\u0000-\u001f]/g, ''))) {
+        showError('第 ' + (i + 1) + ' 行的链接不支持投稿');
+        return;
+      }
+    }
+
+    var payload = {
+      libraryId: parseInt(document.getElementById('sf-lib').value, 10) || 0,
+      items: items,
+      website: (document.getElementById('sf-website').value || '')
+    };
+
+    busy = true;
+    submitBtn.disabled = true;
+    submitBtn.textContent = '提交中…';
+
+    fetch('/api/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (!res.ok) throw new Error((data && data.message) || '提交失败，请稍后再试');
+        return data;
+      });
+    }).then(function (data) {
+      form.hidden = true;
+      donePanel.hidden = false;
+      var skipped = (data && data.skipped && data.skipped.length) || 0;
+      if (doneSub) {
+        doneSub.textContent = '投稿ID ' + (data && data.code ? data.code : '') + '，已提交 ' +
+          ((data && data.accepted) || items.length) + ' 条。' +
+          (skipped ? '有 ' + skipped + ' 条重复或已存在，已跳过。' : '') +
+          '管理员审核通过后会出现在列表里。';
+      }
+      var t = document.getElementById('doneTitle');
+      if (t) t.focus();
+    }).catch(function (err) {
+      showError(err && err.message ? err.message : '网络异常，请稍后再试');
+    }).then(function () {
+      busy = false;
+      if (!form.hidden) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = '提交投稿';
+      }
+    });
+  });
+
+  // 打开时先铺一行空草稿
+  addDraft();
 })();
 </script>
 </body>

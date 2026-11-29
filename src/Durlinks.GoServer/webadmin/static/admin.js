@@ -7,9 +7,26 @@
 
   // ---------- 基础 ----------
   window.go = function (href) { location.href = href; };
+  var loggingOut = false;
   window.logout = function () {
-    try { localStorage.clear(); } catch (e) {}
-    location.href = '/console/logout';
+    if (loggingOut) return;
+    loggingOut = true;
+    // 先让服务端 TokenVersion+1，撤销已签发的 Bearer；再清本地凭证并跳登录页。
+    // 这里不用 api()：401 时 api() 会再次调用 logout()，会形成递归。
+    fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Authorization': 'Bearer ' + token() }
+    }).then(function (r) {
+      // 401 说明凭证本来就失效了，可以安全跳转；500 / 网络错误时 GET /console/logout
+      // 不清 HttpOnly cookie，跳转会造成"界面退出、cookie 还在"，所以留在当前页重试。
+      if (!r.ok && r.status !== 401) throw new Error('logout failed');
+      try { localStorage.clear(); } catch (e) {}
+      location.href = '/console/logout';
+    }).catch(function () {
+      loggingOut = false;
+      if (window.flash) window.flash('退出失败，请重试', true);
+    });
   };
 
   var flashTimer = null;
@@ -29,22 +46,47 @@
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
       body: body === undefined ? null : JSON.stringify(body)
     }).then(function (r) {
-      if (r.status === 401) { logout(); throw new Error('登录已失效'); }
+      if (r.status === 401) {
+        var err = new Error('登录已失效');
+        err.authFailed = true;
+        logout();
+        throw err;
+      }
       return r.json().catch(function () { return {}; }).then(function (data) {
         return { ok: r.ok, status: r.status, data: data };
       });
+    }).catch(function (e) {
+      // 401 已经触发跳转，把控制权交回调用方终止流程；其余失败（断网、DNS、超时）
+      // 统一转成「失败结果」而不是 rejection —— 否则调用方的 .then 里收尾的
+      // 按钮恢复逻辑永远不执行，界面会停在「保存中…」。
+      if (e && e.authFailed) throw e;
+      return { ok: false, status: 0, data: { message: '网络异常，请检查网络后重试' } };
     });
+  }
+
+  // 弹窗里的密码框初始是 type=text（带 data-secret）：页面刚加载时 DOM 里一个 password 字段都没有，
+  // Chrome 就不会把整页判成登录表单，搜索 / 筛选这类普通输入框也就不会弹已保存的账号密码。
+  // 打开对应弹窗时才切回 password，关闭时还原成 text 并清空。
+  function revealSecrets(root) {
+    var list = (root || document).querySelectorAll('input[data-secret]');
+    for (var i = 0; i < list.length; i++) list[i].type = 'password';
+  }
+  function hideSecrets() {
+    var list = document.querySelectorAll('input[data-secret]');
+    for (var i = 0; i < list.length; i++) { list[i].type = 'text'; list[i].value = ''; }
   }
 
   window.closeModal = function (id) {
     var m = document.getElementById(id);
     if (m) m.style.display = 'none';
+    hideSecrets();
   };
-  document.addEventListener('click', function (e) {
-    if (e.target && e.target.classList && e.target.classList.contains('modal-mask')) {
-      e.target.style.display = 'none';
-    }
-  });
+
+  // 弹窗只认右上角 ×（以及各弹窗自己的「取消」按钮）关闭。
+  // 点遮罩空白处【不关闭】——这是产品明确要求：录入过程中手滑点到弹窗外，
+  // 已经填好的内容不能就这么没了。这里刻意不挂任何遮罩点击监听；
+  // 因为元素内拖选文字到遮罩上松手时，浏览器会把 click 派给共同祖先（遮罩），
+  // 按 click 判断也会误关，所以连坐标判定也一并不做。
 
   function show(id, text) {
     var el = document.getElementById(id);
@@ -152,6 +194,22 @@
   window.setHidden = function (id, hide) {
     api('/api/admin/links/' + id + '/hidden', 'PATCH', { hidden: hide }).then(function (r) {
       if (r.ok) location.reload(); else flash(r.data.message || '操作失败', true);
+    });
+  };
+
+  // ---------- 投稿管理 ----------
+  window.approveSubmission = function (id) {
+    api('/api/admin/submissions/' + id + '/approve', 'POST').then(function (r) {
+      if (r.ok) reloadSoon('已通过，链接已显示在用户端');
+      else flash(r.data.message || '操作失败', true);
+    });
+  };
+  window.rejectSubmission = function (id) {
+    ask('拒绝投稿', '拒绝后这条投稿不会出现在用户端，仍可在「已拒绝」里查看。', 'delete', '', function () {
+      api('/api/admin/submissions/' + id + '/reject', 'POST').then(function (r) {
+        if (r.ok) reloadSoon('已拒绝这条投稿');
+        else flash(r.data.message || '操作失败', true);
+      });
     });
   };
   window.delOne = function (id) {
@@ -309,6 +367,7 @@
     document.getElementById('libDelPwd').value = '';
     document.getElementById('libDelMsg').style.display = 'none';
     document.getElementById('libDelModal').style.display = 'flex';
+    revealSecrets(document.getElementById('libDelModal'));
     setTimeout(function () { document.getElementById('libDelPwd').focus(); }, 30);
   };
   window.confirmLibDelete = function () {
@@ -339,6 +398,147 @@
       });
   };
 
+  // ---------- 全库控制：一次切换所有发布库在某渠道的可见性 ----------
+  // 全开时点一下 → 全部隐藏；全关或「部分」时点一下 → 全部显示（幂等的统一设定，点错再点回来即可）
+  window.toggleAllChannels = function (isWeb) {
+    var pills = document.querySelectorAll('.lib-global .ch-pill');
+    var el = pills[isWeb ? 0 : 1];
+    if (!el) return;
+    var want = el.getAttribute('data-state') !== 'on';
+    el.disabled = true;
+    api('/api/admin/libraries/channel', 'POST', {
+      channel: isWeb ? 'web' : 'client',
+      visible: want
+    }).then(function (r) {
+      if (r.ok) { flash((r.data && r.data.message) || '已更新全部发布库'); location.reload(); }
+      else { el.disabled = false; flash((r.data && r.data.message) || '切换失败', true); }
+    }).catch(function () { el.disabled = false; flash('网络异常，请重试', true); });
+  };
+
+  // ---------- 发布库排序 ----------
+  // 卡片左侧把手拖动：松手即保存，失败重新加载还原
+  (function () {
+    var list = document.querySelector('.lib-list');
+    if (!list) return;
+    var dragging = null, startIds = '';
+    function ids() {
+      var out = [], cards = list.querySelectorAll('.lib-card[data-lib-id]');
+      for (var i = 0; i < cards.length; i++) out.push(Number(cards[i].getAttribute('data-lib-id')));
+      return out;
+    }
+    list.addEventListener('dragstart', function (e) {
+      var grip = e.target.closest ? e.target.closest('.lib-grip') : null;
+      if (!grip) return;
+      dragging = grip.closest('.lib-card');
+      if (!dragging) return;
+      startIds = ids().join(',');
+      dragging.classList.add('dragging');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        try { e.dataTransfer.setData('text/plain', dragging.getAttribute('data-lib-id') || ''); } catch (err) {}
+        try { e.dataTransfer.setDragImage(dragging, 18, 18); } catch (err) {}
+      }
+    });
+    list.addEventListener('dragover', function (e) {
+      if (!dragging) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      var over = e.target.closest ? e.target.closest('.lib-card[data-lib-id]') : null;
+      if (!over || over === dragging) return;
+      var r = over.getBoundingClientRect();
+      list.insertBefore(dragging, (e.clientY - r.top) > r.height / 2 ? over.nextSibling : over);
+    });
+    list.addEventListener('drop', function (e) { if (dragging) e.preventDefault(); });
+    list.addEventListener('dragend', function () {
+      if (!dragging) return;
+      dragging.classList.remove('dragging');
+      dragging = null;
+      if (ids().join(',') === startIds) return;
+      api('/api/admin/libraries/order', 'POST', { ids: ids() }).then(function (r) {
+        if (r.ok) flash('发布库顺序已保存');
+        else { flash((r.data && r.data.message) || '顺序保存失败，已还原', true); location.reload(); }
+      }).catch(function () { flash('网络异常，已还原顺序', true); location.reload(); });
+    });
+  })();
+
+  function libOrderItems() {
+    return [].slice.call(document.querySelectorAll('#libOrderList .lib-order-item'));
+  }
+  function syncLibOrderButtons() {
+    var items = libOrderItems();
+    for (var i = 0; i < items.length; i++) {
+      var up = items[i].querySelector('.lib-order-ops button[data-dir="-1"]');
+      var down = items[i].querySelector('.lib-order-ops button[data-dir="1"]');
+      if (up) up.disabled = i === 0;
+      if (down) down.disabled = i === items.length - 1;
+    }
+  }
+  window.openLibOrder = function () {
+    var modal = document.getElementById('libOrderModal');
+    if (!modal) return;
+    modal.style.display = 'flex';
+    syncLibOrderButtons();
+  };
+  window.closeLibOrder = function () {
+    var modal = document.getElementById('libOrderModal');
+    if (modal) modal.style.display = 'none';
+  };
+  window.moveLibOrder = function (btn, dir) {
+    var item = btn.closest('.lib-order-item');
+    var list = document.getElementById('libOrderList');
+    if (!item || !list) return;
+    if (dir < 0) {
+      var prev = item.previousElementSibling;
+      if (prev) list.insertBefore(item, prev);
+    } else {
+      var next = item.nextElementSibling;
+      if (next) list.insertBefore(next, item);
+    }
+    syncLibOrderButtons();
+  };
+  window.saveLibOrder = function () {
+    var items = libOrderItems(), ids = [];
+    for (var i = 0; i < items.length; i++) ids.push(Number(items[i].getAttribute('data-id')));
+    if (!ids.length) return;
+    var btn = document.querySelector('#libOrderModal .modal-foot .primary');
+    if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+    api('/api/admin/libraries/order', 'POST', { ids: ids }).then(function (r) {
+      if (r.ok) { closeLibOrder(); reloadSoon('发布库顺序已保存'); }
+      else {
+        if (btn) { btn.disabled = false; btn.textContent = '保存'; }
+        flash((r.data && r.data.message) || '保存失败', true);
+      }
+    }).catch(function () {
+      if (btn) { btn.disabled = false; btn.textContent = '保存'; }
+      flash('网络异常，请重试', true);
+    });
+  };
+  // 弹窗列表内拖动
+  (function () {
+    var list = document.getElementById('libOrderList');
+    if (!list) return;
+    var dragEl = null;
+    list.addEventListener('dragstart', function (e) {
+      dragEl = e.target.closest ? e.target.closest('.lib-order-item') : null;
+      if (!dragEl) return;
+      dragEl.classList.add('dragging');
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+    });
+    list.addEventListener('dragover', function (e) {
+      if (!dragEl) return;
+      e.preventDefault();
+      var over = e.target.closest ? e.target.closest('.lib-order-item') : null;
+      if (!over || over === dragEl) return;
+      var r = over.getBoundingClientRect();
+      list.insertBefore(dragEl, (e.clientY - r.top) > r.height / 2 ? over.nextSibling : over);
+    });
+    list.addEventListener('dragend', function () {
+      if (dragEl) dragEl.classList.remove('dragging');
+      dragEl = null;
+      syncLibOrderButtons();
+    });
+  })();
+
   // ---------- 链接新建 / 编辑 ----------
   function toggleNetdiskRow() {
     var t = document.getElementById('lfLinkType').value;
@@ -346,37 +546,60 @@
   }
   window.toggleNetdiskRow = toggleNetdiskRow;
 
-  // 链接形式选项（从模板 datalist 之外的隐藏选项取样：这里用分类页数据不方便，退而用已知选项 + 页面注入）
-  function linkTypeOptions() {
-    var sel = document.getElementById('lfLinkType');
-    var out = [];
-    if (sel) for (var i = 0; i < sel.options.length; i++) {
-      if (sel.options[i].value) out.push(sel.options[i].value);
-    }
-    return out;
-  }
+  // 链接形式选项由模板里的 datalist#cat-linktype-list 提供（与服务端 .Cats.LinkTypes 同源）
   var draftSeq = 0;
+  // 动态插入的输入框必须在 HTML 里就带好反自动填充标记：等到 MutationObserver 再补，
+  // 浏览器已经把账号写进去了（v1.8.33 只在首屏扫，动态行会漏）。
+  var AF = ' autocomplete="off" data-form-type="other" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" spellcheck="false"';
+  // 自动增高：内容换行后输入框跟着长高，最多 132px 后内部滚动。
+  function growArea(el) {
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight + 2, 132) + 'px';
+  }
+  function bindAutoGrow(root) {
+    var list = (root || document).querySelectorAll('textarea.d-auto');
+    for (var i = 0; i < list.length; i++) {
+      (function (el) {
+        if (el.getAttribute('data-grow') === '1') { growArea(el); return; }
+        el.setAttribute('data-grow', '1');
+        el.addEventListener('input', function () { growArea(el); });
+        growArea(el);
+      })(list[i]);
+    }
+  }
+  window.bindAutoGrow = bindAutoGrow;
+
   function draftRowHTML(opt) {
     opt = opt || {};
-    var types = linkTypeOptions();
-    var sel = '<select class="draft-type" title="链接形式"><option value="">形式</option>' +
-      types.map(function (t) { return '<option value="' + esc(t) + '"' + (t === (opt.linkType || '') ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('') + '</select>';
+    // 所有文本列都用自动增高的 textarea：长标题、多条标签、多行附属链接都能直接换行，
+    // 不会像 input 那样把内容挤成一条横向滚动条。
+    function ta(cls, ph, title, val) {
+      return '<textarea class="' + cls + ' d-auto" rows="1" placeholder="' + ph + '" title="' + title + '"' +
+        ' autocomplete="off" spellcheck="false">' + esc(val || '') + '</textarea>';
+    }
     return '<div class="link-draft" data-seq="' + (++draftSeq) + '">' +
       '<div class="draft-row">' +
-        '<span class="draft-no"></span>' + sel +
-        '<input class="d-title" placeholder="名称" value="' + esc(opt.title || '') + '">' +
-        '<input class="d-url" placeholder="URL" value="' + esc(opt.url || '') + '">' +
-        '<input class="d-group" list="cat-group-list" placeholder="分组" title="分组：可选可新建，多个用逗号分隔" value="' + esc(opt.groupName || '') + '">' +
-        '<input class="d-platform" list="cat-platform-list" placeholder="平台" title="平台：可选可新建，多个用逗号分隔" value="' + esc(opt.platform || '') + '">' +
-        '<input class="d-tags" list="cat-tag-list" placeholder="标签" title="标签：可选可新建，多个用逗号分隔" value="' + esc((opt.tags || []).join(',')) + '">' +
-        '<input class="d-version" placeholder="版本" value="' + esc(opt.version || '') + '">' +
-        '<input class="d-remark" placeholder="备注" title="备注" value="' + esc(opt.remark || '') + '">' +
+        '<span class="draft-no"></span>' +
+        ta('draft-type', '形式', '链接形式（导入模板第 2 列）：可填 网盘 / 磁力 / 下载直链 / 官网/普通网址', opt.linkType) +
+        ta('d-title', '名称', '名称（导入模板第 4 列）', opt.title) +
+        ta('d-url', 'URL', '链接（导入模板第 5 列）', opt.url) +
+        ta('d-group', '分组', '分类 / 分组（导入模板第 3 列），多个用逗号或换行分隔', opt.groupName) +
+        ta('d-platform', '平台', '平台（导入模板第 8 列），多个用逗号或换行分隔', opt.platform) +
+        ta('d-tags', '标签', '标签（导入模板第 11 列），多个用逗号或换行分隔', (opt.tags || []).join(',')) +
+        ta('d-version', '版本', '版本（导入模板第 9 列）', opt.version) +
+        ta('d-remark', '备注', '备注（导入模板第 12 列）', opt.remark) +
         '<span class="draft-ops"><button type="button" onclick="duplicateLinkDraft(this)" title="复制这一行">克隆</button>' +
           '<button type="button" class="danger" onclick="removeLinkDraft(this)" title="删除">×</button></span>' +
       '</div>' +
+      '<div class="draft-extra"><span class="draft-spacer"></span>' +
+        '<span class="draft-net-label">附属链接</span>' +
+        ta('d-sub', '多个用换行或逗号分隔', '附属链接（导入模板第 10 列）', opt.subLinks) +
+        '<span class="draft-net-label">AI 摘要</span>' +
+        ta('d-summary', '一句话摘要，可留空', 'AI摘要（导入模板第 13 列）', opt.summary) + '</div>' +
       '<div class="draft-netdisk" style="display:none"><span class="draft-spacer"></span>' +
-        '<span class="draft-net-label">网盘提取码</span><input class="d-extract" placeholder="提取码" value="' + esc(opt.extractCode || '') + '">' +
-        '<span class="draft-net-label">过期时间</span><input class="d-expire" placeholder="2026-12-31" value="' + esc(opt.expireAt || '') + '"></div>' +
+        '<span class="draft-net-label">网盘提取码</span><input class="d-extract" name="draft-extract" placeholder="提取码" title="提取码（导入模板第 6 列）" value="' + esc(opt.extractCode || '') + '"' + AF + '>' +
+        '<span class="draft-net-label">网盘过期时间</span><input class="d-expire" name="draft-expire" placeholder="2026-12-31" title="网盘过期时间（导入模板第 7 列）" value="' + esc(opt.expireAt || '') + '"' + AF + '></div>' +
     '</div>';
   }
   function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
@@ -389,8 +612,17 @@
     }
   }
   function syncDraftNetdisk(row) {
-    var t = row.querySelector('.draft-type').value;
+    var el = row.querySelector('.draft-type');
+    var t = el ? (el.value || '').trim() : '';
     row.querySelector('.draft-netdisk').style.display = (t === '网盘') ? '' : 'none';
+  }
+  // input + datalist：change 只在失焦/选建议时触发，键入过程靠 input 才能即时展开网盘行
+  function bindDraftType(row) {
+    var el = row.querySelector('.draft-type');
+    if (!el) return;
+    var h = function () { syncDraftNetdisk(row); };
+    el.addEventListener('input', h);
+    el.addEventListener('change', h);
   }
   window.addLinkDraft = function () {
     var body = document.getElementById('linkDraftsBody');
@@ -398,7 +630,8 @@
     renumberDrafts();
     var rows = body.querySelectorAll('.link-draft');
     var last = rows[rows.length - 1];
-    last.querySelector('.draft-type').addEventListener('change', function () { syncDraftNetdisk(last); });
+    bindDraftType(last);
+    bindAutoGrow(last);
   };
   window.duplicateLinkDraft = function (btn) {
     var row = btn.closest('.link-draft');
@@ -406,13 +639,16 @@
     var opt = {
       linkType: v('.draft-type'), title: v('.d-title'), url: v('.d-url'), groupName: v('.d-group'),
       platform: v('.d-platform'), tags: v('.d-tags').split(/[,;，；]/).map(function (s) { return s.trim(); }).filter(Boolean),
-      version: v('.d-version'), remark: v('.d-remark'), extractCode: v('.d-extract'), expireAt: v('.d-expire')
+      version: v('.d-version'), remark: v('.d-remark'), extractCode: v('.d-extract'), expireAt: v('.d-expire'),
+      subLinks: v('.d-sub').split(/[\n,;，；]+/).map(function (s) { return s.trim(); }).filter(Boolean).join(','),
+      summary: v('.d-summary')
     };
     var body = document.getElementById('linkDraftsBody');
     body.insertAdjacentHTML('beforeend', draftRowHTML(opt));
     renumberDrafts();
     var rows = body.querySelectorAll('.link-draft'), last = rows[rows.length - 1];
-    last.querySelector('.draft-type').addEventListener('change', function () { syncDraftNetdisk(last); });
+    bindDraftType(last);
+    bindAutoGrow(last);
     syncDraftNetdisk(last);
   };
   window.removeLinkDraft = function (btn) {
@@ -455,6 +691,8 @@
         document.getElementById('lfVersion').value = l.version || '';
         document.getElementById('lfTags').value = (l.tags || []).join(',');
         document.getElementById('lfRemark').value = l.remark || '';
+        document.getElementById('lfSummary').value = l.summary || '';
+        document.getElementById('lfSubLinks').value = (l.subLinks || []).map(function (s) { return s.url; }).join('\n');
         document.getElementById('lfMsg').style.display = 'none';
         toggleNetdiskRow();
         document.getElementById('linkModal').style.display = 'flex';
@@ -462,6 +700,11 @@
   };
 
   function splitTags(s) { return (s || '').split(/[,;，；]/).map(function (x) { return x.trim(); }).filter(Boolean); }
+  // 附属链接：换行 / 逗号 / 分号都算分隔符，转成后端要的 [{url,title}]
+  function splitSubLinks(s) {
+    return (s || '').split(/[\n\r,;，；]+/).map(function (x) { return x.trim(); }).filter(Boolean)
+      .map(function (u) { return { url: u, title: null }; });
+  }
   window.saveLink = function () {
     var id = Number(document.getElementById('lfId').value || 0);
     var draftsMode = document.getElementById('linkFormDrafts').style.display !== 'none';
@@ -477,6 +720,8 @@
       platform: (document.getElementById('lfPlatform').value || '').trim(),
       version: (document.getElementById('lfVersion').value || '').trim(),
       remark: (document.getElementById('lfRemark').value || '').trim(),
+      summary: (document.getElementById('lfSummary').value || '').trim(),
+      subLinks: splitSubLinks(document.getElementById('lfSubLinks').value),
       tags: splitTags(document.getElementById('lfTags').value)
     };
     if (id > 0 || !draftsMode) {
@@ -502,6 +747,7 @@
         groupName: rv('.d-group') || '未分类',
         platform: rv('.d-platform'), version: rv('.d-version'), remark: rv('.d-remark'),
         extractCode: rv('.d-extract'), expireAt: rv('.d-expire'),
+        summary: rv('.d-summary'), subLinks: splitSubLinks(rv('.d-sub')),
         tags: splitTags(rv('.d-tags'))
       });
     }
@@ -689,6 +935,13 @@
   };
 
   // ---------- 分组管理 ----------
+  // 点选项行 → 右侧链接面板按该项筛选；行内的勾选框和按钮不触发跳转
+  window.catPick = function (e, el) {
+    if (!el) return;
+    if (e && e.target && e.target.closest && e.target.closest('button, input, a')) return;
+    var href = el.getAttribute('data-href');
+    if (href) location.href = href;
+  };
   function catSelected() {
     var out = [], boxes = document.querySelectorAll('.cat-check');
     for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) out.push(boxes[i].value);
@@ -776,19 +1029,40 @@
   };
   window.catDel = function (btn) {
     var name = btn.closest('.category-item').getAttribute('data-name');
-    ask('删除选项', '确定删除「' + name + '」？仍被链接使用的选项会被拒绝删除。', 'delete', '', function () {
-      api('/api/admin/categories/' + catKind() + '?name=' + encodeURIComponent(name), 'DELETE').then(function (r) {
-        if (r.ok) reloadSoon('已删除');
-        else show('catMsg', r.data.message || '删除失败');
+    var kind = catKind();
+    function del(force) {
+      var url = '/api/admin/categories/' + kind + '?name=' + encodeURIComponent(name) + (force ? '&force=1' : '');
+      api(url, 'DELETE').then(function (r) {
+        if (r.ok) { reloadSoon(force ? '已删除标签并解除关联' : '已删除'); return; }
+        // 标签仍在使用：服务端回 409 + inUse，二次确认后带 force 再删一次
+        if (r.status === 409 && r.data && r.data.inUse) {
+          ask('标签仍在使用',
+            '「' + name + '」仍被 ' + r.data.inUse + ' 条链接使用。' +
+            '继续删除会把这些链接上的该标签一并移除，且不可撤销。确定继续？',
+            'delete', '', function () { del(true); });
+          return;
+        }
+        show('catMsg', r.data.message || '删除失败');
       });
-    });
+    }
+    // 分组 / 平台 / 链接形式删的只是下拉候选，链接上的值不受影响；标签会动关联，提示要说清
+    var tip = kind === 'tag'
+      ? '确定删除标签「' + name + '」？若仍被链接使用会再确认一次。'
+      : '确定删除「' + name + '」？仍被链接使用的选项会被拒绝删除。';
+    ask('删除选项', tip, 'delete', '', function () { del(false); });
   };
   window.catBatchDelete = function () {
     var names = catSelected();
     if (!names.length) return;
-    ask('批量删除分类', '将删除选中的 ' + names.length + ' 项（跨分类累计）。仍被链接使用的会被跳过。', 'delete', '', function () {
+    ask('批量删除分类', '将删除选中的 ' + names.length + ' 项。仍被链接使用的会被跳过。', 'delete', '', function () {
       api('/api/admin/categories/' + catKind() + '/batch-delete', 'POST', { names: names }).then(function (r) {
-        if (r.ok) reloadSoon('已删除 ' + (r.data.deleted || 0) + ' 项，跳过 ' + (r.data.skipped || 0) + ' 项');
+        // 服务端返回的是名字数组（deleted / skipped），不是条数：
+        // 直接拼数组会显示成「已删除 音乐,电影 项」
+        if (r.ok) {
+          var skipped = (r.data.skipped || []).length;
+          reloadSoon('已删除 ' + ((r.data.deleted || []).length) + ' 项' +
+            (skipped ? '，跳过 ' + skipped + ' 项（仍在用或已不存在）' : ''));
+        }
         else show('catMsg', r.data.message || '批量删除失败');
       });
     });
@@ -897,6 +1171,7 @@
     document.getElementById('pfMsg').style.display = 'none';
     document.getElementById('pfTestMsg').style.display = 'none';
     document.getElementById('providerModal').style.display = 'flex';
+    revealSecrets(document.getElementById('providerModal'));
   };
   var PRESETS = {
     openai: { name: 'OpenAI', protocol: 'openai', endpoint: 'https://api.openai.com/v1', models: ['gpt-4o-mini', 'gpt-4o'], model: 'gpt-4o-mini' },
@@ -1184,4 +1459,417 @@
       try { localStorage.removeItem(STORE_KEY); } catch (err) {}
     });
   })();
+
+  // ---------- 自动填充治理 ----------
+  // 后台所有 tab 都在同一个 DOM 里，Chrome 会把「新建用户」的密码框和它上方最近的文本框
+  // 配成一对登录表单，于是「搜索选项」被当成账号框，弹出已保存的账号 / 密码下拉。
+  // 这里给所有输入框补上禁用自动填充的标记，并在首屏清掉被浏览器写进去的假值。
+  (function hardenAutofill() {
+    var TEXTUAL = { text: 1, search: 1, url: 1, tel: 1, email: 1, number: 1 };
+
+    function harden(el) {
+      if (!el || el.nodeName !== 'INPUT') return;
+      var type = (el.getAttribute('type') || 'text').toLowerCase();
+      if (type === 'checkbox' || type === 'radio' || type === 'file' || type === 'hidden' ||
+        type === 'submit' || type === 'button' || type === 'reset') return;
+      // 密码框（含弹窗里平时保持 text 的 data-secret）：固定 new-password。
+      // 既不走 TEXTUAL 分支被改成 off，也不保留 current-password——后者会让 Chrome
+      // 认定"这一页有登录密码字段"，于是普通文本框聚焦就弹已保存的账号密码。
+      if (el.hasAttribute('data-secret') || type === 'password') {
+        el.setAttribute('autocomplete', 'new-password');
+        el.setAttribute('data-lpignore', 'true');
+        el.setAttribute('data-1p-ignore', 'true');
+        el.setAttribute('data-bwignore', 'true');
+        return;
+      }
+      if (!TEXTUAL[type]) return;
+      // 搜索 / 筛选类输入框用 one-time-code：这是 Chrome / Edge 唯一不会拿来填账号密码的
+      // autocomplete 值（off 早被密码管理器忽略），桌面端不会因此弹任何验证码 UI。
+      var searchish = el.id === 'catFilter' || el.id === 'catNew' || el.id === 'searchInput' || type === 'search';
+      el.setAttribute('autocomplete', searchish ? 'one-time-code' : 'off');
+      el.setAttribute('data-lpignore', 'true');
+      el.setAttribute('data-1p-ignore', 'true');
+      el.setAttribute('data-bwignore', 'true');
+      el.setAttribute('data-form-type', 'other');
+      el.setAttribute('autocorrect', 'off');
+      el.setAttribute('autocapitalize', 'off');
+      el.setAttribute('spellcheck', 'false');
+      // 筛选/搜索框不是表单字段：带 name 会被 Chrome 当成可填表单项，聚焦就弹已保存的账号密码。
+      // 与「发布管理」的搜索框（模板里本来就没有 name）保持一致，这里再兜一层，防以后模板又加回来。
+      if (el.id === 'catFilter' || el.id === 'catNew') el.removeAttribute('name');
+    }
+
+    function sweep() {
+      var list = document.querySelectorAll('input');
+      for (var i = 0; i < list.length; i++) harden(list[i]);
+    }
+
+    // 这几项 HTML 默认值就是空的，非空即浏览器误填，直接清掉
+    function dropFakeFill() {
+      var ids = ['catFilter', 'catNew'];
+      for (var i = 0; i < ids.length; i++) {
+        var el = document.getElementById(ids[i]);
+        if (!el || el.getAttribute('data-touched') === '1') continue;
+        if (el.getAttribute('value') === null && el.value !== '') {
+          el.value = '';
+          if (el.id === 'catFilter' && typeof window.filterCat === 'function') window.filterCat('');
+        }
+      }
+    }
+
+    function markTouched(e) {
+      if (e.target && e.target.setAttribute && e.target.nodeName === 'INPUT') {
+        e.target.setAttribute('data-touched', '1');
+      }
+    }
+
+    function start() {
+      sweep();
+      dropFakeFill();
+      setTimeout(function () { sweep(); dropFakeFill(); }, 350);
+      document.addEventListener('keydown', markTouched, true);
+      document.addEventListener('pointerdown', markTouched, true);
+      document.addEventListener('input', markTouched, true);
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', start);
+    } else {
+      start();
+    }
+
+    // 弹窗里的输入框是动态插入的，后续补标记
+    if (window.MutationObserver) {
+      var mo = new MutationObserver(function (records) {
+        for (var i = 0; i < records.length; i++) {
+          var nodes = records[i].addedNodes;
+          for (var j = 0; j < nodes.length; j++) {
+            var n = nodes[j];
+            if (!n || n.nodeType !== 1) continue;
+            if (n.nodeName === 'INPUT') {
+              harden(n);
+            } else if (n.querySelectorAll) {
+              var inner = n.querySelectorAll('input');
+              for (var k = 0; k < inner.length; k++) harden(inner[k]);
+            }
+          }
+        }
+      });
+      mo.observe(document.documentElement, { childList: true, subtree: true });
+    }
+  })();
+
+  // ---------- 投稿管理：按投稿ID（批次）查看 / IP 白黑名单 / 提交次数排行 ----------
+  var subState = 0, subPage = 1, subSize = 20, subCurrent = 0, subCurrentStatus = 0;
+
+  function subApi(path, method, body) {
+    return api(path, method, body).then(function (r) {
+      if (!r.ok) throw new Error((r.data && r.data.message) || '请求失败');
+      return r.data;
+    });
+  }
+
+  function stateBadge(s) {
+    var cls = s === 1 ? 'ok' : s === 2 ? 'no' : s === 3 ? 'part' : 'wait';
+    var text = s === 1 ? '已通过' : s === 2 ? '已拒绝' : s === 3 ? '部分通过' : '待审核';
+    return '<span class="sub-state ' + cls + '">' + text + '</span>';
+  }
+
+  window.loadBatches = function () {
+    var list = document.getElementById('subBatchList');
+    var line = document.getElementById('subTotalLine');
+    if (!list) return;
+    list.innerHTML = '<div class="sub-empty">正在加载…</div>';
+    subApi('/api/admin/submissions/batches?state=' + subState + '&page=' + subPage + '&size=' + subSize, 'GET')
+      .then(function (d) {
+        var items = d.items || [], total = d.total || 0;
+        if (line) line.textContent = '共 ' + total + ' 次投稿 · 第 ' + d.page + ' 页';
+        // 页签数字按「投稿批次」统计，和列表行数保持一致（左侧菜单红点仍是待审条目数）
+        if (d.counts) {
+          var m = { 0: 'subCount0', 1: 'subCount1', 2: 'subCount2', 3: 'subCount3' };
+          for (var k in m) {
+            var el = document.getElementById(m[k]);
+            if (el) el.textContent = String(d.counts[k] || 0);
+          }
+        }
+        if (!items.length) {
+          list.innerHTML = '<div class="sub-empty">还没有投稿。</div>';
+          var pg0 = document.getElementById('subBatchPager');
+          if (pg0) pg0.style.display = 'none';
+          return;
+        }
+        var html = '<div class="table-scroll"><table class="grid sub-grid sub-batch"><colgroup>' +
+          '<col style="width:9%"><col style="width:11%"><col style="width:13%"><col style="width:7%">' +
+          '<col style="width:26%"><col style="width:11%"><col style="width:9%"><col style="width:14%"></colgroup>' +
+          '<thead><tr><th>投稿ID</th><th>提交时间</th><th>提交 IP</th><th>条数</th><th>内容</th>' +
+          '<th>发布库</th><th>状态</th><th>操作</th></tr></thead><tbody>';
+        for (var i = 0; i < items.length; i++) {
+          var b = items[i];
+          html += '<tr>' +
+            '<td class="nowrap"><b>' + esc(b.code) + '</b></td>' +
+            '<td class="nowrap">' + esc(b.createdAt) + '</td>' +
+            '<td class="nowrap">' + esc(b.ip) + '</td>' +
+            '<td>' + b.itemCount + '</td>' +
+            '<td><div class="sub-title">' + esc(b.preview || '') + '</div></td>' +
+            '<td>' + esc(b.libraryName || '') + '</td>' +
+            '<td>' + stateBadge(b.status) + '</td>' +
+            '<td class="row-actions"><button onclick="openBatch(' + b.id + ')">查看</button>' +
+            (b.status === 0 ? '<button onclick="decideBatchId(' + b.id + ',1)">通过</button>' +
+              '<button class="danger" onclick="decideBatchId(' + b.id + ',0)">拒绝</button>' : '') +
+            '</td></tr>';
+        }
+        html += '</tbody></table></div>';
+        list.innerHTML = html;
+        renderBatchPager(total, d.page);
+      })
+      .catch(function (e) {
+        list.innerHTML = '<div class="sub-empty">' + esc(e.message) + '</div>';
+      });
+  };
+
+  function renderBatchPager(total, page) {
+    var pg = document.getElementById('subBatchPager');
+    if (!pg) return;
+    var max = Math.max(1, Math.ceil(total / subSize));
+    if (total <= subSize) { pg.style.display = 'none'; return; }
+    pg.style.display = '';
+    pg.innerHTML = '<span class="total-line" style="margin:0">第 ' + page + ' / ' + max + ' 页</span>' +
+      '<span class="pager-btns">' +
+      '<button onclick="gotoBatchPage(1)"' + (page <= 1 ? ' disabled' : '') + '>«</button>' +
+      '<button onclick="gotoBatchPage(' + (page - 1) + ')"' + (page <= 1 ? ' disabled' : '') + '>上一页</button>' +
+      '<button onclick="gotoBatchPage(' + (page + 1) + ')"' + (page >= max ? ' disabled' : '') + '>下一页</button>' +
+      '<button onclick="gotoBatchPage(' + max + ')"' + (page >= max ? ' disabled' : '') + '>»</button></span>';
+  }
+
+  window.gotoBatchPage = function (p) {
+    subPage = Math.max(1, p);
+    loadBatches();
+  };
+
+  window.openBatch = function (id) {
+    subCurrent = id;
+    var body = document.getElementById('subBatchBody');
+    var title = document.getElementById('subBatchTitle');
+    var modal = document.getElementById('subBatchModal');
+    if (!body || !modal) return;
+    title.textContent = '投稿明细 ' + (id > 0 ? '#' + id : '');
+    body.innerHTML = '<div class="sub-empty">正在加载…</div>';
+    modal.style.display = 'flex';
+    subApi('/api/admin/submissions/batches/' + id, 'GET')
+      .then(function (d) {
+        var b = d.batch, items = d.items || [];
+        subCurrentStatus = b.status;
+        title.textContent = '投稿 ' + b.code + ' · ' + b.ip + ' · ' + b.createdAt;
+        var html = '<div class="batch-meta">' +
+          '<span>投稿ID <b>' + esc(b.code) + '</b></span>' +
+          '<span>提交 IP <b>' + esc(b.ip) + '</b></span>' +
+          '<span>条数 <b>' + b.itemCount + '</b></span>' +
+          '<span>发布库 <b>' + esc(b.libraryName || '') + '</b></span>' +
+          '<span>' + stateBadge(b.status) + '</span></div>';
+        for (var i = 0; i < items.length; i++) {
+          var it = items[i];
+          html += '<div class="batch-item">' +
+            '<div class="batch-item-head"><b>' + (i + 1) + '. ' + esc(it.title) + '</b>' + stateBadge(it.state) + '</div>' +
+            '<div class="batch-item-grid">' +
+            '<div><label>链接形式</label><div>' + esc(it.linkType) + '</div></div>' +
+            '<div><label>分组</label><div>' + esc(it.groupName) + '</div></div>' +
+            '<div><label>平台</label><div>' + esc(it.platform || '—') + '</div></div>' +
+            '<div><label>版本</label><div>' + esc(it.version || '—') + '</div></div>' +
+            '<div class="span2"><label>URL</label><div><a href="' + esc(it.url) + '" target="_blank" rel="noopener noreferrer">' + esc(it.url) + '</a></div></div>' +
+            '<div class="span2"><label>备注</label><div>' + esc(it.remark || '—') + '</div></div>' +
+            '<div class="span2"><label>标签</label><div>' + (it.tags && it.tags.length ? it.tags.map(function (t) { return '<span class="sub-tag">#' + esc(t) + '</span>'; }).join(' ') : '—') + '</div></div>' +
+            '<div class="span2"><label>附属链接</label><div>' + (it.subLinks && it.subLinks.length ? it.subLinks.map(function (u) { return '<div><a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + esc(u) + '</a></div>'; }).join('') : '—') + '</div></div>' +
+            '</div></div>';
+        }
+        body.innerHTML = html;
+        var canAct = b.status === 0;
+        document.getElementById('subBatchApprove').style.display = canAct ? '' : 'none';
+        document.getElementById('subBatchReject').style.display = canAct ? '' : 'none';
+      })
+      .catch(function (e) {
+        body.innerHTML = '<div class="sub-empty">' + esc(e.message) + '</div>';
+      });
+  };
+
+  function decideBatchReq(id, approve) {
+    return subApi('/api/admin/submissions/batches/' + id + (approve ? '/approve' : '/reject'), 'POST')
+      .then(function (d) {
+        flash(approve ? '已通过 ' + (d.affected || 0) + ' 条' : '已拒绝 ' + (d.affected || 0) + ' 条');
+        closeModal('subBatchModal');
+        loadBatches();
+      })
+      .catch(function (e) { flash(e.message, true); });
+  }
+
+  window.decideBatch = function (approve) {
+    if (!subCurrent) return;
+    decideBatchReq(subCurrent, !!approve);
+  };
+  window.decideBatchId = function (id, approve) {
+    decideBatchReq(id, !!approve);
+  };
+
+  // ---------- IP 白 / 黑名单与排行 ----------
+  window.saveIpRule = function () {
+    var ip = (document.getElementById('ipRuleIp').value || '').trim();
+    var kind = Number(document.getElementById('ipRuleKind').value || 1);
+    var note = (document.getElementById('ipRuleNote').value || '').trim();
+    if (!ip) { flash('请填写 IP', true); return; }
+    subApi('/api/admin/submissions/ips', 'POST', { ip: ip, kind: kind, note: note })
+      .then(function () {
+        document.getElementById('ipRuleIp').value = '';
+        document.getElementById('ipRuleNote').value = '';
+        flash('已保存 ' + ip);
+        loadIpStats(document.getElementById('ipOnlyWhite').checked);
+      })
+      .catch(function (e) { flash(e.message, true); });
+  };
+
+  window.removeIpRule = function (ip) {
+    subApi('/api/admin/submissions/ips/' + encodeURIComponent(ip), 'DELETE')
+      .then(function () { flash('已移除 ' + ip); loadIpStats(document.getElementById('ipOnlyWhite').checked); })
+      .catch(function (e) { flash(e.message, true); });
+  };
+
+  window.loadIpStats = function (onlyWhite) {
+    var statBox = document.getElementById('ipStatList');
+    var ruleBox = document.getElementById('ipRuleList');
+    if (!statBox) return;
+    statBox.innerHTML = '<div class="sub-empty">正在加载…</div>';
+    subApi('/api/admin/submissions/ips?onlyWhite=' + (onlyWhite ? 1 : 0) + '&limit=200', 'GET')
+      .then(function (d) {
+        var rules = d.rules || [], stats = d.stats || [];
+        if (ruleBox) {
+          if (!rules.length) {
+            ruleBox.innerHTML = '<div class="sub-empty" style="padding:12px">还没有设置任何 IP 规则。</div>';
+          } else {
+            var rh = '<div class="ip-rule-head"><span>IP</span><span>类型</span><span>备注</span><span>操作</span></div>';
+            for (var i = 0; i < rules.length; i++) {
+              var r = rules[i];
+              rh += '<div class="ip-rule-row"><span>' + esc(r.IP) + '</span>' +
+                '<span>' + (r.Kind === 1 ? '<span class="sub-state ok">白名单</span>' : '<span class="sub-state no">黑名单</span>') + '</span>' +
+                '<span>' + esc(r.Note || '—') + '</span>' +
+                '<span class="row-actions"><button onclick="removeIpRule(\'' + esc(r.IP) + '\')">移除</button></span></div>';
+            }
+            ruleBox.innerHTML = rh;
+          }
+        }
+        if (!stats.length) {
+          statBox.innerHTML = '<div class="sub-empty">' + (onlyWhite ? '还没有白名单 IP 的投稿记录。' : '还没有投稿记录。') + '</div>';
+          return;
+        }
+        var h = '<div class="table-scroll"><table class="grid sub-grid"><colgroup>' +
+          '<col style="width:5%"><col style="width:26%"><col style="width:12%"><col style="width:10%">' +
+          '<col style="width:10%"><col style="width:15%"><col style="width:22%"></colgroup>' +
+          '<thead><tr><th>#</th><th>IP</th><th>投稿次数</th><th>链接条数</th><th>标记</th><th>最近提交</th><th>备注</th></tr></thead><tbody>';
+        for (var j = 0; j < stats.length; j++) {
+          var s = stats[j];
+          h += '<tr><td>' + (j + 1) + '</td><td><b>' + esc(s.ip) + '</b></td>' +
+            '<td>' + s.batches + '</td><td>' + s.items + '</td>' +
+            '<td>' + (s.kind === 1 ? '<span class="sub-state ok">白名单</span>' : s.kind === 2 ? '<span class="sub-state no">黑名单</span>' : '—') + '</td>' +
+            '<td class="nowrap">' + esc(s.lastAt) + '</td>' +
+            '<td>' + esc(s.note || '—') + '</td></tr>';
+        }
+        h += '</tbody></table></div>';
+        statBox.innerHTML = h;
+      })
+      .catch(function (e) {
+        statBox.innerHTML = '<div class="sub-empty">' + esc(e.message) + '</div>';
+      });
+  };
+
+  window.initSubmissions = function () {
+    var list = document.getElementById('subBatchList');
+    if (!list) return;
+    var tabs = document.getElementById('subTabs');
+    if (tabs) {
+      tabs.addEventListener('click', function (e) {
+        var b = e.target.closest ? e.target.closest('button[data-tab]') : null;
+        if (!b) return;
+        Array.prototype.forEach.call(tabs.querySelectorAll('button'), function (x) { x.classList.remove('on'); });
+        b.classList.add('on');
+        var tab = b.getAttribute('data-tab');
+        var batchPane = document.getElementById('subBatchPane');
+        var ipPane = document.getElementById('subIpPane');
+        if (tab === 'ips') {
+          batchPane.style.display = 'none';
+          ipPane.style.display = '';
+          document.getElementById('subTotalLine').textContent = '';
+          loadIpStats(document.getElementById('ipOnlyWhite').checked);
+          return;
+        }
+        batchPane.style.display = '';
+        ipPane.style.display = 'none';
+        subState = Number(tab);
+        subPage = 1;
+        loadBatches();
+      });
+    }
+    loadBatches();
+  };
+  if (document.getElementById('subBatchList')) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initSubmissions);
+    else initSubmissions();
+  }
+
+  // ---------- 通知渠道（钉钉 / 邮件） ----------
+  function notifyEl(id) { return document.getElementById(id); }
+  function notifyVal(id) { var e = notifyEl(id); return e ? e.value.trim() : ''; }
+  function notifyOn(id) { var e = notifyEl(id); return !!(e && e.checked); }
+
+  window.loadNotify = function () {
+    if (!notifyEl('notifyPanel')) return;
+    subApi('/api/admin/notify', 'GET')
+      .then(function (d) {
+        notifyEl('dingEnabled').checked = !!d.dingEnabled;
+        notifyEl('dingWebhook').value = d.dingWebhook || '';
+        notifyEl('dingSecret').value = d.dingSecret || '';
+        notifyEl('mailEnabled').checked = !!d.mailEnabled;
+        notifyEl('smtpHost').value = d.smtpHost || '';
+        notifyEl('smtpPort').value = d.smtpPort || 465;
+        notifyEl('smtpUser').value = d.smtpUser || '';
+        notifyEl('smtpPassword').value = d.smtpPassword || '';
+        notifyEl('mailFrom').value = d.mailFrom || '';
+        notifyEl('mailTo').value = d.mailTo || '';
+        notifyEl('smtpUseTls').checked = !!d.useTls;
+        notifyEl('notifyTemplate').value = d.template || '';
+      })
+      .catch(function (e) { flash(e.message, true); });
+  };
+
+  window.saveNotify = function () {
+    var payload = {
+      dingEnabled: notifyOn('dingEnabled'),
+      dingWebhook: notifyVal('dingWebhook'),
+      dingSecret: notifyVal('dingSecret'),
+      mailEnabled: notifyOn('mailEnabled'),
+      smtpHost: notifyVal('smtpHost'),
+      smtpPort: Number(notifyVal('smtpPort') || 0),
+      smtpUser: notifyVal('smtpUser'),
+      smtpPassword: notifyVal('smtpPassword'),
+      mailFrom: notifyVal('mailFrom'),
+      mailTo: notifyVal('mailTo'),
+      useTls: notifyOn('smtpUseTls'),
+      template: notifyVal('notifyTemplate')
+    };
+    subApi('/api/admin/notify', 'PUT', payload)
+      .then(function (d) {
+        flash('通知设置已保存');
+        // 用返回值回填，密码字段会变成掩码，避免下次误把明文当新密码保存
+        notifyEl('smtpPassword').value = d.smtpPassword || '';
+        notifyEl('dingSecret').value = d.dingSecret || '';
+      })
+      .catch(function (e) { flash(e.message, true); });
+  };
+
+  window.testNotify = function () {
+    subApi('/api/admin/notify/test', 'POST')
+      .then(function () { flash('测试通知已发送，请查看钉钉 / 邮箱'); })
+      .catch(function (e) { flash(e.message, true); });
+  };
+
+  if (notifyEl('notifyPanel')) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadNotify);
+    else loadNotify();
+  }
 })();

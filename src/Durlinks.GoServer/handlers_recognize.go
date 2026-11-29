@@ -19,7 +19,7 @@ type linkInfo struct {
 	Recognized bool
 }
 
-// recognizeLink 让模型把一段文本抽成结构化字段（提示词与 C# 版一致）。
+// recognizeLink 让模型把一段文本抽成结构化字段。
 func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string) linkInfo {
 	schema := `{"title":"标题","linkType":"下载直链|官网/普通网址|网盘|磁力","groupName":"分类","platform":"平台(Windows/Android/iOS/Mac/Linux/Web/跨平台等,不确定留空)","tags":["标签1","标签2"],"summary":"一句话摘要"}`
 	prompt := "你是链接信息整理助手。根据下面的文本，输出 JSON（只输出 JSON，不要解释）：\n" +

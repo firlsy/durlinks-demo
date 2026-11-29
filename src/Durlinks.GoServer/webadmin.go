@@ -19,7 +19,7 @@ var adminTemplate = template.Must(template.New("admin.html").Funcs(template.Func
 	"isAI": func(s ImportSource) bool { return s == ImportAI },
 	"join": strings.Join,
 	"sub":  func(a, b int) int { return a - b },
-	// yyyy-MM-dd（与 C# 的 CreatedAt.ToString("yyyy-MM-dd") 一致）
+	// yyyy-MM-dd
 	"date": func(v string) string {
 		if len(v) >= 10 {
 			return v[:10]
@@ -29,12 +29,13 @@ var adminTemplate = template.Must(template.New("admin.html").Funcs(template.Func
 }).ParseFS(adminAssets, "webadmin/templates/admin.html"))
 
 var navTitles = map[string]string{
-	"dashboard":  "数据看板",
-	"publish":    "发布管理",
-	"categories": "分组管理",
-	"users":      "用户管理",
-	"llm":        "LLM 设置",
-	"account":    "账号设置",
+	"dashboard":   "数据看板",
+	"publish":     "发布管理",
+	"submissions": "投稿管理",
+	"categories":  "分组管理",
+	"users":       "用户管理",
+	"llm":         "LLM 设置",
+	"account":     "账号设置",
 }
 
 var adminPageSizes = []int{20, 50, 100, 200, 500, 1000}
@@ -59,6 +60,19 @@ type adminData struct {
 	Editing *LinkDto
 	Cats    CategoryOptionsDto
 
+	// 投稿管理
+	PendingCount int
+	SubState     int
+	SubCounts    map[int]int
+	Submissions  []SubmissionRow
+	SubTotal     int
+	SubPage      int
+	SubMax       int
+	SubPrev      int
+	SubNext      int
+	SubSize      int
+	SubPageNums  []int
+
 	Q         string
 	Src       string
 	Group     string
@@ -82,6 +96,16 @@ type adminData struct {
 	CatFolded   bool
 	CatFoldNext string
 
+	// 分组管理右侧链接面板：未选分类项时展示全部，选中后按该项筛选
+	CatTerm      string
+	CatLinks     []LinkDto
+	CatLinkTotal int
+	CatLinkPage  int
+	CatLinkMax   int
+	CatLinkPrev  int
+	CatLinkNext  int
+	CatLinkSize  int
+
 	LibFolded    bool
 	FoldNext     string
 	PageNums     []int
@@ -90,12 +114,46 @@ type adminData struct {
 	LlmConfigs   []LlmConfigDto
 	IsSuperAdmin bool
 
-	// 发布库就地新建/编辑（与 .NET 版一致：编辑在原卡片展开，新建在列表下方）
+	// 发布库就地新建/编辑（编辑在原卡片展开，新建在列表下方）
 	LibEditing bool
 	LibEditID  int
 	LibNew     bool
 
 	base url.Values
+}
+
+// WebState / ClientState 给出该渠道在全部发布库上的聚合状态，供左侧「全库控制」按钮渲染：
+// on = 全部可见，off = 全部隐藏，mixed = 部分可见。
+func (d adminData) WebState() string    { return channelState(d.Libs, true) }
+func (d adminData) ClientState() string { return channelState(d.Libs, false) }
+
+// WebOnCount / ClientOnCount 用于按钮上的「已开启数 / 总库数」提示。
+func (d adminData) WebOnCount() int    { return channelOnCount(d.Libs, true) }
+func (d adminData) ClientOnCount() int { return channelOnCount(d.Libs, false) }
+
+func channelOnCount(libs []LibraryDto, isWeb bool) int {
+	on := 0
+	for _, l := range libs {
+		if (isWeb && l.VisibleOnWeb) || (!isWeb && l.VisibleOnClient) {
+			on++
+		}
+	}
+	return on
+}
+
+func channelState(libs []LibraryDto, isWeb bool) string {
+	if len(libs) == 0 {
+		return "off"
+	}
+	on := channelOnCount(libs, isWeb)
+	switch on {
+	case 0:
+		return "off"
+	case len(libs):
+		return "on"
+	default:
+		return "mixed"
+	}
 }
 
 // catSection 分组管理左侧「分类」卡片。
@@ -225,7 +283,37 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		base:      qs,
 	}
 
+	// 左侧「投稿管理」的红点：每次渲染查一次，条数很少
+	if counts, err := a.countSubmissions(); err == nil {
+		data.SubCounts = counts
+		data.PendingCount = counts[SubmissionPending]
+	}
+
 	switch view {
+	case "submissions":
+		data.SubState = submissionStateParam(qs.Get("state"))
+		data.SubPage = page
+		data.SubSize = size
+		// 先用计数夹一次页码，避免超界页码拿到空列表
+		if maxHint := max(1, (data.SubCounts[data.SubState]+size-1)/size); page > maxHint {
+			page = maxHint
+			data.SubPage = page
+		}
+		items, total, err := a.querySubmissions(data.SubState, page, size)
+		if err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		data.Submissions = items
+		data.SubTotal = total
+		data.SubMax = max(1, (total+size-1)/size)
+		data.SubPrev = max(1, page-1)
+		data.SubNext = min(data.SubMax, page+1)
+		data.SubPageNums = make([]int, 0, data.SubMax)
+		for p := 1; p <= data.SubMax; p++ {
+			data.SubPageNums = append(data.SubPageNums, p)
+		}
+
 	case "categories":
 		kind := strings.ToLower(strings.TrimSpace(qs.Get("kind")))
 		if _, ok := categoryKinds[kind]; !ok {
@@ -263,6 +351,33 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 					data.CatTitle = cs.Title
 				}
 			}
+		}
+
+		// 右侧「dlinks 链接」面板：默认列全部链接；点了某一项就按该项筛选。
+		data.CatTerm = strings.TrimSpace(qs.Get("term"))
+		data.CatLinkSize = 20
+		data.CatLinkPage = 1
+		if n, err := strconv.Atoi(qs.Get("lp")); err == nil && n > 1 {
+			data.CatLinkPage = n
+		}
+		lq := LinkQuery{Page: data.CatLinkPage, PageSize: data.CatLinkSize}
+		switch kind {
+		case "platform":
+			lq.Platform = data.CatTerm
+		case "tag":
+			lq.Tag = data.CatTerm
+		case "type":
+			lq.LinkType = data.CatTerm
+		default:
+			lq.Group = data.CatTerm
+		}
+		if items, total, effPage, _, err := a.db.queryLinksClamped(lq, false, adminMaxPageSize); err == nil {
+			data.CatLinks = items
+			data.CatLinkTotal = total
+			data.CatLinkPage = effPage
+			data.CatLinkMax = max(1, (total+data.CatLinkSize-1)/data.CatLinkSize)
+			data.CatLinkPrev = max(1, effPage-1)
+			data.CatLinkNext = min(data.CatLinkMax, effPage+1)
 		}
 
 	case "users":
@@ -319,11 +434,11 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		if data.LibFolded {
 			data.FoldNext = "0"
 		}
-		// 就地新建/编辑：编辑在原卡片展开，新建在列表下方（对应 C# 的 libFormOpen/libEditing）
+		// 就地新建/编辑：编辑在原卡片展开，新建在列表下方
 		data.LibEditID = queryInt(r, "libedit", 0)
 		data.LibEditing = data.LibEditID > 0
 		data.LibNew = qs.Get("libnew") == "1"
-		// 与 C# 一致：始终落在某一个库上，没有「全部发布库」这种入口
+		// 始终落在某一个库上，没有「全部发布库」这种入口
 		data.CurLib = queryInt(r, "lib", 0)
 		if data.CurLib == 0 && len(libs) > 0 {
 			data.CurLib = libs[0].ID
@@ -346,23 +461,21 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 				lq.ImportSource = &s
 			}
 		}
-		items, total, err := a.db.queryLinks(lq, false)
+		items, total, page, size, err := a.db.queryLinksClamped(lq, false, adminMaxPageSize)
 		if err != nil {
 			writeInternalErr(w, err)
 			return
 		}
 		data.Links = items
 		data.Total = total
+		data.Page = page
+		data.PageSize = size
 		data.MaxPage = 1
 		if size > 0 && total > 0 {
 			data.MaxPage = (total + size - 1) / size
 		}
-		if page > data.MaxPage {
-			page = data.MaxPage
-			data.Page = page
-		}
-		data.PrevPage = page - 1
-		data.NextPage = page + 1
+		data.PrevPage = max(1, page-1)
+		data.NextPage = min(data.MaxPage, page+1)
 		data.PageNums = make([]int, 0, data.MaxPage)
 		for p := 1; p <= data.MaxPage; p++ {
 			data.PageNums = append(data.PageNums, p)
@@ -412,16 +525,10 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
-// handleConsoleLogout 清掉登录 cookie 并回登录页。
-// 仅当请求携带有效凭证时才下发清除指令，避免跨站 GET 触发登出骚扰（CSRF）。
-// SameSite=Strict 下跨站请求不会带 cookie，因此这里校验能通过即视为本人操作。
+// handleConsoleLogout 仅负责页面跳转。
+// 真正的登出走 POST /api/auth/logout（Bearer + TokenVersion+1）；GET 不再清 cookie，
+// 因为 SameSite=Strict 不区分端口，8789 页面上的链接可让 8788 带上 cookie。
 func (a *App) handleConsoleLogout(w http.ResponseWriter, r *http.Request) {
-	if u, claims := a.authFromRequest(r); u != nil && claims != nil {
-		http.SetCookie(w, &http.Cookie{
-			Name: authCookieName, Value: "", Path: "/", HttpOnly: true,
-			SameSite: http.SameSiteStrictMode, MaxAge: -1, Secure: a.cookieSecure(r),
-		})
-	}
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 

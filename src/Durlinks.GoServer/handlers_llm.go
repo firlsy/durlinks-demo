@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// ---------- 规范化（与 C# 侧保持一致） ----------
+// ---------- 规范化 ----------
 
 var knownRetryOn = map[string]bool{
 	"empty": true, "format": true, "quota": true, "rate_limit": true,
@@ -24,6 +24,8 @@ func normalizeProtocol(p string) string {
 		return "anthropic"
 	case v == "gemini" || v == "google":
 		return "gemini"
+	case v == "openai-responses" || v == "responses":
+		return "openai_responses"
 	case v == "":
 		return "openai"
 	default:
@@ -484,8 +486,47 @@ func baseEndpoint(endpoint string) string {
 	return e
 }
 
+// modelsURLForProtocol 让「测试连通性」与实际调用走同一协议版本的前缀。
+// 前端预设的 Anthropic / Gemini 地址不带 /v1、/v1beta，直接拼 /models 会 404。
+func modelsURLForProtocol(endpoint, protocol string) string {
+	e := strings.TrimSuffix(strings.TrimSpace(endpoint), "/")
+	low := strings.ToLower(e)
+	switch normalizeProtocol(protocol) {
+	case "anthropic":
+		if strings.HasSuffix(low, "/v1/models") || strings.HasSuffix(low, "/models") {
+			return e
+		}
+		if strings.HasSuffix(low, "/v1/messages") {
+			return strings.TrimSuffix(e, "/messages") + "/models"
+		}
+		if strings.HasSuffix(low, "/messages") {
+			return strings.TrimSuffix(e, "/messages") + "/v1/models"
+		}
+		if strings.HasSuffix(low, "/v1") {
+			return e + "/models"
+		}
+		return e + "/v1/models"
+	case "gemini":
+		if strings.HasSuffix(low, ":generatecontent") {
+			if i := strings.LastIndex(e, "/models/"); i >= 0 {
+				return e[:i] + "/models"
+			}
+			return e + "/models"
+		}
+		if strings.HasSuffix(low, "/v1beta/models") || strings.HasSuffix(low, "/models") {
+			return e
+		}
+		if strings.HasSuffix(low, "/v1beta") {
+			return e + "/models"
+		}
+		return e + "/v1beta/models"
+	default:
+		return baseEndpoint(e) + "/models"
+	}
+}
+
 var llmClient = &http.Client{
-	Timeout: 35 * time.Second,
+	Timeout:       35 * time.Second,
 	CheckRedirect: safeLLMRedirect,
 	Transport: &http.Transport{
 		// 本地模型（Ollama/LM Studio）走回环，必须绕过系统代理
@@ -507,12 +548,11 @@ type llmProbeResult struct {
 
 // probeLLM 用 GET {base}/models 探测连通性并尽量列出模型。
 func (a *App) probeLLM(ctx context.Context, endpoint, apiKey, protocol string) llmProbeResult {
-	base := baseEndpoint(endpoint)
-	if _, err := validateEndpointURL(base); err != nil {
+	probeURL := modelsURLForProtocol(endpoint, protocol)
+	if _, err := validateEndpointURL(probeURL); err != nil {
 		return llmProbeResult{Message: err.Error()}
 	}
-	url := base + "/models"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
 	if err != nil {
 		return llmProbeResult{Message: "接口地址无效: " + err.Error()}
 	}
