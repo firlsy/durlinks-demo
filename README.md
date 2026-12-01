@@ -9,7 +9,9 @@ Durlinks collects links scattered across browser bookmarks, chat history, and Ex
 - Deployment: no runtime dependency; build one binary and run it on Linux or Windows
 - Default admin account: `admin`; the initial password is generated on first start and written to `data/admin-initial-password.txt`
 
-> Version v1.8.27 · Both ports are rendered directly by the Go server (`Web.Mode=go`, `Web.AdminMode=go`); no separate static site is required.
+> Version v1.8.28 · Both ports are rendered directly by the Go server (`Web.Mode=go`, `Web.AdminMode=go`); no separate static site is required.
+>
+> New in v1.8.28: AI import only accepts real links (http/https/ftp/magnet/ed2k/thunder) and reuses the preview result; the links table gained a *Publish library* column and a *Manage libraries* dialog (ordering, rename, channel switches, delete, create); category management was rebuilt with a chip row, a collapsible option column and the same table UI as publish management; the link type *官网/普通网址* is now *普通网址* (auto-migrated on startup); asset cache busting is automatic and fold toggles no longer reload the page.
 
 ---
 
