@@ -2,12 +2,13 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
 )
 
-// SubmissionRow 是「投稿管理」列表的一行。
+// SubmissionRow is one row of the "投稿管理" list.
 type SubmissionRow struct {
 	ID          int
 	Title       string
@@ -19,10 +20,12 @@ type SubmissionRow struct {
 	ExtractCode string
 	CreatedAt   string
 	LibraryName string
+	// User-written tags from submission time, not yet persisted (JSON). Formal tags are created only after approval.
+	pendingTags string
 }
 
-// querySubmissions 按状态取投稿列表与总数。
-// 已拒绝的条目是软删除的，仍然留在「已拒绝」页签里可查。
+// querySubmissions fetches the submission list and total count by state.
+// Rejected entries are soft-deleted but remain queryable in the "Rejected" tab.
 func (a *App) querySubmissions(state, page, size int) ([]SubmissionRow, int, error) {
 	cond := `l."SubmissionState" = ? AND (l."IsDeleted" = ` + a.db.False() + ` OR l."SubmissionState" = 3)`
 
@@ -39,7 +42,8 @@ func (a *App) querySubmissions(state, page, size int) ([]SubmissionRow, int, err
 	}
 	offset := (page - 1) * size
 	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT l."Id",l."Title",l."Url",l."GroupName",
-		COALESCE(l."Platform",''),COALESCE(l."Summary",''),COALESCE(l."ExtractCode",''),l."CreatedAt",COALESCE(lib."Name",'')
+		COALESCE(l."Platform",''),COALESCE(l."Summary",''),COALESCE(l."ExtractCode",''),l."CreatedAt",COALESCE(lib."Name",''),
+		COALESCE(l."PendingTags",'')
 		FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"
 		WHERE `+cond+`
 		ORDER BY l."CreatedAt" DESC, l."Id" DESC LIMIT ? OFFSET ?`), state, size, offset)
@@ -54,7 +58,7 @@ func (a *App) querySubmissions(state, page, size int) ([]SubmissionRow, int, err
 			createdAt any
 		)
 		if err := rows.Scan(&r.ID, &r.Title, &r.URL, &r.GroupName, &r.Platform, &r.Summary,
-			&r.ExtractCode, &createdAt, &r.LibraryName); err != nil {
+			&r.ExtractCode, &createdAt, &r.LibraryName, &r.pendingTags); err != nil {
 			return nil, 0, err
 		}
 		r.CreatedAt = shortTime(createdAt)
@@ -68,7 +72,7 @@ func (a *App) querySubmissions(state, page, size int) ([]SubmissionRow, int, err
 		return out, total, nil
 	}
 
-	// 标签一次查完，避免每行一次查询
+	// Fetch all tags in one query instead of one query per row
 	ids := make([]string, 0, len(out))
 	args := make([]any, 0, len(out))
 	for _, r := range out {
@@ -90,10 +94,22 @@ func (a *App) querySubmissions(state, page, size int) ([]SubmissionRow, int, err
 		}
 		tagRows.Close()
 	}
+	// Tags of pending/rejected submissions are still in PendingTags (formal tags are
+	// created only on approval); the list displays based on it, otherwise the review
+	// page wouldn't show the user's tags.
+	for i := range out {
+		if strings.TrimSpace(out[i].pendingTags) == "" {
+			continue
+		}
+		var tags []string
+		if json.Unmarshal([]byte(out[i].pendingTags), &tags) == nil {
+			out[i].Tags = tags
+		}
+	}
 	return out, total, nil
 }
 
-// countSubmissions 返回各状态待处理数量，供页签与左侧菜单红点使用。
+// countSubmissions returns pending counts per state, for tabs and the sidebar menu red dots.
 func (a *App) countSubmissions() (map[int]int, error) {
 	counts := map[int]int{}
 	rows, err := a.db.sql.Query(`SELECT "SubmissionState", COUNT(*) FROM "Links"
@@ -112,8 +128,8 @@ func (a *App) countSubmissions() (map[int]int, error) {
 	return counts, rows.Err()
 }
 
-// reviewSubmission 单条审核：状态更新与批次重算必须在同一事务。
-// 之前 UPDATE 与 syncBatchStatus() 分两步，崩溃时会留下「条目已审、批次仍待审」。
+// reviewSubmission single-entry review: state update and batch recalculation must share one transaction.
+// Previously UPDATE and syncBatchStatus() were two steps; a crash left "entries reviewed, batch still pending".
 func (a *App) reviewSubmission(w http.ResponseWriter, r *http.Request, approve bool) {
 	id, ok := pathID(r, "id")
 	if !ok {
@@ -131,6 +147,16 @@ func (a *App) reviewSubmission(w http.ResponseWriter, r *http.Request, approve b
 	if err := tx.QueryRow(a.db.Rebind(`SELECT "SubmissionId" FROM "Links" WHERE "Id" = ?`), id).Scan(&batchID); err != nil && err != sql.ErrNoRows {
 		writeInternalErr(w, err)
 		return
+	}
+	var groupName, platform, pendingTags string
+	if approve {
+		// These original values are needed only on approval: groups/platforms get added
+		// to the category tables, tags get formally persisted.
+		if err := tx.QueryRow(a.db.Rebind(`SELECT "GroupName",COALESCE("Platform",''),COALESCE("PendingTags",'')
+			FROM "Links" WHERE "Id" = ?`), id).Scan(&groupName, &platform, &pendingTags); err != nil && err != sql.ErrNoRows {
+			writeInternalErr(w, err)
+			return
+		}
 	}
 	var res sql.Result
 	state := SubmissionRejected
@@ -152,6 +178,15 @@ func (a *App) reviewSubmission(w http.ResponseWriter, r *http.Request, approve b
 		writeErr(w, http.StatusConflict, "这条投稿已被处理过了")
 		return
 	}
+	// Approval = user-entered categories take formal effect: create groups/platforms,
+	// create tags and link them, then clear PendingTags. Rejected submissions stay
+	// untouched and don't pollute the category tables.
+	if approve {
+		if err := a.applyPendingMetaQ(tx, []pendingMeta{{id: id, group: groupName, platform: platform, tags: pendingTags}}); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+	}
 	if batchID.Valid {
 		if err := a.syncBatchStatusQ(tx, int(batchID.Int64)); err != nil {
 			writeInternalErr(w, err)
@@ -166,18 +201,18 @@ func (a *App) reviewSubmission(w http.ResponseWriter, r *http.Request, approve b
 }
 
 // handleApproveSubmission POST /api/admin/submissions/{id}/approve
-// 通过 = 取消隐藏，链接立刻出现在用户端（投稿时已排在最前）。
+// Approve = unhide; the link immediately appears on the client side (sorted first at submission time).
 func (a *App) handleApproveSubmission(w http.ResponseWriter, r *http.Request) {
 	a.reviewSubmission(w, r, true)
 }
 
 // handleRejectSubmission POST /api/admin/submissions/{id}/reject
-// 拒绝 = 软删除并标记状态，用户端永远不会出现；记录仍留在「已拒绝」页签里。
+// Reject = soft-delete and mark the state; never appears on the client side; the record stays in the "Rejected" tab.
 func (a *App) handleRejectSubmission(w http.ResponseWriter, r *http.Request) {
 	a.reviewSubmission(w, r, false)
 }
 
-// submissionStateParam 解析 ?state=，只接受 1/2/3，默认待审核。
+// submissionStateParam parses ?state=, accepting only 1/2/3, defaulting to pending.
 func submissionStateParam(raw string) int {
 	if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil {
 		if n == SubmissionApproved || n == SubmissionRejected {
@@ -187,11 +222,91 @@ func submissionStateParam(raw string) int {
 	return SubmissionPending
 }
 
-// shortTime 把库里的时间转成「01-02 15:04」用于列表展示。
+// shortTime converts stored time to "01-02 15:04" for list display.
 func shortTime(v any) string {
 	t := scanTime(v)
 	if t.IsZero() {
 		return ""
 	}
 	return t.Local().Format("01-02 15:04")
+}
+
+// pendingMeta holds the original fields to be written into category tables on approval.
+type pendingMeta struct {
+	id       int
+	group    string
+	platform string
+	tags     string
+}
+
+// applyPendingMetaQ makes user-entered categories take formal effect on approval:
+// groups/platforms are added to category tables, tags are created and linked, and PendingTags is cleared at last.
+func (a *App) applyPendingMetaQ(tx *sql.Tx, items []pendingMeta) error {
+	for _, it := range items {
+		for _, name := range splitCategoryNames(it.group) {
+			if err := a.ensureCategoryNameQ(tx, "Groups", name); err != nil {
+				return err
+			}
+		}
+		for _, name := range splitCategoryNames(it.platform) {
+			if err := a.ensureCategoryNameQ(tx, "Platforms", name); err != nil {
+				return err
+			}
+		}
+		if strings.TrimSpace(it.tags) == "" {
+			continue
+		}
+		var tags []string
+		if json.Unmarshal([]byte(it.tags), &tags) == nil && len(tags) > 0 {
+			if err := a.replaceTags(tx, it.id, tags); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "PendingTags" = '' WHERE "Id" = ?`), it.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// splitCategoryNames splits multi-value categories (groups/platforms), matching the in-app comma storage format.
+func splitCategoryNames(raw string) []string {	raw = strings.ReplaceAll(raw, "，", ",")
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	raw = strings.ReplaceAll(raw, "\n", ",")
+	seen := map[string]bool{}
+	out := make([]string, 0, 4)
+	for _, p := range strings.Split(raw, ",") {
+		v := strings.TrimSpace(p)
+		if v == "" {
+			continue
+		}
+		k := strings.ToLower(v)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, v)
+	}
+	return out
+}
+
+// ensureCategoryNameQ adds user-entered groups/platforms to category tables on approval (idempotent).
+func (a *App) ensureCategoryNameQ(tx *sql.Tx, table, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	if table != "Groups" && table != "Platforms" {
+		return nil
+	}
+	// Skip insert when a same name (case-insensitive) exists, avoiding duplicate categories like Linux / linux.
+	var n int
+	if err := tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "`+table+`" WHERE LOWER("Name") = LOWER(?)`), name).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err := tx.Exec(a.db.Rebind(`INSERT INTO "`+table+`" ("Name") VALUES (?) ON CONFLICT ("Name") DO NOTHING`), name)
+	return err
 }

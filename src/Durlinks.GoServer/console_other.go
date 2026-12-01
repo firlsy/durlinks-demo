@@ -2,12 +2,13 @@
 
 package main
 
-// enableUTF8Console 仅 Windows 需要切控制台代码页，其他平台是空操作。
+// enableUTF8Console only needs to switch the console code page on Windows; it is a no-op elsewhere.
 func enableUTF8Console() {}
 
-// enableDetachedLogging 只在 Windows 发布包里用（关窗后靠日志文件排查）。
+// enableDetachedLogging is only used in the Windows release package (logs are the only
+// way to investigate after the window closes).
 func enableDetachedLogging(string) {}
 
-// detachConsoleIfRequested 只在 Windows 上需要：Linux/macOS 下关终端本来就不会
-// 结束已用 systemd/nohup/setsid 托管的后台进程。
+// detachConsoleIfRequested is only needed on Windows: on Linux/macOS, closing the
+// terminal never stops a background process managed by systemd/nohup/setsid.
 func detachConsoleIfRequested(func(string, ...any)) {}

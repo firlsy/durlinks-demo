@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>DurLinks 链接仓库 · 搜索</title>
-<link rel="stylesheet" href="/assets/css/app.css?v=10">
+<link rel="stylesheet" href="/assets/css/app.css?v=15">
 <link rel="icon" type="image/png" href="/assets/favicon.png">
 </head>
 <body>
@@ -42,6 +42,7 @@
         <option value="">全部来源</option>
         <option value="0"{{ if eq .Source "0" }} selected{{ end }}>人工导入</option>
         <option value="1"{{ if eq .Source "1" }} selected{{ end }}>AI接入</option>
+        <option value="2"{{ if eq .Source "2" }} selected{{ end }}>投稿</option>
       </select>
       <button type="submit" class="search-go">搜索</button>
       {{ if .Libraries }}
@@ -84,7 +85,7 @@
             {{ if .Version }}<span class="bd bd-version">{{ .Version }}</span>{{ end }}
           </div>
           {{ end }}
-          <span class="dl-src {{ if .IsAI }}ai{{ else }}manual{{ end }}">{{ .ImportSourceLabel }}</span>
+          <span class="dl-src {{ if .IsAI }}ai{{ else if .IsSub }}sub{{ else }}manual{{ end }}">{{ .ImportSourceLabel }}</span>
         </div>
 
         <div class="dl-mid">
@@ -141,15 +142,35 @@
     <div class="dlg-head">
       <div>
         <h2 class="dlg-title" id="submitTitle">投稿链接</h2>
-        <p class="dlg-sub">一次最多 10 条。每行一条，字段与「新建链接」一致，输入框可以换行。</p>
+        <p class="dlg-sub" id="submitSub">一次最多 10 条。每行一条，字段与「新建链接」一致，输入框可以换行。</p>
+        <p class="dlg-warn">请勿投稿违法或侵权内容</p>
       </div>
-      <button type="button" class="dlg-x" data-close aria-label="关闭投稿窗口">
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
-             stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-      </button>
+      <div class="dlg-head-right">
+        <button type="button" class="quick-link" id="quickToggle" aria-pressed="false">只想写链接，点击这里</button>
+        <button type="button" class="dlg-x" data-close aria-label="关闭投稿窗口">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
+               stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
     </div>
 
     <form class="dlg-form dlg-form-wide" id="submitForm" novalidate>
+      {{/* Dropdown candidates share the same source as "New Link" in the admin console: users can only pick existing categories, not create new fields */}}
+      <datalist id="sd-linktypes">{{ range .Cats.LinkTypes }}<option value="{{ . }}"></option>{{ end }}</datalist>
+      <datalist id="sd-groups">{{ range .Cats.Groups }}<option value="{{ . }}"></option>{{ end }}</datalist>
+      <datalist id="sd-platforms">{{ range .Cats.Platforms }}<option value="{{ . }}"></option>{{ end }}</datalist>
+      <datalist id="sd-tags">{{ range .Cats.Tags }}<option value="{{ . }}"></option>{{ end }}</datalist>
+      <div class="quick-mode" id="quickMode" hidden>
+        <label class="fg-label" for="quickInput">粘贴链接，每行一条（最多 10 条）</label>
+        <textarea class="quick-input" id="quickInput" rows="11" maxlength="6000" spellcheck="false"
+                  placeholder="https://example.com/share/abc  资源介绍可写在链接后面&#10;https://example.com/share/def&#10;&#10;每行一个链接，链接后可跟一段介绍；分组/平台/标签由管理员审核时设置。"></textarea>
+        <div class="quick-foot">
+          <span class="quick-hint">自动识别 http / https 链接；不带介绍的条目将用链接本身作为名称。</span>
+          <span class="quick-count"><b id="quickLines">0</b> / 10 条 · <b id="quickChars">0</b> / 6000 字符</span>
+        </div>
+      </div>
+
+      <div id="draftMode">
       <div class="fg fg-full sub-toolbar">
         <button type="button" class="sub-add" id="addDraftBtn">＋ 再加一条</button>
         <span class="sub-hint">先点「克隆」复制上一行，再改链接和名称更快</span>
@@ -162,6 +183,7 @@
           <span>平台</span><span>标签</span><span>版本</span><span>备注</span><span>操作</span>
         </div>
         <div id="submitDrafts" class="sub-drafts"></div>
+      </div>
       </div>
 
       <div class="fg fg-full">
@@ -177,7 +199,7 @@
     </form>
 
     <div class="dlg-foot">
-      <span class="dlg-note">请勿投稿违法或侵权内容</span>
+      <span class="dlg-note">提交后由管理员审核，通过即出现在列表里</span>
       <div class="dlg-btns">
         <button type="button" class="btn-ghost" data-close>取消</button>
         <button type="button" class="btn-primary" id="submitBtn">提交投稿</button>
@@ -201,7 +223,7 @@
 {{ end }}
 
 <script>
-// 顶栏高度写进 CSS 变量，左侧发布库栏才能刚好吸附在它下面
+// Write the top bar height into a CSS variable so the library sidebar can stick right below it
 (function () {
   var top = document.querySelector('.top');
   if (!top) return;
@@ -213,7 +235,7 @@
   if (window.ResizeObserver) new ResizeObserver(sync).observe(top);
 })();
 
-// 复制提取码：优先 Clipboard API，http 下退回 execCommand
+// Copy extract code: prefer the Clipboard API, fall back to execCommand over http
 document.addEventListener('click', function (e) {
   var b = e.target.closest('.copy-btn');
   if (!b) return;
@@ -230,7 +252,7 @@ document.addEventListener('click', function (e) {
   }
 });
 
-// 搜索框失焦且内容变化时自动提交，照顾不按回车的习惯
+// Auto-submit the search when it loses focus with changed content, for users who skip pressing Enter
 (function () {
   var i = document.querySelector('.search-input');
   if (!i) return;
@@ -238,7 +260,7 @@ document.addEventListener('click', function (e) {
   i.addEventListener('change', function () { if (i.value !== init) i.form.submit(); });
 })();
 
-// 投稿弹窗：原生 <dialog>，多行草稿（每行一条），支持「克隆」与「再加一条」，一次最多 10 条
+// Submission dialog: native <dialog>, multi-row drafts (one per row), supports "Clone" and "Add another", up to 10 at a time
 (function () {
   var dlg = document.getElementById('submitDialog');
   if (!dlg || typeof dlg.showModal !== 'function') return;
@@ -250,16 +272,25 @@ document.addEventListener('click', function (e) {
   var draftsBox = document.getElementById('submitDrafts');
   var countEl = document.getElementById('draftCount');
   var addBtn = document.getElementById('addDraftBtn');
+  var draftMode = document.getElementById('draftMode');
+  var quickMode = document.getElementById('quickMode');
+  var quickToggle = document.getElementById('quickToggle');
+  var quickInput = document.getElementById('quickInput');
+  var quickLines = document.getElementById('quickLines');
+  var quickChars = document.getElementById('quickChars');
+  var submitSub = document.getElementById('submitSub');
   var opener = null;
   var busy = false;
+  var quickActive = false;
   var MAX = 10;
+  var QUICK_MAX_CHARS = 6000;
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
       .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
-  // 输入框自动增高：内容换行后跟着长高，最多 120px。
+  // Auto-grow textarea: expands as content wraps, capped at 120px.
   function grow(el) {
     if (!el) return;
     el.style.height = 'auto';
@@ -274,12 +305,12 @@ document.addEventListener('click', function (e) {
     }
     return '<div class="sub-draft">' +
       '<span class="sub-draft-no"></span>' +
-      ta('sd-type', '形式', opt.linkType) +
+      typeSelect(opt.linkType) +
       ta('sd-title', '名称', opt.title) +
       ta('sd-url', 'URL', opt.url) +
-      ta('sd-group', '分组', opt.groupName) +
-      ta('sd-platform', '平台', opt.platform) +
-      ta('sd-tags', '标签', opt.tags) +
+      multiHTML('sd-group', 'sd-groups', '分组', opt.groupName) +
+      multiHTML('sd-platform', 'sd-platforms', '平台', opt.platform) +
+      multiHTML('sd-tags', 'sd-tags', '标签', opt.tags) +
       ta('sd-version', '版本', opt.version) +
       ta('sd-remark', '备注', opt.remark) +
       '<span class="sub-draft-ops"><button type="button" class="sd-clone" title="复制这一行">克隆</button>' +
@@ -287,6 +318,133 @@ document.addEventListener('click', function (e) {
       '<label class="sub-draft-sub"><span>附属链接</span>' +
       ta('sd-sub', '多个用换行或逗号分隔', opt.subLinks) + '</label>' +
       '</div>';
+  }
+
+  // Link type: dropdown whose candidates come from the server's .Cats.LinkTypes (same source as the admin's new-link form)
+  function typeSelect(val) {
+    var opts = listOptions('sd-linktypes');
+    var html = '<select class="sd sd-type"><option value="">选择形式</option>';
+    for (var i = 0; i < opts.length; i++) {
+      html += '<option value="' + esc(opts[i]) + '"' + (opts[i] === val ? ' selected' : '') + '>' + esc(opts[i]) + '</option>';
+    }
+    return html + '</select>';
+  }
+
+  function listOptions(id) {
+    var dl = document.getElementById(id), out = [];
+    if (dl) {
+      var os = dl.querySelectorAll('option');
+      for (var i = 0; i < os.length; i++) {
+        var v = (os[i].value || '').trim();
+        if (v && out.indexOf(v) < 0) out.push(v);
+      }
+    }
+    return out;
+  }
+
+  // Group/platform/tags: dropdown multi-select, manual input of new values also allowed; new categories only take effect after admin approval
+  function multiHTML(cls, listId, ph, val) {
+    return '<div class="sd-multi" data-list="' + listId + '">' +
+      '<div class="sd-chips"></div>' +
+      '<input class="sd-input" type="text" placeholder="' + ph + '" autocomplete="off" spellcheck="false">' +
+      '<input type="hidden" class="sd ' + cls + '" value="' + esc(val || '') + '">' +
+      '<div class="sd-menu"></div>' +
+      '</div>';
+  }
+
+  function splitVals(s) {
+    return (s || '').split(/[,;，；\n]/).map(function (x) { return x.trim(); }).filter(Boolean);
+  }
+
+  function createMulti(root) {
+    var listId = root.getAttribute('data-list');
+    var hidden = root.querySelector('input[type=hidden]');
+    var chips = root.querySelector('.sd-chips');
+    var input = root.querySelector('.sd-input');
+    var menu = root.querySelector('.sd-menu');
+    var ph = input ? input.placeholder : '';
+    var values = [];
+
+    function commit(vals) {
+      values = vals;
+      hidden.value = vals.join(',');
+      chips.innerHTML = '';
+      vals.forEach(function (v) {
+        var c = document.createElement('span'); c.className = 'sd-chip';
+        var t = document.createElement('span'); t.textContent = v;
+        var x = document.createElement('b'); x.textContent = '×'; x.title = '移除';
+        x.onclick = function (e) { e.stopPropagation(); commit(values.filter(function (w) { return w !== v; })); renderMenu(); };
+        c.appendChild(t); c.appendChild(x); chips.appendChild(c);
+      });
+      if (input) input.placeholder = vals.length ? '' : ph;
+    }
+    function place() {
+      var r = root.getBoundingClientRect();
+      var w = Math.max(r.width, 190);
+      menu.style.position = 'fixed';
+      menu.style.width = w + 'px';
+      menu.style.left = Math.min(r.left, window.innerWidth - w - 8) + 'px';
+      var h = menu.offsetHeight || 230;
+      if (r.bottom + h + 8 > window.innerHeight && r.top > h + 8) menu.style.top = (r.top - h - 4) + 'px';
+      else menu.style.top = (r.bottom + 4) + 'px';
+    }
+    function renderMenu() {
+      var kw = (input.value || '').trim().toLowerCase();
+      menu.innerHTML = '';
+      var opts = listOptions(listId).filter(function (v) {
+        return values.indexOf(v) < 0 && (!kw || v.toLowerCase().indexOf(kw) >= 0);
+      });
+      if (!opts.length) {
+        var e = document.createElement('div'); e.className = 'sd-opt';
+        e.textContent = kw ? '按回车添加「' + input.value.trim() + '」' : '暂无可选项，直接输入后回车';
+        menu.appendChild(e);
+      }
+      opts.forEach(function (v) {
+        var d = document.createElement('div'); d.className = 'sd-opt';
+        var tick = document.createElement('span'); tick.className = 'tick'; tick.textContent = '+';
+        var s = document.createElement('span'); s.textContent = v;
+        d.appendChild(tick); d.appendChild(s);
+        d.onclick = function (e) {
+          e.stopPropagation();
+          commit(values.concat([v])); input.value = ''; renderMenu(); input.focus();
+        };
+        menu.appendChild(d);
+      });
+      menu.classList.add('open');
+      place();
+    }
+    function addTyped() {
+      var v = (input.value || '').trim();
+      if (!v) return;
+      if (values.indexOf(v) < 0) commit(values.concat([v]));
+      input.value = ''; renderMenu();
+    }
+    root.addEventListener('click', function (e) {
+      if (e.target.closest('.sd-chip')) return;
+      input.focus();
+      renderMenu();
+    });
+    input.addEventListener('focus', renderMenu);
+    input.addEventListener('input', renderMenu);
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); addTyped(); }
+      else if (e.key === 'Escape') { menu.classList.remove('open'); }
+      else if (e.key === 'Backspace' && !input.value && values.length) { commit(values.slice(0, -1)); renderMenu(); }
+    });
+    document.addEventListener('click', function (e) {
+      if (!root.contains(e.target) && !menu.contains(e.target)) menu.classList.remove('open');
+    }, true);
+    window.addEventListener('scroll', function () { if (menu.classList.contains('open')) place(); }, true);
+    return { set: function (s) { commit(splitVals(s)); } };
+  }
+
+  function bindRowMulti(row) {
+    var list = row.querySelectorAll('.sd-multi');
+    for (var i = 0; i < list.length; i++) {
+      var hidden = list[i].querySelector('input[type=hidden]');
+      var api = createMulti(list[i]);
+      api.set(hidden.value || '');
+    }
   }
 
   function rows() { return draftsBox.querySelectorAll('.sub-draft'); }
@@ -312,6 +470,7 @@ document.addEventListener('click', function (e) {
         grow(el);
       })(areas[i]);
     }
+    bindRowMulti(row);
   }
 
   function addDraft(opt, before) {
@@ -345,7 +504,7 @@ document.addEventListener('click', function (e) {
     var list = rows(), out = [];
     for (var i = 0; i < list.length; i++) {
       var it = readRow(list[i]);
-      if (!it.title && !it.url) continue; // 空行忽略
+      if (!it.title && !it.url) continue; // skip empty rows
       out.push(it);
     }
     return out;
@@ -360,6 +519,84 @@ document.addEventListener('click', function (e) {
     errBox.textContent = '';
   }
 
+  // ---------- Quick mode: paste a big batch of links, auto-split into rows ----------
+  // One per line: the first http/https fragment in a line becomes the URL, the remaining text becomes the description (title).
+  // Group/platform/tags are always left empty and categorized by the admin during review; link count, dedup and rate
+  // limits all follow the backend rules of regular submissions; the frontend only does splitting and count hints.
+  function parseQuick(text) {
+    var lines = String(text || '').split(/\r?\n/);
+    var items = [], bad = [];
+    for (var i = 0; i < lines.length; i++) {
+      var raw = lines[i].trim();
+      if (!raw) continue;
+      var m = raw.match(/https?:\/\/[^\s<>"'`]+/i);
+      if (!m) { bad.push(i + 1); continue; }
+      var url = m[0].replace(/[)\]】」』，。、；;:!?！？"'`]+$/, '');
+      var tail = raw.slice(m.index + m[0].length);
+      var title = (raw.slice(0, m.index) + ' ' + tail)
+        .replace(/[|｜·•\-–—:：,，、]+/g, ' ')
+        .replace(/\s+/g, ' ').trim();
+      if (title.length > 200) title = title.slice(0, 200);
+      items.push({
+        linkType: '', title: title, url: url,
+        groupName: '', platform: '', tags: [], version: '', remark: '', subLinks: []
+      });
+    }
+    return { items: items, bad: bad };
+  }
+
+  function updateQuick() {
+    var parsed = parseQuick(quickInput ? quickInput.value : '');
+    var n = parsed.items.length;
+    if (quickLines) quickLines.textContent = String(n);
+    if (quickChars) quickChars.textContent = String((quickInput ? quickInput.value : '').length);
+    if (quickLines) quickLines.parentNode.classList.toggle('over', n > MAX);
+  }
+
+  function setQuick(on) {
+    quickActive = !!on;
+    if (quickMode) quickMode.hidden = !quickActive;
+    if (draftMode) draftMode.hidden = quickActive;
+    if (quickToggle) {
+      quickToggle.textContent = quickActive ? '返回逐条填写' : '只想写链接，点击这里';
+      quickToggle.setAttribute('aria-pressed', quickActive ? 'true' : 'false');
+    }
+    if (submitSub) {
+      submitSub.textContent = quickActive
+        ? '一次最多 10 条。每行粘贴一个链接，链接后可跟一段介绍；分组、平台、标签由管理员审核时分类。'
+        : '一次最多 10 条。每行一条，字段与「新建链接」一致，输入框可以换行。';
+    }
+    clearError();
+    if (quickActive) {
+      updateQuick();
+      window.setTimeout(function () { if (quickInput) quickInput.focus(); }, 30);
+    }
+  }
+
+  function fromQuick() {
+    var parsed = parseQuick(quickInput.value);
+    if (parsed.bad.length) {
+      showError('第 ' + parsed.bad.join('、') + ' 行没识别到 http/https 链接，请检查或删掉该行');
+      return null;
+    }
+    if (!parsed.items.length) { showError('请至少粘贴一条链接'); return null; }
+    if (parsed.items.length > MAX) {
+      showError('一次最多提交 ' + MAX + ' 条，当前识别到 ' + parsed.items.length + ' 条，请删减后再提交');
+      return null;
+    }
+    return parsed.items;
+  }
+
+  if (quickInput) {
+    quickInput.addEventListener('input', function () {
+      updateQuick();
+      if (errBox && !errBox.hidden) clearError();
+    });
+    // Refresh line and character counts right after a paste
+    quickInput.addEventListener('paste', function () { window.setTimeout(updateQuick, 0); });
+  }
+  if (quickToggle) quickToggle.addEventListener('click', function () { setQuick(!quickActive); });
+
   function resetForm() {
     if (form) form.reset();
     clearError();
@@ -368,6 +605,9 @@ document.addEventListener('click', function (e) {
     busy = false;
     submitBtn.disabled = false;
     submitBtn.textContent = '提交投稿';
+    setQuick(false);
+    if (quickInput) quickInput.value = '';
+    updateQuick();
     draftsBox.innerHTML = '';
     addDraft();
   }
@@ -392,9 +632,9 @@ document.addEventListener('click', function (e) {
   var openBtn = document.getElementById('openSubmit');
   if (openBtn) openBtn.addEventListener('click', function () { open(openBtn); });
 
-  // 投稿弹窗只认右上角 ×（和「取消」按钮）关闭，点遮罩空白处【不关闭】。
-  // 原生 <dialog> 的 ::backdrop 本来就不会因为点击而关闭，这里不再自己监听鼠标，
-  // 免得手滑点到弹窗外就把辛苦填好的一整批链接丢掉。Esc 仍然可用（键盘操作，不是点空白）。
+  // The submission dialog only closes via the top-right × (and the "Cancel" button); clicking the backdrop does NOT close it.
+  // A native <dialog>'s ::backdrop never closes on click anyway, so we don't attach our own mouse listeners here —
+  // that avoids losing a whole batch of carefully filled links to a stray click outside. Esc still works (keyboard action, not a blank-area click).
 
   dlg.addEventListener('cancel', function (e) { e.preventDefault(); close(); });
   dlg.addEventListener('close', function () { document.body.classList.remove('dlg-open'); });
@@ -429,14 +669,22 @@ document.addEventListener('click', function (e) {
     if (busy) return;
     clearError();
 
-    var items = collect();
-    if (!items.length) { showError('请至少填写一条链接'); return; }
-    if (items.length > MAX) { showError('一次最多提交 ' + MAX + ' 条'); return; }
-    for (var i = 0; i < items.length; i++) {
-      if (!items[i].url) { showError('第 ' + (i + 1) + ' 行还没填链接'); return; }
-      if (!items[i].title) { showError('第 ' + (i + 1) + ' 行还没填名称'); return; }
-      if (/^(javascript|data|vbscript):/i.test(items[i].url.replace(/[\s\u0000-\u001f]/g, ''))) {
-        showError('第 ' + (i + 1) + ' 行的链接不支持投稿');
+    var items;
+    if (quickActive) {
+      items = fromQuick();
+      if (!items) return;
+    } else {
+      items = collect();
+      if (!items.length) { showError('请至少填写一条链接'); return; }
+      if (items.length > MAX) { showError('一次最多提交 ' + MAX + ' 条'); return; }
+      for (var i = 0; i < items.length; i++) {
+        if (!items[i].url) { showError('第 ' + (i + 1) + ' 行还没填链接'); return; }
+        if (!items[i].title) { showError('第 ' + (i + 1) + ' 行还没填名称'); return; }
+      }
+    }
+    for (var k = 0; k < items.length; k++) {
+      if (/^(javascript|data|vbscript):/i.test(items[k].url.replace(/[\s\u0000-\u001f]/g, ''))) {
+        showError('第 ' + (k + 1) + ' 条链接不支持投稿');
         return;
       }
     }
@@ -483,7 +731,7 @@ document.addEventListener('click', function (e) {
     });
   });
 
-  // 打开时先铺一行空草稿
+  // Lay out one empty draft row when the dialog opens
   addDraft();
 })();
 </script>

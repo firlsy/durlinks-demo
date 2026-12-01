@@ -1,11 +1,11 @@
-# Durlinks Go 版生产编排：PostgreSQL + Go 单容器双端口
-# 用法：
-#   1) 同目录建 .env：PG_PASSWORD=...、JWT_SECRET=...（可选 API_IMAGE）
+# Durlinks Go edition, production stack: PostgreSQL + single Go container with two ports
+# Usage:
+#   1) Create .env in this directory: PG_PASSWORD=..., JWT_SECRET=... (optional API_IMAGE)
 #   2) docker compose -f docker-compose.prod.yml up -d
-# 说明：
-#   - Go 服务端直接渲染用户端/管理端，不需要 nginx 与静态站容器
-#   - 对外只绑 127.0.0.1，公网入口交给反向代理（Nginx / Caddy / Lucky）
-#   - 数据库与 JWT 走环境变量覆盖，迁移时无需改配置文件
+# Notes:
+#   - The Go server renders both the public and admin sites directly; no nginx or static-site container needed
+#   - Ports bind to 127.0.0.1 only; expose via a reverse proxy (Nginx / Caddy / Lucky)
+#   - Database and JWT settings are overridden via environment variables, so migrations need no config file edits
 name: durlinks
 
 services:
@@ -15,7 +15,7 @@ services:
     environment:
       POSTGRES_DB: ${PG_DATABASE:-durlinks_demo}
       POSTGRES_USER: ${PG_USER:-durlinks_demo}
-      POSTGRES_PASSWORD: ${PG_PASSWORD:?请在 .env 中设置 PG_PASSWORD}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?Set PG_PASSWORD in .env}
       TZ: Asia/Shanghai
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -36,8 +36,8 @@ services:
       DURLINKS_DB_PROVIDER: postgres
       DURLINKS_POSTGRES: "Host=db;Port=5432;Database=${PG_DATABASE:-durlinks_demo};Username=${PG_USER:-durlinks_demo};Password=${PG_PASSWORD}"
       DURLINKS_HOST: "0.0.0.0"
-      DURLINKS_JWT_SECRET: "${JWT_SECRET:?请在 .env 中设置 JWT_SECRET}"
-      # 只监听 127.0.0.1，前面必然有反代：信任 X-Forwarded-Proto，登录 cookie 带 Secure
+      DURLINKS_JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET in .env}"
+      # Listens on 127.0.0.1 only; a reverse proxy is mandatory in front: trust X-Forwarded-Proto and mark the login cookie Secure
       DURLINKS_BEHIND_PROXY: "true"
       DURLINKS_COOKIE_SECURE: "true"
       TZ: Asia/Shanghai

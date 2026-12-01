@@ -4,11 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 )
 
-// linkInfo 是 LLM 对一行文本的识别结果。
+// importLinkPattern matches the link forms the paste import accepts: http(s), ftp,
+// thunder, magnet (BitTorrent) and ed2k (eDonkey). Plain text lines are dropped
+// before recognition so the model only ever sees real links.
+var importLinkPattern = regexp.MustCompile(`(?i)(?:https?|ftp|thunder)://[^\s"'<>）】\]]+|magnet:\?[^\s"'<>）】\]]+|ed2k://\|[^\s"'<>）】\]]+`)
+
+// linkInfo is the LLM's recognition result for one line of text.
 type linkInfo struct {
 	Title      string
 	LinkType   string
@@ -19,9 +25,9 @@ type linkInfo struct {
 	Recognized bool
 }
 
-// recognizeLink 让模型把一段文本抽成结构化字段。
+// recognizeLink asks the model to extract a block of text into structured fields.
 func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string) linkInfo {
-	schema := `{"title":"标题","linkType":"下载直链|官网/普通网址|网盘|磁力","groupName":"分类","platform":"平台(Windows/Android/iOS/Mac/Linux/Web/跨平台等,不确定留空)","tags":["标签1","标签2"],"summary":"一句话摘要"}`
+	schema := `{"title":"标题","linkType":"下载直链|普通网址|网盘|磁力","groupName":"分类","platform":"平台(Windows/Android/iOS/Mac/Linux/Web/跨平台等,不确定留空)","tags":["标签1","标签2"],"summary":"一句话摘要"}`
 	prompt := "你是链接信息整理助手。根据下面的文本，输出 JSON（只输出 JSON，不要解释）：\n" +
 		schema + "\n文本：\n" + rawText +
 		"\n规则：无法确定的字段留空字符串，tags 最多 5 个。若文本里没有任何可判断信息，title 用 URL 域名。"
@@ -68,7 +74,8 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 }
 
 // handleParseLinks POST /api/admin/import/links/parse
-// 逐行识别粘贴内容，只做预览不落库。未配置 LLM 时按未识别返回（前端仍可确认导入）。
+// Recognizes pasted content line by line, preview only, nothing persisted. Without an
+// LLM configured, returns as unrecognized (the frontend can still confirm the import).
 func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Text string `json:"text"`
@@ -89,7 +96,20 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "请先粘贴链接")
 		return
 	}
-	// 每行一次模型调用，限制数量防止额度被打穿
+	// Keep only lines that actually carry a link (http/https/ftp/thunder/magnet/ed2k);
+	// free-form text lines are skipped so they never reach the model or the import.
+	links := make([]string, 0, len(cleaned))
+	for _, l := range cleaned {
+		if importLinkPattern.MatchString(l) {
+			links = append(links, l)
+		}
+	}
+	if len(links) == 0 {
+		writeErr(w, http.StatusBadRequest, "没有识别到链接：仅支持 http/https/ftp/magnet/ed2k/thunder 链接")
+		return
+	}
+	cleaned = links
+	// One model call per line; cap the count to prevent draining the quota
 	if len(cleaned) > 100 {
 		writeErr(w, http.StatusBadRequest, "单次最多识别 100 行")
 		return
@@ -113,14 +133,14 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 			title = raw
 		}
 		return map[string]any{
-			"rawText": raw, "title": title, "linkType": "官网/普通网址",
+			"rawText": raw, "title": title, "linkType": "普通网址",
 			"groupName": "未分类", "platform": "", "summary": "",
 			"tags": []string{}, "recognized": false,
 		}
 	}
 
 	if cfg == nil {
-		// 没有可用 LLM：全部按未识别返回，让用户仍能确认导入
+		// No usable LLM: return everything as unrecognized so the user can still confirm the import
 		for i := range cleaned {
 			out[i] = fallback(i)
 		}
@@ -128,7 +148,7 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 串行版 100 行要等好几分钟，这里并发 4 路、按原序回填
+	// The serial version takes several minutes for 100 lines; run 4 concurrent workers and refill in original order
 	const workers = 4
 	sem := make(chan struct{}, workers)
 	results := make([]linkInfo, len(cleaned))

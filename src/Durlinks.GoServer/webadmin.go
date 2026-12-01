@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha1"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -14,9 +16,25 @@ import (
 //go:embed webadmin/templates/*.html webadmin/static
 var adminAssets embed.FS
 
+// assetVersion derives short content hashes for the embedded CSS/JS so cache busting
+// is automatic: editing admin.css / admin.js changes the URL query on the next build.
+var assetVersion = func() (css, js string) {
+	return shortHash("webadmin/static/admin.css"), shortHash("webadmin/static/admin.js")
+}
+
+func shortHash(name string) string {
+	b, err := adminAssets.ReadFile(name)
+	if err != nil {
+		return "0"
+	}
+	sum := sha1.Sum(b)
+	return hex.EncodeToString(sum[:])[:10]
+}
+
 var adminTemplate = template.Must(template.New("admin.html").Funcs(template.FuncMap{
 	"ptr":  func(p *string) string { return ptrStr(p) },
-	"isAI": func(s ImportSource) bool { return s == ImportAI },
+	"isAI":  func(s ImportSource) bool { return s == ImportAI },
+	"isSub": func(s ImportSource) bool { return s == ImportSubmission },
 	"join": strings.Join,
 	"sub":  func(a, b int) int { return a - b },
 	// yyyy-MM-dd
@@ -40,7 +58,7 @@ var navTitles = map[string]string{
 
 var adminPageSizes = []int{20, 50, 100, 200, 500, 1000}
 
-// adminData 是管理控制台的渲染上下文。
+// adminData is the rendering context of the admin console.
 type adminData struct {
 	View      string
 	Title     string
@@ -50,20 +68,36 @@ type adminData struct {
 	NavFolded bool
 
 	Stats                                     map[string]int
-	BarManual, BarAI, BarNetdisk, BarDownload int
+	BarManual, BarAI, BarSub, BarNetdisk, BarDownload int
+	// Dashboard "AI providers": usable=fully configured (endpoint+key+model), failed=incomplete
+	LlmTotal  int
+	LlmUsable int
+	LlmFailed int
 
 	Libs       []LibraryDto
 	CurLib     int
+	AllCount   int
 	CurLibName string
+	// Import target: with lib=0 (all-libraries view) imports land in the default
+	// (first) library, so the import modal shows the real destination name.
+	ImportLibID   int
+	ImportLibName string
 
 	Links   []LinkDto
 	Editing *LinkDto
 	Cats    CategoryOptionsDto
 
-	// 投稿管理
+	// Submission management
 	PendingCount int
 	SubState     int
 	SubCounts    map[int]int
+	// Dashboard "submission overview": the four figures are flattened so templates
+	// don't have to dig through a map
+	SubPending  int
+	SubApproved int
+	SubRejected int
+	SubAll      int
+	SubRate     int
 	Submissions  []SubmissionRow
 	SubTotal     int
 	SubPage      int
@@ -96,7 +130,8 @@ type adminData struct {
 	CatFolded   bool
 	CatFoldNext string
 
-	// 分组管理右侧链接面板：未选分类项时展示全部，选中后按该项筛选
+	// Category management right-side link panel: show all when no category is selected,
+	// filter by the selected item otherwise
 	CatTerm      string
 	CatLinks     []LinkDto
 	CatLinkTotal int
@@ -107,6 +142,9 @@ type adminData struct {
 	CatLinkSize  int
 
 	LibFolded    bool
+	// Cache-busting versions for the embedded assets (content hashes)
+	AssetCSS string
+	AssetJS  string
 	FoldNext     string
 	PageNums     []int
 	Users        []UserDto
@@ -114,7 +152,7 @@ type adminData struct {
 	LlmConfigs   []LlmConfigDto
 	IsSuperAdmin bool
 
-	// 发布库就地新建/编辑（编辑在原卡片展开，新建在列表下方）
+	// In-place library create/edit (edit expands the original card, create sits below the list)
 	LibEditing bool
 	LibEditID  int
 	LibNew     bool
@@ -122,12 +160,13 @@ type adminData struct {
 	base url.Values
 }
 
-// WebState / ClientState 给出该渠道在全部发布库上的聚合状态，供左侧「全库控制」按钮渲染：
-// on = 全部可见，off = 全部隐藏，mixed = 部分可见。
+// WebState / ClientState give the aggregate state of a channel across all libraries,
+// for rendering the left-side "all libraries" toggle:
+// on = all visible, off = all hidden, mixed = partially visible.
 func (d adminData) WebState() string    { return channelState(d.Libs, true) }
 func (d adminData) ClientState() string { return channelState(d.Libs, false) }
 
-// WebOnCount / ClientOnCount 用于按钮上的「已开启数 / 总库数」提示。
+// WebOnCount / ClientOnCount drive the button's "enabled / total libraries" hint.
 func (d adminData) WebOnCount() int    { return channelOnCount(d.Libs, true) }
 func (d adminData) ClientOnCount() int { return channelOnCount(d.Libs, false) }
 
@@ -156,7 +195,7 @@ func channelState(libs []LibraryDto, isWeb bool) string {
 	}
 }
 
-// catSection 分组管理左侧「分类」卡片。
+// catSection is a "category" card on the left of category management.
 type catSection struct {
 	Kind     string
 	Title    string
@@ -164,7 +203,7 @@ type catSection struct {
 	Selected int
 }
 
-// Num 读统计值（模板里避免 nil map 报错）。
+// Num reads a stat value (avoids nil-map errors in templates).
 func (d adminData) Num(key string) int {
 	if d.Stats == nil {
 		return 0
@@ -172,7 +211,8 @@ func (d adminData) Num(key string) int {
 	return d.Stats[key]
 }
 
-// Link 同用户端：保留当前查询参数，按需覆盖（值 0/空 表示删除该参数）。
+// Link same as the public site: keeps current query params with optional overrides
+// (a value of 0/empty removes the parameter).
 func (d adminData) Link(kv ...any) string {
 	v := url.Values{}
 	for k, vals := range d.base {
@@ -195,7 +235,8 @@ func (d adminData) Link(kv ...any) string {
 	return "/console?" + v.Encode()
 }
 
-// barHeight 把某一类链接数换算成柱状图高度百分比（最低 6%，避免看不见）。
+// barHeight converts a category's link count into a bar height percentage (minimum 6%
+// so it stays visible).
 func barHeight(v, max int) int {
 	if max <= 0 || v <= 0 {
 		return 6
@@ -207,7 +248,8 @@ func barHeight(v, max int) int {
 	return h
 }
 
-// authFromRequest 校验 cookie 里的 JWT（页面导航没有 Authorization 头，靠登录时下发的 cookie）。
+// authFromRequest validates the JWT in the cookie (page navigation has no Authorization
+// header and relies on the cookie issued at login).
 func (a *App) authFromRequest(r *http.Request) (*User, *JWTClaims) {
 	ck, err := r.Cookie(authCookieName)
 	if err == nil && strings.TrimSpace(ck.Value) != "" {
@@ -218,7 +260,7 @@ func (a *App) authFromRequest(r *http.Request) (*User, *JWTClaims) {
 			}
 		}
 	}
-	// 兼容直接带 Authorization 的访问（例如脚本调试）
+	// Also accept requests carrying Authorization directly (e.g. script debugging)
 	header := r.Header.Get("Authorization")
 	if strings.HasPrefix(strings.ToLower(header), "bearer ") {
 		if claims, err := a.auth.ParseToken(strings.TrimSpace(header[7:])); err == nil {
@@ -231,7 +273,8 @@ func (a *App) authFromRequest(r *http.Request) (*User, *JWTClaims) {
 	return nil, nil
 }
 
-// handleAdminLoginPage GET / —— 管理端浏览器入口：未登录渲染登录页，已登录直接进控制台。
+// handleAdminLoginPage GET / — admin browser entry: renders the login page when not
+// logged in, redirects straight into the console when logged in.
 func (a *App) handleAdminLoginPage(w http.ResponseWriter, r *http.Request) {
 	if u, _ := a.authFromRequest(r); u != nil {
 		http.Redirect(w, r, "/console", http.StatusFound)
@@ -247,7 +290,7 @@ func (a *App) handleAdminLoginPage(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-// handleConsole GET /console —— 服务端渲染管理控制台。
+// handleConsole GET /console — server-renders the admin console.
 func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 	user, claims := a.authFromRequest(r)
 	if user == nil {
@@ -283,10 +326,21 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		base:      qs,
 	}
 
-	// 左侧「投稿管理」的红点：每次渲染查一次，条数很少
+	// The red dot on the left "submissions" nav: one cheap count query per render
 	if counts, err := a.countSubmissions(); err == nil {
 		data.SubCounts = counts
 		data.PendingCount = counts[SubmissionPending]
+		data.SubPending = counts[SubmissionPending]
+		data.SubApproved = counts[SubmissionApproved]
+		data.SubRejected = counts[SubmissionRejected]
+		data.SubAll = data.SubPending + data.SubApproved + data.SubRejected
+		if data.SubAll > 0 {
+			// The approval rate counts only "closed" items, excluding pending ones, so a burst
+			// of submissions today does not dilute the rate.
+			if reviewed := data.SubApproved + data.SubRejected; reviewed > 0 {
+				data.SubRate = int(float64(data.SubApproved)*100/float64(reviewed) + 0.5)
+			}
+		}
 	}
 
 	switch view {
@@ -294,7 +348,7 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		data.SubState = submissionStateParam(qs.Get("state"))
 		data.SubPage = page
 		data.SubSize = size
-		// 先用计数夹一次页码，避免超界页码拿到空列表
+		// Clamp the page via counts first, so an out-of-range page doesn't yield an empty list
 		if maxHint := max(1, (data.SubCounts[data.SubState]+size-1)/size); page > maxHint {
 			page = maxHint
 			data.SubPage = page
@@ -353,7 +407,7 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// 右侧「dlinks 链接」面板：默认列全部链接；点了某一项就按该项筛选。
+		// Right-side "dlinks" panel: lists all links by default; clicking an item filters by it.
 		data.CatTerm = strings.TrimSpace(qs.Get("term"))
 		data.CatLinkSize = 20
 		data.CatLinkPage = 1
@@ -407,20 +461,32 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		data.Stats = stats
-		manual := stats["total"] - stats["aiCount"]
+		manual := stats["total"] - stats["aiCount"] - stats["subCount"]
 		if manual < 0 {
 			manual = 0
 		}
 		max := manual
-		for _, v := range []int{stats["aiCount"], stats["netdisk"], stats["download"]} {
+		for _, v := range []int{stats["aiCount"], stats["subCount"], stats["netdisk"], stats["download"]} {
 			if v > max {
 				max = v
 			}
 		}
 		data.BarManual = barHeight(manual, max)
 		data.BarAI = barHeight(stats["aiCount"], max)
+		data.BarSub = barHeight(stats["subCount"], max)
 		data.BarNetdisk = barHeight(stats["netdisk"], max)
 		data.BarDownload = barHeight(stats["download"], max)
+		// Dashboard "AI providers" only counts provider availability, unrelated to model
+		// count or the number of AI-imported links
+		if err := a.db.sql.QueryRow(`SELECT COUNT(*) FROM "LlmConfigs"`).Scan(&data.LlmTotal); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		if err := a.db.sql.QueryRow(`SELECT COUNT(*) FROM "LlmConfigs" WHERE "IsConfigured" = ` + a.db.True()).Scan(&data.LlmUsable); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		data.LlmFailed = data.LlmTotal - data.LlmUsable
 
 	case "publish":
 		libs, err := a.queryLibrariesForExport()
@@ -434,28 +500,58 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		if data.LibFolded {
 			data.FoldNext = "0"
 		}
-		// 就地新建/编辑：编辑在原卡片展开，新建在列表下方
+		// In-place create/edit: edit expands the original card, create sits below the list
 		data.LibEditID = queryInt(r, "libedit", 0)
 		data.LibEditing = data.LibEditID > 0
 		data.LibNew = qs.Get("libnew") == "1"
-		// 始终落在某一个库上，没有「全部发布库」这种入口
+		// lib=0 (or absent) = "all libraries" view: show links from every library, no
+		// fallback to the first one. The "all libraries" virtual card at the top of the
+		// sidebar enters this view; it is not a real library, takes no part in
+		// ordering/editing/deleting, and is not offered as a target for submissions
+		// or enrichment.
 		data.CurLib = queryInt(r, "lib", 0)
-		if data.CurLib == 0 && len(libs) > 0 {
-			data.CurLib = libs[0].ID
-		}
-		for _, lb := range libs {
-			if lb.ID == data.CurLib {
-				data.CurLibName = lb.Name
-				break
+		var libPtr *int
+		if data.CurLib > 0 {
+			libPtr = &data.CurLib
+			for _, lb := range libs {
+				if lb.ID == data.CurLib {
+					data.CurLibName = lb.Name
+					break
+				}
+			}
+		} else {
+			data.CurLibName = "全部发布库"
+			// Imports from the all-libraries view go to the default (first) library;
+			// resolve it here so the modal names the real destination.
+			if id, err := a.db.resolveLibraryID(nil); err == nil && id != nil {
+				data.ImportLibID = *id
+				for _, lb := range libs {
+					if lb.ID == *id {
+						data.ImportLibName = lb.Name
+						break
+					}
+				}
+			}
+			if data.ImportLibName == "" {
+				data.ImportLibName = "默认发布库"
 			}
 		}
-		libPtr := data.CurLib
+		if data.CurLib > 0 {
+			data.ImportLibID = data.CurLib
+			data.ImportLibName = data.CurLibName
+		}
+		// Total link count shown on the virtual card (all undeleted links, same counting
+		// basis as per-library counts)
+		if err := a.db.sql.QueryRow(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False()).Scan(&data.AllCount); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
 		lq := LinkQuery{
 			Q: data.Q, Channel: "web", Page: page, PageSize: size,
-			LibraryID: &libPtr,
+			LibraryID: libPtr,
 			Group:     data.Group, Tag: data.Tag, Platform: data.Platform,
 		}
-		if data.Src == "0" || data.Src == "1" {
+		if data.Src == "0" || data.Src == "1" || data.Src == "2" {
 			if n, err := strconv.Atoi(data.Src); err == nil {
 				s := ImportSource(n)
 				lq.ImportSource = &s
@@ -485,7 +581,7 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 			data.Cats = cats
 		}
 
-		// 编辑：?edit=<id> 时在列表上方展开表单
+		// Edit: with ?edit=<id>, expand the form above the list
 		if editID := queryInt(r, "edit", 0); editID > 0 {
 			for i := range items {
 				if items[i].ID == editID {
@@ -494,11 +590,11 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if data.Editing == nil {
-				// 不在当前页时按 id 直查
+				// Not on the current page: fetch directly by id
 				data.Editing = a.findLinkDto(editID)
 			}
 		}
-		// 保存后回跳地址：去掉 edit 参数
+		// Redirect target after saving: drop the edit parameter
 		back := url.Values{}
 		for k, vals := range qs {
 			if k == "edit" {
@@ -515,6 +611,7 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 	data.MyMfa = user.MfaEnabled
 
 	var buf bytes.Buffer
+	data.AssetCSS, data.AssetJS = assetVersion()
 	if err := adminTemplate.Execute(&buf, data); err != nil {
 		a.logf("渲染管理端失败 view=%s: %v", view, err)
 		writeErr(w, http.StatusInternalServerError, "页面渲染失败")
@@ -525,14 +622,15 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
-// handleConsoleLogout 仅负责页面跳转。
-// 真正的登出走 POST /api/auth/logout（Bearer + TokenVersion+1）；GET 不再清 cookie，
-// 因为 SameSite=Strict 不区分端口，8789 页面上的链接可让 8788 带上 cookie。
+// handleConsoleLogout only handles the page redirect.
+// Real logout goes through POST /api/auth/logout (Bearer + TokenVersion+1); GET no longer
+// clears the cookie, because SameSite=Strict is not port-aware and links on the 8789 page
+// would carry 8788's cookie.
 func (a *App) handleConsoleLogout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
-// handleAdminAssets 提供 /console/assets/ 下的内嵌静态资源。
+// handleAdminAssets serves embedded static assets under /console/assets/.
 func (a *App) handleAdminAssets(w http.ResponseWriter, r *http.Request) {
 	rel := strings.TrimPrefix(r.URL.Path, "/console/assets/")
 	if rel == "" || strings.Contains(rel, "..") {
@@ -550,7 +648,8 @@ func (a *App) handleAdminAssets(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-// findLinkDto 按 id 取单条链接（编辑时不在当前页也能打开）。
+// findLinkDto fetches a single link by id (so editing works even when the item is not
+// on the current page).
 func (a *App) findLinkDto(id int) *LinkDto {
 	items, _, err := a.db.queryLinks(LinkQuery{Page: 1, PageSize: 1, ID: id}, false)
 	if err != nil || len(items) == 0 {
@@ -559,7 +658,7 @@ func (a *App) findLinkDto(id int) *LinkDto {
 	return &items[0]
 }
 
-// listUsers 用户列表（与 /api/auth/users 同源）。
+// listUsers returns the user list (same source as /api/auth/users).
 func (a *App) listUsers() ([]UserDto, error) {
 	rows, err := a.db.sql.Query(`SELECT "Id","Username","Role","MfaEnabled","CreatedAt" FROM "Users" ORDER BY "Id"`)
 	if err != nil {
@@ -585,7 +684,7 @@ func (a *App) listUsers() ([]UserDto, error) {
 	return out, rows.Err()
 }
 
-// categoryOptions 读取四类字典（与 /api/admin/categories 同源）。
+// categoryOptions reads the four dictionaries (same source as /api/admin/categories).
 func (a *App) categoryOptions() (CategoryOptionsDto, error) {
 	out := CategoryOptionsDto{Groups: []string{}, Platforms: []string{}, Tags: []string{}, LinkTypes: []string{}}
 	load := func(table, orderBy string) ([]string, error) {

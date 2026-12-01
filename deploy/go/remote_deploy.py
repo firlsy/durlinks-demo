@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""远程单二进制部署：SFTP 上传 -> sha256 校验 -> 原子替换 -> systemd 重启 -> 健康检查（失败自动回滚）。
+"""Remote single-binary deployment: SFTP upload -> sha256 verification -> atomic replace -> systemd restart -> health check (auto rollback on failure).
 
-设计原则（都是踩过坑换来的）：
-1. 大文件只用 SFTP，绝不用 `exec cat > file`（通道会被远端提前关闭）。
-2. 临时文件带唯一后缀，避免与残留/并发部署撞名。
-3. 本地与远端 sha256 一致就跳过，幂等且不打断服务。
-4. 只在 sha 校验通过后 mv，替换失败时保留旧文件可回滚。
-5. 健康检查不过就自动回滚，不把线上留在半死状态。
-6. 全程打印带耗时的步骤，方便事后复盘。
+Design principles (each one earned the hard way):
+1. Large files go through SFTP only, never `exec cat > file` (the channel gets closed early by the remote end).
+2. Temp files carry a unique suffix to avoid clashing with leftovers or concurrent deploys.
+3. Skip when local and remote sha256 match: idempotent and non-disruptive.
+4. mv only after the sha check passes; on replace failure the old file is kept for rollback.
+5. Auto-rollback when the health check fails; never leave production half-dead.
+6. Every step prints its duration for post-mortems.
 
-用法示例：
+Usage example:
     python remote_deploy.py --binary dist/myapp-linux-amd64 \
         --env-file secrets.env --remote-dir /opt/myapp \
         --service myapp --health http://127.0.0.1:8080/
@@ -26,13 +26,13 @@ import time
 try:
     import paramiko
 except ImportError:
-    sys.exit("需要 paramiko：python -m pip install paramiko")
+    sys.exit("paramiko is required: python -m pip install paramiko")
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
-# ---------------------------------------------------------------- 基础设施
+# ---------------------------------------------------------------- Infrastructure
 
 def log(msg, mark="·"):
     print(f"[{time.strftime('%H:%M:%S')}] {mark} {msg}", flush=True)
@@ -71,8 +71,8 @@ def connect(args):
         timeout=args.connect_timeout,
         banner_timeout=args.connect_timeout,
         auth_timeout=args.connect_timeout,
-        # 不翻本地 ~/.ssh 下的默认密钥，也不碰 ssh-agent：
-        # 认证方式由参数决定，避免误读无关的私钥文件。
+        # Never scan the default keys under local ~/.ssh, never touch ssh-agent:
+        # the auth method is decided by the arguments, avoiding accidental use of unrelated private keys.
         look_for_keys=False,
         allow_agent=False,
     )
@@ -87,7 +87,7 @@ def connect(args):
 
 
 def run(client, cmd, timeout=120):
-    """执行一条远端命令，返回 (退出码, stdout, stderr)。"""
+    """Run one remote command; returns (exit code, stdout, stderr)."""
     stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
     out = stdout.read().decode("utf-8", "replace")
     err = stderr.read().decode("utf-8", "replace")
@@ -96,7 +96,7 @@ def run(client, cmd, timeout=120):
 
 
 def upload(client, local, remote, timeout=1800):
-    """SFTP 上传；返回耗时秒数。"""
+    """SFTP upload; returns elapsed seconds."""
     sftp = client.open_sftp()
     try:
         sftp.get_channel().settimeout(timeout)
@@ -107,7 +107,7 @@ def upload(client, local, remote, timeout=1800):
         sftp.close()
 
 
-# ---------------------------------------------------------------- 部署步骤
+# ---------------------------------------------------------------- Deploy steps
 
 def remote_sha(client, path):
     code, out, _ = run(client, f"sha256sum '{path}' 2>/dev/null | cut -d' ' -f1")
@@ -117,10 +117,11 @@ def remote_sha(client, path):
 
 
 def service_binary(client, service):
-    """从 systemd 单元里读出服务真正的可执行文件路径。
+    """Read the real executable path of the service from its systemd unit.
 
-    这是必须的一步：默认用本地文件名会部署到一个服务根本不会执行的新文件，
-    表现为「部署成功但版本没变」。
+    This step is mandatory: defaulting to the local filename would deploy to a new
+    file the service never executes, showing up as "deploy succeeded but the
+    version did not change".
     """
     if not service:
         return ""
@@ -132,13 +133,13 @@ def service_binary(client, service):
 
 
 def backup_remote(client, remote_bin, keep):
-    """备份现有二进制，只保留最近 keep 份。返回备份路径。"""
+    """Back up the existing binary, keeping only the most recent `keep` copies. Returns the backup path."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     backup = f"{remote_bin}.bak.{stamp}"
     code, _, err = run(client, f"cp -a '{remote_bin}' '{backup}'")
     if code != 0:
-        raise RuntimeError(f"备份失败：{err.strip()[:300]}")
-    # 清理超量备份（同名规则）
+        raise RuntimeError(f"Backup failed: {err.strip()[:300]}")
+    # Prune excess backups (same naming rule)
     directory, base = os.path.split(remote_bin)
     pattern = f"{base}.bak.*"
     run(client, f"cd '{directory}' && ls -1t {pattern} 2>/dev/null | tail -n +{keep + 1} | xargs -r rm -f")
@@ -148,7 +149,7 @@ def backup_remote(client, remote_bin, keep):
 def restart_and_wait(client, service, wait=20):
     code, out, err = run(client, f"systemctl restart {service}", timeout=120)
     if code != 0:
-        raise RuntimeError(f"重启失败：{(err or out).strip()[:300]}")
+        raise RuntimeError(f"Restart failed: {(err or out).strip()[:300]}")
     deadline = time.time() + wait
     while time.time() < deadline:
         code, out, _ = run(client, f"systemctl is-active {service}")
@@ -159,7 +160,7 @@ def restart_and_wait(client, service, wait=20):
 
 
 def health_check(client, urls, retries=3, interval=2):
-    """逐个 URL 探活，任何非 2xx/3xx 都算失败。"""
+    """Probe each URL in turn; anything other than 2xx/3xx counts as a failure."""
     results = []
     for url in urls:
         ok = False
@@ -181,25 +182,25 @@ def health_check(client, urls, retries=3, interval=2):
     return True, results
 
 
-# ---------------------------------------------------------------- 主流程
+# ---------------------------------------------------------------- Main flow
 
 def main():
-    parser = argparse.ArgumentParser(description="远程单二进制部署（幂等 + 自动回滚）")
-    parser.add_argument("--binary", required=True, help="本地构建产物路径")
-    parser.add_argument("--env-file", default="secrets.env", help="凭据文件（默认 ./secrets.env）")
-    parser.add_argument("--host", help="SSH 主机（默认取 env 的 SERVER_HOST）")
-    parser.add_argument("--ssh-port", type=int, help="SSH 端口（默认取 env 的 SERVER_SSH_PORT 或 22）")
-    parser.add_argument("--user", help="SSH 用户（默认取 env 的 SERVER_USER）")
-    parser.add_argument("--password", help="SSH 密码（默认取 env 的 SERVER_PASSWORD，不落日志）")
-    parser.add_argument("--password-env", default="SERVER_PASSWORD", help="密码在 env 文件里的键名")
-    parser.add_argument("--key-file", help="改用私钥认证")
-    parser.add_argument("--remote-dir", required=True, help="远端安装目录，如 /opt/durlinks-go")
-    parser.add_argument("--remote-name", help="远端文件名（默认取本地文件名）")
-    parser.add_argument("--service", default="", help="systemd 服务名；留空则只换文件不重启")
-    parser.add_argument("--health", action="append", default=[], help="健康检查 URL，可重复")
-    parser.add_argument("--backup-keep", type=int, default=5, help="保留备份份数（默认 5）")
-    parser.add_argument("--force", action="store_true", help="即使 sha 相同也重新部署")
-    parser.add_argument("--dry-run", action="store_true", help="只检查差异，不上传不重启")
+    parser = argparse.ArgumentParser(description="Remote single-binary deployment (idempotent + auto rollback)")
+    parser.add_argument("--binary", required=True, help="path to the local build artifact")
+    parser.add_argument("--env-file", default="secrets.env", help="credentials file (default ./secrets.env)")
+    parser.add_argument("--host", help="SSH host (defaults to SERVER_HOST from the env file)")
+    parser.add_argument("--ssh-port", type=int, help="SSH port (defaults to SERVER_SSH_PORT from the env file, or 22)")
+    parser.add_argument("--user", help="SSH user (defaults to SERVER_USER from the env file)")
+    parser.add_argument("--password", help="SSH password (defaults to SERVER_PASSWORD from the env file; never logged)")
+    parser.add_argument("--password-env", default="SERVER_PASSWORD", help="key name of the password in the env file")
+    parser.add_argument("--key-file", help="use private-key authentication instead")
+    parser.add_argument("--remote-dir", required=True, help="remote install directory, e.g. /opt/durlinks-go")
+    parser.add_argument("--remote-name", help="remote file name (defaults to the local file name)")
+    parser.add_argument("--service", default="", help="systemd service name; leave empty to replace the file without restarting")
+    parser.add_argument("--health", action="append", default=[], help="health check URL, repeatable")
+    parser.add_argument("--backup-keep", type=int, default=5, help="number of backups to keep (default 5)")
+    parser.add_argument("--force", action="store_true", help="redeploy even when the sha matches")
+    parser.add_argument("--dry-run", action="store_true", help="diff check only; no upload, no restart")
     parser.add_argument("--connect-timeout", type=float, default=20)
     args = parser.parse_args()
 
@@ -211,22 +212,22 @@ def main():
     args.password = args.password or env.get(args.password_env, "")
 
     if not args.host:
-        sys.exit("缺少 --host，且 env 文件里没有 SERVER_HOST")
+        sys.exit("Missing --host, and SERVER_HOST is not set in the env file")
     if not args.key_file and not args.password:
-        sys.exit(f"缺少密码：--password 或 env 文件的 {args.password_env}")
+        sys.exit(f"Missing password: --password or {args.password_env} in the env file")
 
     binary = os.path.abspath(args.binary)
     if not os.path.isfile(binary):
-        sys.exit(f"本地文件不存在：{binary}")
+        sys.exit(f"Local file not found: {binary}")
 
     local_sha = sha256_file(binary)
     local_size = os.path.getsize(binary)
 
-    log(f"目标 {args.user}@{args.host}:{args.ssh_port}", "▶")
+    log(f"Target {args.user}@{args.host}:{args.ssh_port}", "▶")
 
     client = connect(args)
     try:
-        # 部署目标以服务真正执行的路径为准；只有显式给了 --remote-name 才覆盖
+        # The deploy target follows the path the service actually executes; only an explicit --remote-name overrides it
         exec_path = service_binary(client, args.service)
         if args.remote_name:
             remote_bin = f"{args.remote_dir.rstrip('/')}/{args.remote_name}"
@@ -236,70 +237,70 @@ def main():
             remote_bin = f"{args.remote_dir.rstrip('/')}/{os.path.basename(binary)}"
         remote_dir = os.path.dirname(remote_bin)
 
-        log(f"部署到 {remote_bin}" + ("（取自 ExecStart）" if exec_path and not args.remote_name else ""))
-        log(f"本地 {os.path.basename(binary)} {local_size / 1048576:.1f} MB  sha256={local_sha[:16]}…")
+        log(f"Deploying to {remote_bin}" + (" (taken from ExecStart)" if exec_path and not args.remote_name else ""))
+        log(f"Local {os.path.basename(binary)} {local_size / 1048576:.1f} MB  sha256={local_sha[:16]}…")
 
         code, out, _ = run(client, f"test -d '{remote_dir}' && echo ok")
         if out.strip() != "ok":
-            sys.exit(f"远端目录不存在：{remote_dir}")
+            sys.exit(f"Remote directory does not exist: {remote_dir}")
 
         current_sha = remote_sha(client, remote_bin)
-        log(f"远端 sha256={(current_sha or '<无>')[:16]}…")
+        log(f"Remote sha256={(current_sha or '<none>')[:16]}…")
         if current_sha == local_sha and not args.force:
-            log("远端已是最新版本，跳过上传与重启（要强推加 --force）", "✔")
-            print(f"\n完成（无需变更）· 总耗时 {time.time() - started_all:.1f}s")
+            log("Remote is already up to date; skipping upload and restart (use --force to push anyway)", "✔")
+            print(f"\nDone (no changes needed) · total elapsed {time.time() - started_all:.1f}s")
             return
 
         if args.dry_run:
-            log("dry-run：仅比对差异，不做任何改动", "!")
+            log("dry-run: diff check only, no changes made", "!")
             return
 
-        # 1) 备份
+        # 1) Backup
         backup = ""
         if current_sha:
             backup = backup_remote(client, remote_bin, args.backup_keep)
-            log(f"已备份 → {os.path.basename(backup)}", "✔")
+            log(f"Backed up → {os.path.basename(backup)}", "✔")
 
-        # 2) 上传到唯一临时名
+        # 2) Upload to a unique temp name
         tmp_remote = f"{remote_bin}.new.{int(time.time())}"
-        log(f"上传 {local_size / 1048576:.1f} MB …")
+        log(f"Uploading {local_size / 1048576:.1f} MB …")
         cost = upload(client, binary, tmp_remote)
-        log(f"上传完成 {cost:.1f}s（{local_size / 1048576 / max(cost, 0.1):.1f} MB/s）", "✔")
+        log(f"Upload finished in {cost:.1f}s ({local_size / 1048576 / max(cost, 0.1):.1f} MB/s)", "✔")
 
-        # 3) 校验临时文件
+        # 3) Verify the temp file
         uploaded_sha = remote_sha(client, tmp_remote)
         if uploaded_sha != local_sha:
             run(client, f"rm -f '{tmp_remote}'")
-            sys.exit(f"上传校验失败：远端 {uploaded_sha[:16]}… ≠ 本地 {local_sha[:16]}…（临时文件已删除）")
-        log("sha256 一致", "✔")
+            sys.exit(f"Upload verification failed: remote {uploaded_sha[:16]}… != local {local_sha[:16]}… (temp file removed)")
+        log("sha256 matches", "✔")
 
-        # 4) 原子替换
+        # 4) Atomic replace
         code, out, err = run(client, f"chmod 755 '{tmp_remote}' && mv -f '{tmp_remote}' '{remote_bin}'")
         if code != 0:
             run(client, f"rm -f '{tmp_remote}'")
-            sys.exit(f"替换失败：{(err or out).strip()[:300]}")
-        log("已原子替换（rename）", "✔")
+            sys.exit(f"Replace failed: {(err or out).strip()[:300]}")
+        log("Atomically replaced (rename)", "✔")
 
-        # 5) 重启
+        # 5) Restart
         if args.service:
             if not restart_and_wait(client, args.service):
-                sys.exit(f"服务 {args.service} 重启后未进入 active，请立即检查 journalctl -u {args.service}")
-            log(f"服务 {args.service} 已 active", "✔")
+                sys.exit(f"Service {args.service} did not reach active after restart; check journalctl -u {args.service} immediately")
+            log(f"Service {args.service} is active", "✔")
 
-        # 6) 健康检查 + 自动回滚
+        # 6) Health check + auto rollback
         if args.health:
             ok, results = health_check(client, args.health)
             for url, status in results:
-                log(f"探活 {url} → {status}", "✔" if ok else "✗")
+                log(f"Probe {url} → {status}", "✔" if ok else "✗")
             if not ok:
                 if backup and args.service:
-                    log("健康检查未通过，开始回滚 …", "!")
+                    log("Health check failed; rolling back …", "!")
                     run(client, f"mv -f '{backup}' '{remote_bin}' && chmod 755 '{remote_bin}'")
                     restart_and_wait(client, args.service)
-                    sys.exit("已回滚到上一版本，请查看服务日志定位原因")
-                sys.exit("健康检查未通过（无备份可回滚）")
+                    sys.exit("Rolled back to the previous version; check the service logs to find the cause")
+                sys.exit("Health check failed (no backup available for rollback)")
 
-        log(f"部署完成，耗时 {time.time() - started_all:.1f}s", "★")
+        log(f"Deployment finished in {time.time() - started_all:.1f}s", "★")
     finally:
         client.close()
 

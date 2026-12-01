@@ -37,14 +37,15 @@ func contentTypeFor(name string) string {
 	return "application/octet-stream"
 }
 
-// serveStatic 复刻原 Program.cs 的静态托管：按端口选站点、console 前缀、预压缩、缓存策略、SPA 回退。
+// serveStatic replicates the static hosting from the original Program.cs: per-port site
+// selection, console prefix, pre-compression, caching policy, SPA fallback.
 func (a *App) serveStatic(w http.ResponseWriter, r *http.Request, root string, isPublic bool) bool {
 	path := r.URL.Path
 	if path == "" {
 		path = "/"
 	}
 
-	// 管理端根路径与登录页：直接给纯静态登录页
+	// Admin root and login page: serve the plain static login page directly
 	if !isPublic && (path == "/" || path == "/login.html") {
 		login := filepath.Join(root, "login.html")
 		if fileExists(login) {
@@ -65,7 +66,7 @@ func (a *App) serveStatic(w http.ResponseWriter, r *http.Request, root string, i
 	}
 	if rel != "" && !strings.HasSuffix(rel, "/") {
 		candidate := filepath.Join(root, filepath.FromSlash(rel))
-		// 防目录穿越：用 Rel 比较，避免 "/a/b" 前缀误匹配 "/a/bxxx"
+		// Anti path traversal: compare via Rel so the prefix "/a/b" cannot falsely match "/a/bxxx"
 		if absRoot, err1 := filepath.Abs(root); err1 == nil {
 			if absCand, err2 := filepath.Abs(candidate); err2 == nil {
 				relPath, err3 := filepath.Rel(absRoot, absCand)
@@ -75,7 +76,7 @@ func (a *App) serveStatic(w http.ResponseWriter, r *http.Request, root string, i
 				}
 			}
 		}
-		// 防符号链接逃逸：解析真实路径后再次确认仍在 root 内
+		// Anti symlink escape: resolve the real path and confirm it is still inside root
 		if absRoot, err1 := filepath.Abs(root); err1 == nil {
 			if realRoot, err := filepath.EvalSymlinks(absRoot); err == nil {
 				if realCand, err := filepath.EvalSymlinks(candidate); err == nil {
@@ -85,7 +86,7 @@ func (a *App) serveStatic(w http.ResponseWriter, r *http.Request, root string, i
 						return false
 					}
 				} else if !os.IsNotExist(err) {
-					// 符号链接损坏或指向不可达路径，一律拒绝
+					// A broken symlink or unreachable target is always rejected
 					return false
 				}
 			}

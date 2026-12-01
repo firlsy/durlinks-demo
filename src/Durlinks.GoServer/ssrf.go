@@ -10,8 +10,10 @@ import (
 	"time"
 )
 
-// validateEndpointURL 校验 LLM 接口地址，阻止 SSRF 访问云元数据/链路本地/特殊地址。
-// 保留 loopback（Ollama/LM Studio 本地模型）与私网（内网部署的 LLM 服务）以维持功能。
+// validateEndpointURL validates the LLM endpoint URL, blocking SSRF access to cloud
+// metadata / link-local / special addresses.
+// Loopback (Ollama/LM Studio local models) and private networks (intranet-deployed LLM
+// services) are kept available to preserve functionality.
 func validateEndpointURL(raw string) (string, error) {
 	e := strings.TrimSpace(raw)
 	if e == "" {
@@ -29,7 +31,8 @@ func validateEndpointURL(raw string) (string, error) {
 	if host == "" {
 		return "", fmt.Errorf("接口地址缺少主机名")
 	}
-	// 解析 host（域名解析后 IP 也要检查，防止 example.com 指向元数据地址）
+	// Resolve the host (the resolved IPs must also be checked, in case example.com points
+	// at a metadata address)
 	ips, err := net.LookupIP(host)
 	if err != nil {
 		return "", fmt.Errorf("接口地址域名解析失败: %v", err)
@@ -45,8 +48,9 @@ func validateEndpointURL(raw string) (string, error) {
 	return e, nil
 }
 
-// isForbiddenIP 判定高风险 SSRF 目标：链路本地（含云元数据 169.254.169.254）、
-// 未指定地址、组播、广播。loopback 与 RFC1918 私网放行（本地/内网模型需要）。
+// isForbiddenIP identifies high-risk SSRF targets: link-local (including cloud metadata
+// 169.254.169.254), unspecified addresses, multicast, broadcast. Loopback and RFC1918
+// private ranges are allowed (local/intranet models need them).
 func isForbiddenIP(ip net.IP) bool {
 	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 		return true
@@ -56,7 +60,8 @@ func isForbiddenIP(ip net.IP) bool {
 	}
 	v4 := ip.To4()
 	if v4 != nil {
-		// 169.254.0.0/16 已由 IsLinkLocalUnicast 覆盖；额外拦截 0.x 与 240/4 保留段
+		// 169.254.0.0/16 is already covered by IsLinkLocalUnicast; additionally block the
+		// 0.x and 240/4 reserved ranges
 		if v4[0] == 0 || v4[0] >= 240 {
 			return true
 		}
@@ -64,7 +69,8 @@ func isForbiddenIP(ip net.IP) bool {
 	return false
 }
 
-// safeLLMRedirect 复用作 SSRF 防护的重定向策略，禁止跳转到受限地址。
+// safeLLMRedirect reuses the SSRF-hardened redirect policy, forbidding redirects to
+// restricted addresses.
 func safeLLMRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 5 {
 		return fmt.Errorf("重定向次数过多")
@@ -85,10 +91,11 @@ func safeLLMRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-// ---------- 公网 HTTP 出站（通知 webhook 等） ----------
+// ---------- Public-network HTTP egress (notification webhooks etc.) ----------
 
-// isPublicHTTPIP 与 isForbiddenIP 的区别：这里不给 loopback / 私网 / ULA 开口子，
-// 因为通知 webhook 由管理员填写，但测试接口会把响应回显，必须杜绝内网探测。
+// isPublicHTTPIP differs from isForbiddenIP by not opening any gap for loopback / private
+// / ULA: notification webhooks are entered by the admin, but the test endpoint echoes the
+// response, so intranet probing must be ruled out entirely.
 func isPublicHTTPIP(ip net.IP) bool {
 	if ip == nil || isForbiddenIP(ip) || ip.IsLoopback() || ip.IsPrivate() {
 		return false
@@ -99,8 +106,8 @@ func isPublicHTTPIP(ip net.IP) bool {
 	return true
 }
 
-// validatePublicHTTPURL 只接受 https + 公网主机，并要求所有解析结果都安全，
-// 避免多 A 记录里夹带 127.0.0.1 / 169.254.169.254。
+// validatePublicHTTPURL only accepts https + public hosts, and requires every resolved
+// address to be safe, so multiple A records cannot smuggle in 127.0.0.1 / 169.254.169.254.
 func validatePublicHTTPURL(raw string) (string, error) {
 	e := strings.TrimSpace(raw)
 	if e == "" {
@@ -132,8 +139,9 @@ func validatePublicHTTPURL(raw string) (string, error) {
 	return e, nil
 }
 
-// publicHTTPClient 在真正建连时再做一次公网 IP 校验，避免 DNS rebinding：
-// 校验时解析到公网 IP、连接时重新解析到元数据的窗口被堵住。
+// publicHTTPClient re-validates public IPs at actual connection time to defeat DNS rebinding:
+// the window where validation resolves to a public IP but the connection re-resolves to
+// metadata is closed.
 func publicHTTPClient() *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	transport := &http.Transport{
@@ -170,7 +178,8 @@ func safePublicHTTPRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 5 {
 		return fmt.Errorf("重定向次数过多")
 	}
-	// 初始地址只允许 https；重定向若降级到 http，webhook 签名与消息体会明文出网。
+	// The initial URL must be https; if a redirect downgrades to http, the webhook signature
+	// and message body leave the machine in plaintext.
 	if !strings.EqualFold(req.URL.Scheme, "https") {
 		return fmt.Errorf("重定向目标必须使用 https")
 	}

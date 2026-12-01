@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// ---------- 规范化 ----------
+// ---------- Normalization ----------
 
 var knownRetryOn = map[string]bool{
 	"empty": true, "format": true, "quota": true, "rate_limit": true,
@@ -57,7 +57,7 @@ func normalizeRetryOn(items []string) string {
 	return strings.Join(out, ",")
 }
 
-// normalizeModels 去空白/去重（忽略大小写）/限长 120/最多 30 个，保留顺序。
+// normalizeModels trims whitespace, dedupes case-insensitively, caps length at 120 and count at 30, preserving order.
 func normalizeModels(items []string) []string {
 	seen := map[string]bool{}
 	out := []string{}
@@ -132,7 +132,7 @@ func toLlmDto(c *LlmConfig) LlmConfigDto {
 	}
 }
 
-// ---------- 数据访问 ----------
+// ---------- Data access ----------
 
 func (a *App) queryLlmConfigs(where string, args ...any) ([]LlmConfig, error) {
 	q := `SELECT "Id","Name","Protocol","RetryPolicy","MaxRetries","RetryOn","ApiEndpoint","ApiKey","Model","ModelsJson","IsConfigured","IsDefault","UpdatedAt" FROM "LlmConfigs"` + where
@@ -185,7 +185,7 @@ func (a *App) handleListLlmConfigs(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, out)
 }
 
-// handleGetLlmConfig GET /api/admin/llm/config（旧接口：返回默认/首个配置）
+// handleGetLlmConfig GET /api/admin/llm/config (legacy endpoint: returns the default / first config)
 func (a *App) handleGetLlmConfig(w http.ResponseWriter, r *http.Request) {
 	list, err := a.queryLlmConfigs(` ORDER BY "IsDefault" DESC, "Id"`)
 	if err != nil {
@@ -209,7 +209,7 @@ func (a *App) handleGetLlmConfig(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, toLlmDto(chosen))
 }
 
-// handleSaveLlmConfig POST /api/admin/llm/configs（Id=0 新建；密钥留空/掩码表示不修改）
+// handleSaveLlmConfig POST /api/admin/llm/configs (Id=0 creates; empty or masked key means keep unchanged)
 func (a *App) handleSaveLlmConfig(w http.ResponseWriter, r *http.Request) {
 	var dto LlmConfigDto
 	if err := decodeJSON(r, &dto, 2<<20); err != nil {
@@ -279,7 +279,7 @@ func (a *App) handleSaveLlmConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 是否还有其它默认项
+	// Any other default entries left?
 	var otherDefaults int
 	if isNew {
 		_ = a.db.sql.QueryRow(`SELECT COUNT(*) FROM "LlmConfigs" WHERE "IsDefault" = ` + a.db.True()).Scan(&otherDefaults)
@@ -456,7 +456,7 @@ func (a *App) handleLegacySetLlmConfig(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, http.StatusNotFound, "还没有 LLM 配置")
 }
 
-// ---------- 连通性测试与模型列表 ----------
+// ---------- Connectivity test & model list ----------
 
 func (a *App) resolveKey(dto LlmConfigDto) string {
 	key := strings.TrimSpace(dto.ApiKey)
@@ -486,8 +486,8 @@ func baseEndpoint(endpoint string) string {
 	return e
 }
 
-// modelsURLForProtocol 让「测试连通性」与实际调用走同一协议版本的前缀。
-// 前端预设的 Anthropic / Gemini 地址不带 /v1、/v1beta，直接拼 /models 会 404。
+// modelsURLForProtocol keeps the connectivity test on the same protocol-version prefix as real calls.
+// Frontend presets for Anthropic / Gemini lack the /v1 or /v1beta suffix; appending /models directly would 404.
 func modelsURLForProtocol(endpoint, protocol string) string {
 	e := strings.TrimSuffix(strings.TrimSpace(endpoint), "/")
 	low := strings.ToLower(e)
@@ -529,7 +529,7 @@ var llmClient = &http.Client{
 	Timeout:       35 * time.Second,
 	CheckRedirect: safeLLMRedirect,
 	Transport: &http.Transport{
-		// 本地模型（Ollama/LM Studio）走回环，必须绕过系统代理
+		// Local models (Ollama/LM Studio) run on loopback and must bypass the system proxy
 		Proxy:               nil,
 		MaxIdleConns:        16,
 		MaxIdleConnsPerHost: 4,
@@ -546,7 +546,7 @@ type llmProbeResult struct {
 	Models    []string
 }
 
-// probeLLM 用 GET {base}/models 探测连通性并尽量列出模型。
+// probeLLM probes connectivity via GET {base}/models and lists models when possible.
 func (a *App) probeLLM(ctx context.Context, endpoint, apiKey, protocol string) llmProbeResult {
 	probeURL := modelsURLForProtocol(endpoint, protocol)
 	if _, err := validateEndpointURL(probeURL); err != nil {
@@ -619,6 +619,18 @@ func (a *App) handleTestLlm(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Card-level testing only sends the id: backfill endpoint/protocol from the saved
+	// config so the probe works without resubmitting the whole form; form values win.
+	if dto.ID > 0 {
+		if c, _ := a.getLlmConfig(dto.ID); c != nil {
+			if strings.TrimSpace(dto.ApiEndpoint) == "" {
+				dto.ApiEndpoint = c.ApiEndpoint
+			}
+			if strings.TrimSpace(dto.Protocol) == "" {
+				dto.Protocol = c.Protocol
+			}
+		}
+	}
 	key := a.resolveKey(dto)
 	res := a.probeLLM(r.Context(), dto.ApiEndpoint, key, dto.Protocol)
 	writeOK(w, map[string]any{"ok": res.Ok, "message": res.Message, "latencyMs": res.LatencyMs})
@@ -630,6 +642,18 @@ func (a *App) handleListLlmModels(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(r, &dto, 2<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	// Card-level testing only sends the id: backfill endpoint/protocol from the saved
+	// config so the probe works without resubmitting the whole form; form values win.
+	if dto.ID > 0 {
+		if c, _ := a.getLlmConfig(dto.ID); c != nil {
+			if strings.TrimSpace(dto.ApiEndpoint) == "" {
+				dto.ApiEndpoint = c.ApiEndpoint
+			}
+			if strings.TrimSpace(dto.Protocol) == "" {
+				dto.Protocol = c.Protocol
+			}
+		}
 	}
 	key := a.resolveKey(dto)
 	res := a.probeLLM(r.Context(), dto.ApiEndpoint, key, dto.Protocol)

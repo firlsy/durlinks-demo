@@ -1,120 +1,80 @@
-# 版本策略
+# Versioning Policy
 
-## 当前版本：v1.8.27
+## Current version: v1.8.28
 
-> v1.8.27：本地 19 次提交合并为一个正式版本。① 新建 / 编辑链接与投稿统一为多行草稿表格，支持行内克隆、分组 / 平台 / 标签可选可新建，并新增「分组管理」集中维护筛选字典；② 发布库支持拖动排序与一键统一渠道开关，发布管理界面重做；③ 用户端批量投稿（最多 10 条 / 批、每 IP 每小时 10 批）带投稿 ID 与 IP 白 / 黑名单，管理端按批审核并同步状态；④ 新增钉钉机器人与 SMTP 邮件通知；⑤ 公网加固：随机初始口令、登录 / 验证码 / 投稿限流、点阵验证码、JWT 实时撤销、登出仅管理端、安全响应头、代理头信任边界、webhook SSRF 防护、Windows NTFS ACL；⑥ 三轮深度审查与 Major 复审全部收口，补齐回归测试与 Windows / Linux 双平台编译验证。
->
-> v1.8.26：默认管理员 `admin / admin123`；用户端与管理端全部迁到 Go 服务端直出，彻底摆脱 .NET 运行时；补齐 Go 单二进制部署体系（systemd / Docker Compose / Windows 脚本）；仓库清洗——移除 .NET 源码、私人运维脚本、记忆目录与真实书签数据。
->
-> v1.8.25：导入弹窗不再回放上一次导入的完成提示（新开页面/重开弹窗只显示仍在运行的任务进度）；移除提示里的「（如 8 万行）」示例。
->
-> v1.8.24：新建链接的草稿区上方增加列名（链接形式/名称/URL/分组/平台/标签/版本/备注/操作），与输入框同一套网格逐列对齐，滚动时表头吸顶。
->
-> v1.8.23：新建链接改为单行水平布局（可用「克隆」复制整行）；分组/平台/标签/链接形式均可从候选中选择也可直接输入新建，保存后自动补入字典；链接形式改为下拉选择并纳入分组管理分类；选择「网盘」时才显示提取码与过期时间。
->
-> v1.8.22：新建/编辑链接表单对齐导入模板字段顺序，补齐链接形式/提取码/网盘过期时间/版本；自动生成字段（序号/添加时间/AI摘要）不展示；备注改为可换行文本框。
->
-> v1.8.21：管理端所有弹窗（新建/编辑链接、导入、删除库、去重、LLM 提供商、通用确认）移除「点击遮罩自动关闭」行为，避免误点丢失正在填写的内容；关闭只通过 × / 取消按钮。
->
-> v1.8.20：新建/编辑链接时分组、平台、标签均支持多选（逗号分隔输入 + 候选提示）；历史平台组合名（Android/iOS/Mac）拆分成原子项， Platforms 字典归一（MacOS→Mac、win32/win64→Windows）；删除标签时自动解除 LinkTags 关联避免迁移回填复活；公开/管理端筛选与 filters 接口支持逗号分隔多值匹配。
->
-> v1.8.19：发布管理链接表格新增「摘要」列（单行省略、悬停显示全文），来源徽章文字简化为「AI / 人工」，列宽重新分配以容纳新列。
->
-> v1.8.18：发布管理链接表格表头加入「全选/取消全选当前列表」复选框，与分组管理表格一致；勾选状态与工具条「已选 N」联动。
->
-> v1.8.17：分组管理页改为与发布管理一致的主从布局——左侧分类卡片列（分组/平台/标签，可折叠），右侧为当前分类的工具条与表格样式条目列表；新建、搜索、全选、跨分类批量删除、重命名/删除沿用既有功能。
->
-> v1.8.16：分组管理页每项增加复选框，支持跨分组/平台/标签勾选后一次批量删除；全选当前显示项，批量接口自动跳过仍被链接使用的项并回报删除/跳过数量，确认与结果提示均使用程序弹窗/页面消息。
->
-> v1.8.15：管理端新增「分组管理」页（分组/平台/标签字典的增改删，改名同步历史链接；列表默认只渲染前 200 项，支持筛选与展开）；创建链接弹窗支持多条草稿、逐行选分组/平台/标签（逗号分隔，规避 Blazor 集合绑定崩溃）；重命名/删除改用程序自己的弹窗，彻底移除浏览器原生 prompt/confirm；公开搜索支持多值筛选（同维 OR、跨维 AND）并兼容旧单值参数，分页上限 500、排序加 Id tie-breaker；SchemaUpgrader 幂等补建 Platforms 字典表并从历史链接回填分组/平台/标签。
->
-> v1.8.14：链接仓库卡片第一行调整为「名称 → 链接 → 分组/平台等标签 → 来源徽章（人工导入/AI接入右对齐）」；手机端徽章恢复左对齐，保持卡片纵向堆叠。
->
-> v1.8.13：发布管理的链接新建/编辑从内联表单改为弹出窗口；链接表格操作列补上「操作」列名，行内编辑/隐藏/AI/删除按钮统一等宽。
->
-> v1.8.12：链接仓库前端去掉左侧渐变列与顶部 About 留白；dlink 桌面改为每行一条（第一行标题/标签/链接，第二行摘要）；发布库标签支持搜索前后切换并显示库内匹配；手机端改为卡片式布局并做兼容处理；修复公开搜索接口参数名 `q` 与 `LinkQuery.Q` 冲突导致关键词筛选失效的问题（管理端列表同修）。
->
-> v1.8.11：新增链接去重（工具栏「去重」按钮，预览重复组后确认清理，按规范化 URL 保留最早一条、其余软删除）；Excel 导入自动跳过库中已存在及文件内重复的 URL，进度显示跳过数；发布库卡片的网页端/客户端标签改为可直接点击切换显示渠道。
->
-> v1.8.10：侧边栏折叠把手下移内嵌，不再骑在品牌区分隔线上；「批量 AI 补料」条从表格下方移回表格上方工具栏之后。
->
-> v1.8.9：取消链接表格「名称/链接」两列链接被 `.panel a` 误加的输入框边框与背景，恢复为普通文字显示。
->
-> v1.8.8：统一两个折叠把手样式（修复发布库把手被 `.panel > button` 覆盖导致字体/尺寸与侧边栏把手不一致）；「批量 AI 补料」条从表格上方移到表格下方「共 N」之后。
->
-> v1.8.7：折叠把手箭头加大（14px→19px、按钮 20×30→26×36），并把两个把手从跨在列边界外改为完全内嵌在各自列内。
->
-> v1.8.6：左侧功能菜单（侧边栏）右边缘新增折叠把手，收起后缩成 46px 窄条、仅保留菜单图标与把手；发布库列折叠把手保留；移除链接管理列的折叠能力，链接页始终完整显示。
->
-> v1.8.5：发布管理左列收窄并去掉冗余描述；链接表格新增「链接(URL)」列（截断显示、鼠标悬停看全称），各列宽度均衡；发布库列与链接列各加折叠把手，可单独收起/展开。
->
-> v1.8.4：账号设置新增「导出数据」——密码校验后下载 zip（链接/发布库/统计/部署信息，不含密钥与密码哈希）；LLM 弹窗「检测」结果固定在弹窗内显示，不再跑到主页面。
->
-> v1.8.3：LLM 站点支持 OpenAI Responses 协议；新增重试策略（默认/仅临时错误/所有错误）、最大重试次数与 8 类错误勾选，补料/识别/测试连接统一生效。
+> v1.8.28: the full afternoon batch (previously split across v1.8.29–v1.8.51) squashed into one formal release.
+> ① AI import accepts only real links (http/https/ftp/magnet/ed2k/thunder) - plain text lines are skipped before the model sees them; the preview result is reused on import so each line costs one call, and Import is disabled while recognition runs.
+> ② Paste import no longer hangs: a scope bug left the button stuck on "Importing", and the URL kept `libnew`/`libedit` so forms reopened after save - both fixed, with the sidebar scrolling to the form / affected card.
+> ③ Publish libraries: new "Publish library" column in the link table; under the "All libraries" view imports target the default library by name; "Manage libraries" modal hosts ordering, inline rename, web/client switches, delete and a create button; the sidebar is a single compact row per library; collapsed panels hide content via CSS.
+> ④ Category management rebuilt: categories become a horizontal chip row, two-column layout (options left, links right), the option column collapses to a 34px strip, and search / create sit in the panel title instead of the top-right.
+> ⑤ The links table is extracted into shared template definitions (`linksTableHead` / `linkRows`) so publish management and the category page render the same code.
+> ⑥ Link type "官网/普通网址" renamed to "普通网址" with an idempotent startup migration (links moved, legacy row merged).
+> ⑦ Cache busting is automatic: admin.css / admin.js URLs carry content hashes, so a stale cache can never mask an edit again.
+> ⑧ All fold toggles share one implementation (`toggleFold()` + `data-fold`) and flip in place via `replaceState` - no reload.
 
-### 版本历史（近期）
-
-| 版本 | 内容 |
+| Version | Content |
 |---|---|
-| v1.8.27 | 本地 19 次提交合并发布：多行录入与分组管理 / 发布库重做 / 批量投稿与 IP 规则 / 钉钉邮件通知 / 公网加固 / 三轮审查与 Major 修复收口 |
-| v1.8.26 | 默认账户 admin/admin123；补齐二进制/Docker/Windows/飞牛 FPK 部署文档与构建脚本；仓库清理并重建历史 |
-| v1.8.25 | 导入弹窗不再回放上次完成提示（只续跑中任务）；去掉提示里的「如 8 万行」示例 |
-| v1.8.24 | 新建链接草稿区加列名表头，与输入框逐列对齐、滚动吸顶 |
-| v1.8.23 | 新建链接单行布局 + 分类可选可新建 + 链接形式下拉/纳入分组管理 + 网盘条件字段 |
-| v1.8.22 | 新建链接表单对齐导入模板 + 备注可换行 |
-| v1.8.21 | 弹窗不再点击遮罩自动关闭，避免误关丢失输入 |
-| v1.8.20 | 分组/平台/标签多选 + 平台组合名拆分归一 + 标签删除自动解关联 + 筛选支持多值 |
-| v1.8.19 | 发布管理表格新增摘要列 + 来源徽章简化为 AI/人工 |
-| v1.8.18 | 发布管理链接表格表头加入全选/取消全选复选框 |
-| v1.8.17 | 分组管理改为发布管理同款主从布局（左分类卡片+右表格），保留批量删除 |
-| v1.8.16 | 分组管理复选框 + 跨卡片批量删除（自动跳过被链接使用的项） |
-| v1.8.15 | 管理端分组管理 + 多行链接录入 + 公开端多值筛选 + Platforms 字典表迁移 |
-| v1.8.14 | 卡片行内顺序调整：链接紧跟名称、来源徽章移到每行末尾右对齐（手机端左对齐） |
-| v1.8.13 | 链接编辑改弹窗 + 操作列列名 + 行内按钮统一等宽 |
-| v1.8.12 | 前端去侧栏/去About留白 + dlink按行排列(第二行摘要) + 发布库前后筛选 + 手机卡片式兼容 |
-| v1.8.11 | 链接去重（预览+执行，保留最早）+ 导入自动跳过重复URL + 发布库卡片显示渠道可直接点击切换 |
-| v1.8.10 | 侧边栏折叠把手移入边框内(不骑分隔线) + 批量AI补料条移回表格上方 |\n| v1.8.9 | 取消链接表格名称/链接列的输入框边框，恢复为普通文字显示 |
-| v1.8.8 | 统一两个折叠把手样式（修复发布库把手被 panel>button 覆盖）+ 批量AI补料条移到表格下方 |
-| v1.8.7 | 折叠把手箭头加大并内嵌到各自列内（不再跨在边界外） |
-| v1.8.6 | 左侧功能菜单可折叠（窄条保留图标）+ 移除链接管理列折叠（链接页始终显示） |
-| v1.8.5 | 发布管理两列可折叠 + 链接表格新增URL列/列宽均衡 + 收窄左列 |
-| v1.8.4 | 数据导出压缩包（密码校验）+ LLM 检测消息固定在弹窗内 |
-| v1.8.3 | OpenAI Responses 协议 + 可配置重试策略/次数/错误类型 |
-| v1.8.2 | 获取可用模型（三协议 /models），一键加入模型清单 |
-| v1.8.1 | 功能路由后缀（可收藏/刷新/直达），未知后缀自动回看板 |
-| v1.8.0 | 品牌更名 durlinks-demo；大表 Excel 后台导入（流式解析）；导入进度/取消 |
-| v1.7.2 | 删除发布库改为「仅密码」确认（MFA 账号不再要动态码） |
-| v1.7.1 | 删除发布库密码二次确认；导入并入发布库（按当前库导入）；修复 Excel 重复导入标签唯一索引冲突 |
-| v1.7.0 | 发布库中栏布局；多站点多模型（3 协议 + 自定义模型清单 + 当前模型切换 + 本地直连） |
-| v1.6.5 | 批量 AI 补料后台任务（并发/限流/进度/取消）、补料结果 Excel 导出闭环 |
-| v1.6.4 | 控制台骨架屏、消除登录表单闪现、发布库卡片 UI 重设计、CSS 禁缓存 |
-| v1.6.2 | 链接跨库复制/移动；修复 SchemaUpgrader 列存在性大小写导致的启动崩溃 |
-| v1.6.0 | 多发布库 + 网页/客户端渠道可见性 |
-| v1.5.5 | LLM 测试连接 |
-| v1.5.4 | 账号设置（MFA/改密）+ 审查加固 |
+| v1.8.28 | Afternoon batch squashed into one release: link-only AI import + preview reuse; publish-library column, explicit import target and manage-libraries modal; category page redesign (chip row, two columns, collapsible options, shared links table); 官网/普通网址 → 普通网址 with auto migration; content-hash cache busting; unified reload-free fold toggles |
+| v1.8.27 | 19 local commits merged into one release: multi-row entry + category management / library redesign / batch submissions & IP rules / DingTalk & email notifications / public-network hardening / three review rounds & Major fixes closed |
+| v1.8.26 | Public & admin sites moved to Go server rendering; binary/Docker/Windows/fnOS FPK deployment docs & build scripts completed; repository cleaned and history rebuilt |
+| v1.8.25 | Import dialog no longer replays the last completion notice (only running jobs continue); removed the "e.g. 80k rows" example |
+| v1.8.24 | New-link draft area gained column headers, column-aligned with inputs, sticky on scroll |
+| v1.8.23 | New link single-row layout + pickable/new categories + link-type dropdown & category management + netdisk conditional fields |
+| v1.8.22 | New-link form aligned with import template + multi-line remark |
+| v1.8.21 | Dialogs no longer close on overlay click, preventing accidental loss of input |
+| v1.8.20 | Group/platform/tag multi-select + platform combo names split & normalized + tag deletion auto-unlinks + multi-value filters |
+| v1.8.19 | Publish table gained summary column + source badges simplified to AI/manual |
+| v1.8.18 | Publish link table header gained select-all/deselect-all checkbox |
+| v1.8.17 | Category management moved to publish-management-style master-detail layout (left category cards + right table), batch delete kept |
+| v1.8.16 | Category management checkboxes + cross-card batch delete (auto-skips items used by links) |
+| v1.8.15 | Admin category management + multi-row link entry + public multi-value filters + Platforms dictionary table migration |
+| v1.8.14 | Card line order adjusted: link right after name, source badge moved to end of each row right-aligned (left-aligned on mobile) |
+| v1.8.13 | Link editing moved to dialog + actions column header + inline buttons equal width |
+| v1.8.12 | Frontend dropped sidebar/About spacer + dlink one-per-row (second line summary) + library pre/post-switch filtering + mobile card layout compatibility |
+| v1.8.11 | Link dedupe (preview + execute, keep earliest) + import auto-skips duplicate URLs + library card channel badges clickable to toggle |
+| v1.8.10 | Sidebar collapse handle moved inside the border (no longer straddling the divider) + batch AI enrich bar moved back above the table |
+| v1.8.9 | Removed input-box borders on the link table's name/link columns, restoring plain text |
+| v1.8.8 | Unified the two collapse handle styles (fixed library handle overridden by panel>button) + batch AI enrich bar moved below the table |
+| v1.8.7 | Collapse handle arrows enlarged and embedded within their own columns (no longer straddling boundaries) |
+| v1.8.6 | Left function menu collapsible (narrow strip keeps icons) + link management column collapsing removed (links page always shows) |
+| v1.8.5 | Publish management columns collapsible + link table gained URL column/balanced widths + left column narrowed |
+| v1.8.4 | Data export zip (password verified) + LLM check message stays in the dialog |
+| v1.8.3 | OpenAI Responses protocol + configurable retry policy/count/error types |
+| v1.8.2 | Fetch available models (/models across three protocols), one-click add to the model list |
+| v1.8.1 | Function route suffixes (bookmarkable/refreshable/direct), unknown suffix falls back to dashboard |
+| v1.8.0 | Brand renamed durlinks-demo; large-sheet Excel background import (streaming parsing); import progress/cancel |
+| v1.7.2 | Library deletion now confirmed by "password only" (MFA accounts no longer need an OTP) |
+| v1.7.1 | Library deletion password double-confirm; import merged into libraries (import into current library); fixed Excel re-import hitting the tag unique index |
+| v1.7.0 | Library middle-column layout; multi-site multi-model (3 protocols + custom model list + current model switch + local direct connection) |
+| v1.6.5 | Batch AI enrich background jobs (concurrency/throttling/progress/cancel), enrich-result Excel export closed loop |
+| v1.6.4 | Console skeleton screens, login form flash removed, library card UI redesign, CSS no-cache |
+| v1.6.2 | Cross-library link copy/move; fixed SchemaUpgrader startup crash from column-existence case sensitivity |
+| v1.6.0 | Multiple publish libraries + web/client channel visibility |
+| v1.5.5 | LLM test connection |
+| v1.5.4 | Account settings (MFA/password change) + review hardening |
 
-## 版本号规则
+## Version number rules
 
-| 类型 | 规则 | 示例 |
+| Type | Rule | Example |
 |---|---|---|
-| **小改动 / Bug 修复** | 修订号 `x` 递增 | 1.7.0 → 1.7.1 |
-| **大改动** | 次版本号递增，修订号归零 | 1.6.x → 1.7.0 |
-| **重大重构** | 主版本号递增 | 1.x → 2.0.0 |
+| **Small change / bug fix** | Patch number `x` increments | 1.7.0 → 1.7.1 |
+| **Major change** | Minor version increments, patch resets to zero | 1.6.x → 1.7.0 |
+| **Major refactor** | Major version increments | 1.x → 2.0.0 |
 
-原则：**只有大改动才增加版本**（升次版本）；日常小修小补在 `v1.7.x` 内递增。
+Principle: **only major changes bump the minor version**; day-to-day fixes increment within `v1.7.x`.
 
-## 版本号写在哪
+## Where the version number lives
 
-- `README.md` 标题与版本说明
-- `docs/VERSION.md` 本文档「当前版本」与版本历史
-- Docker 镜像 tag（如 `durlinks-demo:v1.8.26`）
+- `README.md` title and version notes
+- `docs/VERSION.md` — this document's "current version" and version history
+- Docker image tag (e.g. `durlinks-demo:v1.8.26`)
 
-Go 服务端前端资源通过 `go:embed` 编进二进制，模板 / CSS / JS 的缓存指纹在 `webadmin/templates/admin.html` 里（`admin.css?v=N`、`admin.js?v=N`）。
+The Go server embeds frontend assets via `go:embed`; the cache fingerprints for templates / CSS / JS live in `webadmin/templates/admin.html` (`admin.css?v=N`, `admin.js?v=N`).
 
-## 升级版本时 checklist
+## Version-bump checklist
 
-1. 改 `README.md` 标题与版本说明
-2. 若前端有改动，递增 `admin.html` 里的 `admin.css?v=N` / `admin.js?v=N` 破缓存
-3. 改本文档「当前版本」与版本历史
-4. `go vet ./...` + `bash deploy/go/build-local.sh` 重新编译（前端资源靠 embed，不重编译不生效）
-5. 重启服务；Docker 场景用新 tag 构建镜像并重建容器
+1. Update `README.md` title and version notes
+2. If the frontend changed, bump `admin.css?v=N` / `admin.js?v=N` in `admin.html` to break caches
+3. Update this document's "current version" and version history
+4. `go vet ./...` + `bash deploy/go/build-local.sh` to rebuild (frontend assets rely on embed; without recompiling they don't take effect)
+5. Restart the service; for Docker, build a new-tag image and recreate the container

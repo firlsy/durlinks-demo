@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// newTestApp 起一个临时 SQLite 库，跑完自动清理。
+// newTestApp spins up a temporary SQLite database, cleaned up automatically when done.
 func newTestApp(t *testing.T) *App {
 	t.Helper()
 	cfg := &Config{}
@@ -33,12 +33,13 @@ func newTestApp(t *testing.T) *App {
 	return &App{db: db, cfg: cfg}
 }
 
-// 节流器：第一次调用不能等（否则每个请求都白等一个间隔），紧接着的第二次必须等满间隔。
-// 修复前 lastAt 是零值（公元 1 年），wait 恒为负数，节流等于没开。
+// Throttler: the first call must not wait (otherwise every request waits a full interval
+// for nothing), and the immediately following second call must wait the full interval.
+// Before the fix, lastAt was zero (year 1 AD), wait was always negative, and throttling did nothing.
 func TestThrottleLLMActuallyThrottles(t *testing.T) {
 	a := &App{cfg: &Config{}}
 	a.cfg.BatchEnrich.MinIntervalMs = 80
-	llmThrottle.lastAt = time.Time{} // 回到"刚启动"的状态
+	llmThrottle.lastAt = time.Time{} // Back to the "just started" state
 
 	ctx := t.Context()
 	start := time.Now()
@@ -58,13 +59,14 @@ func TestThrottleLLMActuallyThrottles(t *testing.T) {
 	}
 }
 
-// 取消后批量补料必须能收尾：修复前 worker 全退、生产者卡在无缓冲通道上，
-// close(jobs)/wg.Wait() 永不执行，状态永远停在"运行中"。
+// After cancel, batch enrichment must be able to finish: before the fix, all workers
+// exited, the producer got stuck on the unbuffered channel, close(jobs)/wg.Wait() never
+// ran, and the status stayed "running" forever.
 func TestRunBatchEnrichCancelFinishes(t *testing.T) {
 	a := newTestApp(t)
 	a.cfg.BatchEnrich.MinIntervalMs = 20
 
-	// 先取库 id 再开事务：SQLite 单连接，事务会独占唯一的连接
+	// Get the library id before opening the transaction: SQLite has a single connection, and a transaction monopolizes it
 	libID, err := a.db.resolveLibraryID(nil)
 	if err != nil || libID == nil {
 		t.Fatalf("取默认发布库失败: %v", err)
@@ -75,7 +77,7 @@ func TestRunBatchEnrichCancelFinishes(t *testing.T) {
 	}
 	for i := 0; i < 40; i++ {
 		if _, err := a.insertLink(tx, &Link{
-			SortOrder: i, LinkType: "官网/普通网址", GroupName: "未分类",
+			SortOrder: i, LinkType: "普通网址", GroupName: "未分类",
 			Title: "t", URL: "https://example.com/" + itoa(i), LibraryID: libID,
 		}); err != nil {
 			t.Fatalf("插入测试链接失败: %v", err)
@@ -85,7 +87,7 @@ func TestRunBatchEnrichCancelFinishes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// LLM 未配置：每次调用都会很快失败，正好让 40 条迅速跑完
+	// LLM unconfigured: each call fails quickly, letting the 40 items finish rapidly
 	ctx, started := globalBatch.start("missing")
 	if !started {
 		globalBatch.update(func(s *BatchEnrichStatus) { s.Running = false })
@@ -111,7 +113,8 @@ func TestRunBatchEnrichCancelFinishes(t *testing.T) {
 	globalBatch.update(func(s *BatchEnrichStatus) { s.Running = false })
 }
 
-// 页码先夹后查：越界页码要落到最后一页并拿到数据，而不是空列表配「第 N/N 页」。
+// Clamp the page number before querying: an out-of-range page must land on the last page
+// with data, not an empty list paired with "page N/N".
 func TestQueryLinksClampedPage(t *testing.T) {
 	a := newTestApp(t)
 	libID, err := a.db.resolveLibraryID(nil)
@@ -124,7 +127,7 @@ func TestQueryLinksClampedPage(t *testing.T) {
 	}
 	for i := 0; i < 45; i++ {
 		if _, err := a.insertLink(tx, &Link{
-			SortOrder: i, LinkType: "官网/普通网址", GroupName: "未分类",
+			SortOrder: i, LinkType: "普通网址", GroupName: "未分类",
 			Title: "t", URL: "https://example.com/" + itoa(i), LibraryID: libID,
 		}); err != nil {
 			t.Fatalf("插入测试链接失败: %v", err)
@@ -147,7 +150,7 @@ func TestQueryLinksClampedPage(t *testing.T) {
 	}
 }
 
-// IP 规则：CIDR 必须真的生效，精确匹配优先，多条命中时黑名单优先。
+// IP rules: CIDR must actually take effect, exact matches take priority, and when multiple rules match the denylist wins.
 func TestIPRuleKindMatchesCIDR(t *testing.T) {
 	a := newTestApp(t)
 	for _, r := range []struct {
@@ -167,10 +170,10 @@ func TestIPRuleKindMatchesCIDR(t *testing.T) {
 		ip   string
 		want int
 	}{
-		{"10.0.0.5", IPRuleWhite},     // 精确命中
-		{"192.168.1.77", IPRuleBlack}, // 落进黑名单网段
-		{"192.168.2.9", IPRuleWhite},  // 落进白名单网段
-		{"172.16.0.1", IPRuleNone},    // 谁都不匹配
+		{"10.0.0.5", IPRuleWhite},     // Exact match
+		{"192.168.1.77", IPRuleBlack}, // Falls inside the denylist range
+		{"192.168.2.9", IPRuleWhite},  // Falls inside the allowlist range
+		{"172.16.0.1", IPRuleNone},    // Matches neither
 	}
 	for _, c := range cases {
 		got, _, err := a.ipRuleKind(c.ip)
@@ -183,7 +186,8 @@ func TestIPRuleKindMatchesCIDR(t *testing.T) {
 	}
 }
 
-// 限流 map 超限时必须降到阈值以下。修复前每轮只删一个 key，海量 IP 能把内存刷爆。
+// The rate-limit map must shrink below the threshold when it exceeds its limit.
+// Before the fix, each pass deleted only one key; a flood of IPs could blow up memory.
 func TestQueryLimiterCleanupShrinks(t *testing.T) {
 	q := newQueryLimiter(time.Minute, 10)
 	now := time.Now()
@@ -196,7 +200,8 @@ func TestQueryLimiterCleanupShrinks(t *testing.T) {
 	}
 }
 
-// 锁到期后必须重新计数，否则用户等满 5 分钟再试一次会立刻被再锁 5 分钟。
+// After the lock expires, counting must restart, otherwise a user who waits out the 5
+// minutes and retries gets locked again for another 5 minutes immediately.
 func TestLoginLimiterResetsAfterLockExpiry(t *testing.T) {
 	l := newLoginLimiter()
 	key := "1.2.3.4|admin"
@@ -209,7 +214,7 @@ func TestLoginLimiterResetsAfterLockExpiry(t *testing.T) {
 		t.Fatal("超过失败上限后应被锁定")
 	}
 
-	// 模拟锁定已过期
+	// Simulate an expired lock
 	l.mu.Lock()
 	l.data[key].lockedTo = time.Now().Add(-time.Second)
 	l.data[key].firstAt = time.Now().Add(-6 * time.Minute)
@@ -226,7 +231,7 @@ func TestLoginLimiterResetsAfterLockExpiry(t *testing.T) {
 	}
 }
 
-// 分类名带英文逗号会让「逗号包裹」的多值匹配永远失配，必须拒收。
+// A category name containing a comma breaks the "comma-wrapped" multi-value matching forever; it must be rejected.
 func TestNormalizeCategoryNameRejectsComma(t *testing.T) {
 	cases := []struct {
 		in   string
@@ -247,7 +252,7 @@ func TestNormalizeCategoryNameRejectsComma(t *testing.T) {
 	}
 }
 
-// 快照截断不能把多字节字符劈成一半。
+// Snapshot truncation must not split multi-byte characters in half.
 func TestTruncateUTF8KeepsValidRunes(t *testing.T) {
 	src := []byte(strings.Repeat("中文", 1000))
 	for _, max := range []int{1, 2, 3, 5, 7, 10, 101, 1000} {
@@ -261,7 +266,7 @@ func TestTruncateUTF8KeepsValidRunes(t *testing.T) {
 	}
 }
 
-// 验证码不能再把答案以 <text> 明文写进 SVG（否则脚本正则即可破解）。
+// The captcha must no longer write the answer as plaintext <text> into the SVG (otherwise a script regex can crack it).
 func TestCaptchaHasNoPlainText(t *testing.T) {
 	c := NewCaptchaStore()
 	id, svg := c.Generate("")
@@ -283,9 +288,10 @@ func TestCaptchaHasNoPlainText(t *testing.T) {
 	}
 }
 
-// 事务内解析发布库必须走 tx：SQLite 只有一条连接，事务独占它，
-// 此时再用 d.sql 查询会等一条永远拿不到的连接，整个服务一起卡死。
-// PUT /api/admin/links/{id} 就踩过这个坑（编辑链接必带 libraryId）。
+// Resolving the publish library inside a transaction must go through tx: SQLite has a
+// single connection, and the transaction monopolizes it; a further d.sql query would wait
+// for a connection it can never get, freezing the whole service.
+// PUT /api/admin/links/{id} hit exactly this pitfall (editing a link always carries libraryId).
 func TestResolveLibraryIDInsideTxDoesNotBlock(t *testing.T) {
 	a := newTestApp(t)
 	libID, err := a.db.resolveLibraryID(nil)
@@ -313,8 +319,9 @@ func TestResolveLibraryIDInsideTxDoesNotBlock(t *testing.T) {
 	}
 }
 
-// 字符集里的每个字符都必须有字形：漏一个的话验证码会少画一个字符，
-// 用户按屏幕输入永远校验不过，等于把登录锁死。
+// Every character in the charset must have a glyph: one missing glyph means the captcha
+// draws one character less, and user input from the screen never verifies — effectively
+// locking out login.
 func TestCaptchaGlyphsCoverCharset(t *testing.T) {
 	c := NewCaptchaStore()
 	for _, ch := range c.chars {
@@ -332,8 +339,8 @@ func TestCaptchaGlyphsCoverCharset(t *testing.T) {
 	}
 }
 
-// 分号分隔的连接串必须能转成 pgx 认识的 URL：
-// 直接把 "Host=x;Port=5432;..." 交给 pgx 会静默变成 localhost + 空库名。
+// A semicolon-separated connection string must convert to a pgx-compatible URL:
+// handing "Host=x;Port=5432;..." directly to pgx silently becomes localhost with an empty database name.
 func TestNormalizePostgresDSN(t *testing.T) {
 	cases := []struct {
 		name string
@@ -353,7 +360,7 @@ func TestNormalizePostgresDSN(t *testing.T) {
 			t.Errorf("%s: got %q want %q", c.name, got, c.want)
 		}
 	}
-	// 生成的串必须真的能被 pgx 解析出正确的主机与库名
+	// The generated string must actually be parseable by pgx into the correct host and database name
 	cfg, err := pgx.ParseConfig(normalizePostgresDSN("Host=db;Port=5433;Database=durlinks;Username=u;Password=p"))
 	if err != nil {
 		t.Fatalf("转换后的连接串 pgx 解析失败: %v", err)
@@ -363,7 +370,7 @@ func TestNormalizePostgresDSN(t *testing.T) {
 	}
 }
 
-// 安全响应头必须真的下发，否则公网部署等于裸奔（可被 iframe 嵌套 / MIME 嗅探）。
+// Security response headers must actually be sent, otherwise a public deployment is running naked (iframe embedding / MIME sniffing).
 func TestSecurityHeaders(t *testing.T) {
 	a := &App{}
 	h := a.securityHeadersMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -387,7 +394,7 @@ func TestSecurityHeaders(t *testing.T) {
 	}
 }
 
-// 标签删除两步走：第一次带回 inUse 的 409，带 force=1 才真正删（并解除关联）。
+// Tag deletion is a two-step flow: the first attempt returns 409 with inUse; only with force=1 is the tag actually deleted (and associations removed).
 func TestDeleteTagTwoStep(t *testing.T) {
 	a := newTestApp(t)
 	libID, err := a.db.resolveLibraryID(nil)
@@ -399,7 +406,7 @@ func TestDeleteTagTwoStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	linkID, err := a.insertLink(tx, &Link{
-		SortOrder: 1, LinkType: "官网/普通网址", GroupName: "未分类",
+		SortOrder: 1, LinkType: "普通网址", GroupName: "未分类",
 		Title: "t", URL: "https://example.com/a", LibraryID: libID,
 	})
 	if err != nil {
@@ -458,7 +465,7 @@ func TestDeleteTagTwoStep(t *testing.T) {
 	}
 }
 
-// 批量删除标签时，仍在使用的必须跳过（不能一次误勾把几十条链接的标签清空）。
+// Batch tag deletion must skip tags still in use (so one misclick can't wipe tags from dozens of links).
 func TestBatchDeleteTagsSkipsInUse(t *testing.T) {
 	a := newTestApp(t)
 	libID, err := a.db.resolveLibraryID(nil)
@@ -470,7 +477,7 @@ func TestBatchDeleteTagsSkipsInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	linkID, err := a.insertLink(tx, &Link{
-		SortOrder: 1, LinkType: "官网/普通网址", GroupName: "未分类",
+		SortOrder: 1, LinkType: "普通网址", GroupName: "未分类",
 		Title: "t", URL: "https://example.com/b", LibraryID: libID,
 	})
 	if err != nil {
@@ -482,7 +489,7 @@ func TestBatchDeleteTagsSkipsInUse(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	// 再建一个孤立标签
+	// Create an orphan tag as well
 	if _, err := a.db.sql.Exec(`INSERT INTO "Tags" ("Name") VALUES ('闲置')`); err != nil {
 		t.Fatal(err)
 	}
@@ -507,7 +514,7 @@ func TestBatchDeleteTagsSkipsInUse(t *testing.T) {
 	}
 }
 
-// 分块软删除：块大小小于总数时也要一条不漏。
+// Chunked soft delete: when the chunk size is smaller than the total, not a single entry may be missed.
 func TestSoftDeleteInChunks(t *testing.T) {
 	a := newTestApp(t)
 	libID, err := a.db.resolveLibraryID(nil)
@@ -521,7 +528,7 @@ func TestSoftDeleteInChunks(t *testing.T) {
 	var ids []int
 	for i := 0; i < 7; i++ {
 		id, err := a.insertLink(tx, &Link{
-			SortOrder: i, LinkType: "官网/普通网址", GroupName: "未分类",
+			SortOrder: i, LinkType: "普通网址", GroupName: "未分类",
 			Title: "t", URL: "https://example.com/c" + itoa(i), LibraryID: libID,
 		})
 		if err != nil {
@@ -547,13 +554,14 @@ func TestSoftDeleteInChunks(t *testing.T) {
 	if left != 0 {
 		t.Fatalf("仍有 %d 条未删除", left)
 	}
-	// 重复执行不应重复计数
+	// Re-running must not double-count
 	if n2, _ := a.softDeleteInChunks(ids, 2); n2 != 0 {
 		t.Fatalf("重复删除应影响 0 条，实际 %d", n2)
 	}
 }
 
-// 新格式自带迭代次数；历史格式（只存 salt:hash）仍按旧强度验证并标记需要升级。
+// The new format embeds the iteration count; the legacy format (salt:hash only) still verifies
+// at the old strength and is flagged as needing an upgrade.
 func legacyPasswordHash(password string) string {
 	salt := []byte("legacy-salt-1234")
 	sum := pbkdf2SHA256(password, salt, legacyIterations, pbkdf2KeyLen)
@@ -580,7 +588,8 @@ func TestVerifyPasswordFormats(t *testing.T) {
 	}
 }
 
-// 登录校验成功后，旧哈希必须就地升级；TokenVersion 不能变（否则当前会话会被踢下线）。
+// After successful login verification, legacy hashes must be upgraded in place; TokenVersion
+// must not change (otherwise the current session gets kicked offline).
 func TestVerifyPasswordUpgradesLegacyHash(t *testing.T) {
 	a := newTestApp(t)
 	const pwd = "legacy-pass-123"
@@ -621,7 +630,7 @@ func TestVerifyPasswordUpgradesLegacyHash(t *testing.T) {
 		t.Fatalf("升级口令哈希不应使已有 token 失效，TokenVersion=%d", tokenVersion)
 	}
 
-	// 口令错误时不能升级
+	// Wrong password must not trigger the upgrade
 	if a.verifyPassword(u, "definitely-wrong") {
 		t.Fatal("错误口令不应通过")
 	}

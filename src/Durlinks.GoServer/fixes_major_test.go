@@ -15,7 +15,8 @@ import (
 	"time"
 )
 
-// M-011：通知 webhook 只能指向公网，回环 / 私网 / 链路本地 / ULA 全部拒绝。
+// M-011: notify webhooks may only point to the public internet; loopback / private /
+// link-local / ULA addresses are all rejected.
 func TestValidatePublicHTTPURLRejectsInternalTargets(t *testing.T) {
 	for _, raw := range []string{
 		"http://8.8.8.8/hook",
@@ -36,7 +37,7 @@ func TestValidatePublicHTTPURLRejectsInternalTargets(t *testing.T) {
 		t.Fatalf("公网 https 地址应通过，got=%q err=%v", got, err)
 	}
 
-	// 保存通知配置时就挡住，不要等到测试通知才暴露错误。
+	// Block it when saving the notify config, not only when the test notification exposes the error.
 	a := newTestApp(t)
 	body := `{"dingEnabled":true,"dingWebhook":"http://127.0.0.1:8080/hook"}`
 	req := httptest.NewRequest("PUT", "/api/admin/notify", strings.NewReader(body))
@@ -47,7 +48,7 @@ func TestValidatePublicHTTPURLRejectsInternalTargets(t *testing.T) {
 	}
 }
 
-// M-011 复查残留：https 入口不能靠 302 降级成 http 把签名明文送出去。
+// M-011 follow-up: an https entry must not downgrade to http via a 302 and send the signing secret in cleartext.
 func TestSafePublicHTTPRedirectRejectsDowngradeAndPrivate(t *testing.T) {
 	parse := func(raw string) *url.URL {
 		t.Helper()
@@ -83,7 +84,7 @@ func TestSendDingRejectsPrivateWebhook(t *testing.T) {
 	}
 }
 
-// M-001：初始口令只落 0600 文件，日志里只剩路径提示。
+// M-001: the initial password is only written to a 0600 file; the log keeps just a path hint.
 func TestInitialPasswordWrittenToFile(t *testing.T) {
 	a := newTestApp(t)
 	const pwd = "initial-password-for-test"
@@ -100,7 +101,7 @@ func TestInitialPasswordWrittenToFile(t *testing.T) {
 	}
 }
 
-// M-012：登出必须让库里的 TokenVersion+1，并清掉同名 cookie。
+// M-012: logout must bump TokenVersion+1 in the DB and clear the same-named cookie.
 func TestLogoutRevokesTokenAndClearsCookie(t *testing.T) {
 	a := newTestApp(t)
 	if _, err := a.db.sql.Exec(a.db.Rebind(`INSERT INTO "Users"
@@ -137,7 +138,7 @@ func TestLogoutRevokesTokenAndClearsCookie(t *testing.T) {
 	}
 }
 
-// M-012 复查残留：GET 不再清 cookie，且登出接口不能挂在只读端口。
+// M-012 follow-up: GET no longer clears the cookie, and the logout endpoint must not sit on the read-only port.
 func TestGetConsoleLogoutIsRedirectOnly(t *testing.T) {
 	a := &App{}
 	rec := httptest.NewRecorder()
@@ -164,7 +165,7 @@ func TestLogoutRouteOnlyOnAdminPort(t *testing.T) {
 	}
 }
 
-// M-002：代理头只在可信来源上生效，Cookie 的 Secure 判定同样不能盲信 X-Forwarded-Proto。
+// M-002: proxy headers only take effect on trusted sources; the cookie Secure decision must not blindly trust X-Forwarded-Proto either.
 func TestRealClientIPProxyTrustBoundary(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -219,7 +220,7 @@ func TestCookieSecureRequiresTrustedProxy(t *testing.T) {
 	}
 }
 
-// M-003：多行 URL 必须逐行消毒，不能只看整串第一个冒号。
+// M-003: multi-line URLs must be sanitized line by line; checking only the first colon of the whole string isn't enough.
 func TestSanitizeMultilineURL(t *testing.T) {
 	got, err := sanitizeMultilineURL("  https://a.example/x  \r\n\n http://b.example/y ")
 	if err != nil || got != "https://a.example/x\nhttp://b.example/y" {
@@ -236,7 +237,7 @@ func TestSanitizeMultilineURL(t *testing.T) {
 	}
 }
 
-// M-003：Excel 导入阶段就把脏链接整条判失败，不能落库后再靠渲染侧兜底。
+// M-003: dirty links must be rejected wholesale at Excel import time, not left for the rendering side to guard against after persisting.
 func TestImportRejectsUnsafeURLs(t *testing.T) {
 	a := newTestApp(t)
 	libID, err := a.db.resolveLibraryID(nil)
@@ -245,7 +246,7 @@ func TestImportRejectsUnsafeURLs(t *testing.T) {
 	}
 	mk := func(u string) *parsedLink {
 		return &parsedLink{
-			SortOrder: 1, LinkType: "官网/普通网址", GroupName: "未分类",
+			SortOrder: 1, LinkType: "普通网址", GroupName: "未分类",
 			Title: "t", URL: u,
 		}
 	}
@@ -266,7 +267,7 @@ func TestImportRejectsUnsafeURLs(t *testing.T) {
 	}
 }
 
-// M-003 复查残留：管理端新建 / 编辑 / JSON 导入走的是同一个逐行消毒口径。
+// M-003 follow-up: admin create / edit / JSON import all use the same line-by-line sanitization.
 func TestCreateLinkRejectsUnsafeLineAndStoresAllSafeLines(t *testing.T) {
 	a := newTestApp(t)
 	bad := httptest.NewRequest("POST", "/api/admin/links", strings.NewReader(
@@ -327,7 +328,7 @@ func TestUpdateLinkRejectsUnsafeLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, err := a.insertLink(tx, &Link{
-		SortOrder: 1, LinkType: "官网/普通网址", GroupName: "未分类",
+		SortOrder: 1, LinkType: "普通网址", GroupName: "未分类",
 		Title: "t", URL: "https://example.com/old", LibraryID: libID,
 	})
 	if err != nil {
@@ -346,7 +347,7 @@ func TestUpdateLinkRejectsUnsafeLine(t *testing.T) {
 	}
 }
 
-// M-007：筛选条件同样要把 % / _ 当字面量，不能靠 escapeLike 的单元断言。
+// M-007: filters must likewise treat % / _ as literals, beyond the unit assertions on escapeLike.
 func TestQueryLinksEscapesGroupWildcard(t *testing.T) {
 	a := newTestApp(t)
 	libID, err := a.db.resolveLibraryID(nil)
@@ -358,7 +359,7 @@ func TestQueryLinksEscapesGroupWildcard(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := a.insertLink(tx, &Link{
-		SortOrder: 1, LinkType: "官网/普通网址", GroupName: "a%b",
+		SortOrder: 1, LinkType: "普通网址", GroupName: "a%b",
 		Title: "t", URL: "https://example.com/group", LibraryID: libID,
 	}); err != nil {
 		t.Fatal(err)
@@ -384,7 +385,7 @@ func TestQueryLinksEscapesGroupWildcard(t *testing.T) {
 	}
 }
 
-// M-007：分类名里的 % / _ 不能变成 LIKE 通配符。
+// M-007: % / _ in category names must not become LIKE wildcards.
 func TestMultiValueInUseEscapesWildcards(t *testing.T) {
 	if got := escapeLike(`a\%_b`); got != `a\\\%\_b` {
 		t.Fatalf("escapeLike = %q", got)
@@ -400,7 +401,7 @@ func TestMultiValueInUseEscapesWildcards(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := a.insertLink(tx, &Link{
-		SortOrder: 1, LinkType: "官网/普通网址", GroupName: "未分类",
+		SortOrder: 1, LinkType: "普通网址", GroupName: "未分类",
 		Title: "t", URL: "https://example.com/wildcard", Platform: &platform, LibraryID: libID,
 	}); err != nil {
 		t.Fatal(err)
@@ -416,7 +417,7 @@ func TestMultiValueInUseEscapesWildcards(t *testing.T) {
 		{"a", false},
 		{"b_c", false},
 		{"win", true},
-		// 这两项若 SQL 调用处漏掉 escapeLike，裸 % / _ 会变成通配符并命中全部行。
+		// Without escapeLike at the SQL call site, bare % / _ would become wildcards and match all rows.
 		{"%", false},
 		{"_", false},
 	} {
@@ -430,7 +431,7 @@ func TestMultiValueInUseEscapesWildcards(t *testing.T) {
 	}
 }
 
-// M-008：复制链接时子表写入失败必须回滚，不能静默吞掉错误。
+// M-008: when copying links, child-table write failures must roll back, not be silently swallowed.
 func TestCopyChildrenPropagatesTagInsertError(t *testing.T) {
 	a := newTestApp(t)
 	tx, err := a.db.sql.Begin()
@@ -446,7 +447,7 @@ func TestCopyChildrenPropagatesTagInsertError(t *testing.T) {
 	}
 }
 
-// M-006：单条审核与批次状态重算必须在同一事务内完成。
+// M-006: single-entry review and batch status recalculation must complete within the same transaction.
 func TestReviewSubmissionSyncsBatchStatus(t *testing.T) {
 	a := newTestApp(t)
 	libID, err := a.db.resolveLibraryID(nil)
@@ -470,7 +471,7 @@ func TestReviewSubmissionSyncsBatchStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	linkID, err := a.insertLink(tx, &Link{
-		SortOrder: 1, LinkType: "官网/普通网址", GroupName: "未分类", Title: "t",
+		SortOrder: 1, LinkType: "普通网址", GroupName: "未分类", Title: "t",
 		URL: "https://example.com/single", LibraryID: libID, IsHidden: true,
 		SubmissionState: SubmissionPending, SubmissionID: &sid,
 	})
@@ -504,7 +505,7 @@ func TestReviewSubmissionSyncsBatchStatus(t *testing.T) {
 	}
 }
 
-// M-004：Postgres 按 IP 加事务锁的 key 必须稳定；SQLite 侧计数必须走同一个 tx。
+// M-004: the Postgres per-IP transaction lock key must be stable; SQLite-side counting must use the same tx.
 func TestAdvisoryLockKeyAndTransactionalCount(t *testing.T) {
 	if advisoryLockKey("1.2.3.4") != advisoryLockKey("1.2.3.4") {
 		t.Fatal("同一 IP 的 advisory lock key 必须稳定")
@@ -540,7 +541,8 @@ func TestAdvisoryLockKeyAndTransactionalCount(t *testing.T) {
 	}
 }
 
-// M-010：探测按协议发不同鉴权头，真正调用也必须按协议拼 URL、构造请求体并解析输出。
+// M-010: the probe sends different auth headers per protocol; real calls must likewise build
+// the URL per protocol, construct the request body, and parse the output.
 func TestNormalizeProtocolAndEndpointHelpers(t *testing.T) {
 	for in, want := range map[string]string{
 		"":                 "openai",
@@ -590,7 +592,7 @@ func TestExtractChatTextByProtocol(t *testing.T) {
 	}
 }
 
-// M-010 真实闭环：探测侧必须按协议拼 /v1/models、/v1beta/models，不能只对齐鉴权头。
+// M-010 end-to-end: the probe must build /v1/models and /v1beta/models per protocol, not just align auth headers.
 func TestProbeLLMUsesProtocolModelURL(t *testing.T) {
 	cases := []struct {
 		protocol   string

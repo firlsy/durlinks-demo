@@ -9,7 +9,7 @@ import (
 	"unsafe"
 )
 
-// parentProcessID 取当前进程的父进程 PID（Windows 用 Toolhelp32 快照）。
+// parentProcessID returns the current process's parent PID (Windows uses a Toolhelp32 snapshot).
 func parentProcessID() (uint32, error) {
 	snap, err := syscall.CreateToolhelp32Snapshot(syscall.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
@@ -30,7 +30,8 @@ func parentProcessID() (uint32, error) {
 	}
 }
 
-// processAlive 用 SYNCHRONIZE 句柄判断进程是否还活着（不干扰目标进程）。
+// processAlive checks whether the process is still running via a SYNCHRONIZE handle
+// (without disturbing the target process).
 func processAlive(pid uint32) bool {
 	const synchronize = 0x00100000
 	h, err := syscall.OpenProcess(synchronize, false, pid)
@@ -38,13 +39,14 @@ func processAlive(pid uint32) bool {
 		return false
 	}
 	defer syscall.CloseHandle(h)
-	// WAIT_TIMEOUT = 0x102：句柄还没信号，说明进程仍在运行
+	// WAIT_TIMEOUT = 0x102: the handle is not signaled yet, meaning the process is still running
 	ev, _ := syscall.WaitForSingleObject(h, 0)
 	return ev == 0x102
 }
 
-// watchParent 盯住启动它的 cmd.exe：控制台窗口被关闭时 cmd 会先退出，
-// 服务在 1 秒内跟着退出。Windows 下"关窗口但进程留在后台"就是靠这个兜住的。
+// watchParent watches the cmd.exe that launched the service: when the console window is
+// closed, cmd exits first and the service follows within 1 second. This is what makes
+// "close the window but leave the process running in the background" possible on Windows.
 func watchParent(quit chan<- struct{}, logf func(string, ...any)) {
 	pid, err := parentProcessID()
 	if err != nil {

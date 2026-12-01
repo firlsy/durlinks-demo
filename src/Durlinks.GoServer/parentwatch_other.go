@@ -2,5 +2,6 @@
 
 package main
 
-// watchParent 仅在 Windows 需要（双击 start.bat 后关窗口要停服），其他平台由 systemd/终端负责。
+// watchParent is only needed on Windows (after double-clicking start.bat, closing the
+// window must stop the service); other platforms delegate to systemd/the terminal.
 func watchParent(quit chan<- struct{}, logf func(string, ...any)) {}

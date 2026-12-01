@@ -16,10 +16,10 @@ import (
 	"time"
 )
 
-// ======================= LLM 调用（OpenAI 兼容协议） =======================
+// ======================= LLM calls (OpenAI-compatible protocol) =======================
 
-// chatURL 把用户填的 endpoint 归一成 OpenAI chat/completions 地址。
-// 兼容三种填法：…/v1、…/v1/chat/completions、以及只填域名（自动补 /v1）。
+// chatURL normalizes a user-provided endpoint into an OpenAI chat/completions URL.
+// Supports three formats: …/v1, …/v1/chat/completions, and a bare domain (adds /v1 automatically).
 func chatURL(endpoint string) string {
 	e := strings.TrimSuffix(strings.TrimSpace(endpoint), "/")
 	low := strings.ToLower(e)
@@ -32,7 +32,7 @@ func chatURL(endpoint string) string {
 	return e + "/v1/chat/completions"
 }
 
-// anthropicMessagesURL 归一成 Anthropic Messages API 地址。
+// anthropicMessagesURL normalizes the endpoint into an Anthropic Messages API URL.
 func anthropicMessagesURL(endpoint string) string {
 	e := strings.TrimSuffix(strings.TrimSpace(endpoint), "/")
 	low := strings.ToLower(e)
@@ -45,7 +45,7 @@ func anthropicMessagesURL(endpoint string) string {
 	return e + "/v1/messages"
 }
 
-// geminiGenerateURL 归一成 Gemini generateContent 地址。
+// geminiGenerateURL normalizes the endpoint into a Gemini generateContent URL.
 func geminiGenerateURL(endpoint, model string) string {
 	e := strings.TrimSuffix(strings.TrimSpace(endpoint), "/")
 	low := strings.ToLower(e)
@@ -61,7 +61,7 @@ func geminiGenerateURL(endpoint, model string) string {
 	return e + "/v1beta/models/" + url.PathEscape(model) + ":generateContent"
 }
 
-// responsesURL 归一成 OpenAI Responses API 地址。
+// responsesURL normalizes the endpoint into an OpenAI Responses API URL.
 func responsesURL(endpoint string) string {
 	e := strings.TrimSuffix(strings.TrimSpace(endpoint), "/")
 	low := strings.ToLower(e)
@@ -103,8 +103,9 @@ type chatResponse struct {
 	} `json:"candidates"`
 }
 
-// extractChatText 按协议解析模型输出；探测接口按协议发不同鉴权头，
-// 真正调用也必须按协议解析，否则 Anthropic/Gemini 会“测通但用不了”。
+// extractChatText parses model output according to the protocol; the probe sends
+// different auth headers per protocol, and real calls must parse by protocol too,
+// otherwise Anthropic/Gemini end up "passing the probe test but failing actual use".
 func extractChatText(payload []byte, protocol string) (string, error) {
 	var parsed chatResponse
 	if err := json.Unmarshal(payload, &parsed); err != nil {
@@ -142,7 +143,8 @@ func extractChatText(payload []byte, protocol string) (string, error) {
 	return "", fmt.Errorf("模型没有返回内容")
 }
 
-// llmThrottle 全局最小请求间隔，避免批量补料以最大并发猛打 LLM API 耗尽额度。
+// llmThrottle enforces the global minimum request interval, preventing batch
+// enrichment from hammering the LLM API at maximum concurrency and exhausting the quota.
 var llmThrottle struct {
 	mu     sync.Mutex
 	lastAt time.Time
@@ -156,13 +158,14 @@ func (a *App) throttleLLM(ctx context.Context) error {
 	if minInterval <= 0 {
 		return nil
 	}
-	// 锁内只计算本次应等待到的时间点，绝不在持锁时 sleep，
-	// 避免单个长等待阻塞所有 LLM 请求。
+	// Inside the lock, only compute the wait deadline for this request; never
+	// sleep while holding the lock, so a single long wait doesn't block all LLM requests.
 	llmThrottle.mu.Lock()
 	now := time.Now()
 	var wait time.Duration
-	// lastAt 是零值时说明服务刚起来：首个请求直接放行（不能因为"上次调用在公元 1 年"
-	// 就算出一个负数等待，那样节流会永远不生效）。
+	// A zero lastAt means the service just started: let the first request through
+	// directly (otherwise "last call in year 1 AD" yields a negative wait, and
+	// throttling would never take effect).
 	if !llmThrottle.lastAt.IsZero() {
 		wait = minInterval - now.Sub(llmThrottle.lastAt)
 		if wait < 0 {
@@ -183,9 +186,10 @@ func (a *App) throttleLLM(ctx context.Context) error {
 	return nil
 }
 
-// callChat 发一次 chat 请求，返回模型输出的原文。
-// 探测（probeLLM）按协议使用不同鉴权头，这里必须构造同样协议格式的请求，
-// 否则 Anthropic / Gemini / OpenAI Responses 会“测试通过、实际调用失败”。
+// callChat sends a single chat request and returns the raw model output.
+// The probe (probeLLM) uses different auth headers per protocol, so the request
+// here must be built in the same protocol format, otherwise Anthropic / Gemini /
+// OpenAI Responses end up "passing the test but failing the actual call".
 func (a *App) callChat(ctx context.Context, cfg *LlmConfig, systemPrompt, userPrompt string, maxTokens int) (string, error) {
 	if cfg == nil {
 		return "", fmt.Errorf("未配置 LLM")
@@ -243,7 +247,7 @@ func (a *App) callChat(ctx context.Context, cfg *LlmConfig, systemPrompt, userPr
 			"messages":    []map[string]string{{"role": "system", "content": systemPrompt}, {"role": "user", "content": userPrompt}},
 			"temperature": 0.3,
 			"max_tokens":  maxTokens,
-			// 多数兼容站支持 JSON 模式；不支持时会忽略该字段
+			// Most compatible endpoints support JSON mode; those that don't simply ignore this field
 			"response_format": map[string]string{"type": "json_object"},
 		}
 	}
@@ -271,7 +275,7 @@ func (a *App) callChat(ctx context.Context, cfg *LlmConfig, systemPrompt, userPr
 	return extractChatText(payload, protocol)
 }
 
-// extractJSONBlock 兼容 ```json 包裹与前后夹带说明文字。
+// extractJSONBlock handles ```json wrapping as well as surrounding explanatory text.
 func extractJSONBlock(text string) string {
 	s := strings.TrimSpace(text)
 	if i := strings.Index(s, "```"); i >= 0 {
@@ -298,10 +302,10 @@ type enrichResult struct {
 
 var (
 	tagBareVersionRE = regexp.MustCompile(`^(?:\d+(?:\.\d+)*|版本\d+(?:\.\d+)*)$`)
-	// 组织名、站点名、状态词都不适合做内容标签；它们的存在会让标签库迅速膨胀。
+	// Organization names, site names, and status words don't make good content tags; keeping them would bloat the tag library.
 	tagNoiseRE   = regexp.MustCompile(`(?i)(基金会|社区|有限公司|股份|科技|软件|ltd|inc|llc|gmbh|co\.?kg|corporation|company|team|project|foundation|systems|solutions|official|官方|https?|www\.|镜像站|镜像源|下载站)`)
 	tagGenericRE = regexp.MustCompile(`(?i)^(下载|镜像|镜像站|官网|普通网址|网址|链接|网络|repo|org|com|net|html|iso|img|vhd|qcow2|下载镜像|安装镜像|系统安装镜像|启动安装镜像|云服务器镜像|最新|稳定版|正式版|滚动版|有效|待验证|已归档|需授权|常用|linux发行版|linux 发行版|dvd)$`)
-	// 把长期积累的同义/带组织后缀标签收敛到统一名称。
+	// Collapse long-accumulated synonyms/organization-suffixed tags into canonical names.
 	tagCanonical = map[string]string{
 		"arm64": "aarch64", "amd64": "x86_64", "x64": "x86_64", "x86-64": "x86_64",
 		"debianproject（spi）": "Debian", "debianproject(spi)": "Debian",
@@ -336,8 +340,9 @@ var (
 	}
 )
 
-// cleanTag 先做规范名映射，再做空白/标点清理；映射必须在噪声过滤之前，
-// 否则「ArchLinux社区」这类标签会被整条丢弃，而不是收敛成「Arch Linux」。
+// cleanTag applies canonical-name mapping first, then whitespace/punctuation cleanup;
+// the mapping must run before noise filtering, otherwise tags like "ArchLinux社区"
+// would be dropped entirely instead of converging to "Arch Linux".
 func cleanTag(raw string) string {
 	name := strings.TrimSpace(raw)
 	name = strings.Trim(name, `"'“”‘’[](){}，,。;；:：`)
@@ -351,7 +356,8 @@ func cleanTag(raw string) string {
 	return name
 }
 
-// normalizeTag 判断一个标签是否应该进入标签库，并返回规范名；返回空表示丢弃。
+// normalizeTag decides whether a tag should enter the tag library and returns its
+// canonical name; an empty return means discard.
 func normalizeTag(raw string) string {
 	name := cleanTag(raw)
 	if name == "" {
@@ -366,13 +372,15 @@ func normalizeTag(raw string) string {
 	return name
 }
 
-// tagWorkflowKeep 是人工维护的状态标签，不属于 LLM 内容标签；整理历史标签时必须保留。
+// tagWorkflowKeep holds manually maintained status tags, which are not LLM content
+// tags; they must be preserved when tidying up historical tags.
 var tagWorkflowKeep = map[string]bool{
 	"待验证": true, "稳定版": true, "已归档": true, "有效": true,
 	"需授权": true, "正式版": true, "滚动版": true, "最新": true, "常用": true, "商业版": true,
 }
 
-// normalizeExistingTag 与 normalizeTag 的区别：保留人工状态标签，不把它们当成噪声删除。
+// normalizeExistingTag differs from normalizeTag: it keeps manually maintained
+// status tags instead of treating them as noise and deleting them.
 func normalizeExistingTag(raw string) string {
 	name := strings.TrimSpace(raw)
 	if tagWorkflowKeep[strings.ToLower(name)] {
@@ -381,7 +389,7 @@ func normalizeExistingTag(raw string) string {
 	return normalizeTag(raw)
 }
 
-// normalizeTags 把模型给出的标签收敛成少量、规范、互不包含的标签。
+// normalizeTags converges model-produced tags into a small set of canonical, non-nested tags.
 func normalizeTags(raw []string, max int) []string {
 	type candidate struct {
 		name string
@@ -402,7 +410,7 @@ func normalizeTags(raw []string, max int) []string {
 		candidates = append(candidates, candidate{name: name, key: key})
 	}
 
-	// 互相包含的标签只留更具体的一个：AlmaLinux + AlmaLinux 10 => AlmaLinux 10。
+	// For mutually nested tags keep only the more specific one: AlmaLinux + AlmaLinux 10 => AlmaLinux 10.
 	kept := make([]candidate, 0, len(candidates))
 	for i, c := range candidates {
 		redundant := false
@@ -429,7 +437,7 @@ func normalizeTags(raw []string, max int) []string {
 	return out
 }
 
-// enrichOne 为单条链接生成标签与摘要。
+// enrichOne generates tags and a summary for a single link.
 func (a *App) enrichOne(ctx context.Context, cfg *LlmConfig, title, linkURL, remark string) (enrichResult, error) {
 	schema := `{"tags":["标签1","标签2","标签3"],"summary":"一句话摘要"}`
 	prompt := "请依据【名称】和【链接指向的实际内容】为这条下载链接生成标签与摘要。\n" +
@@ -437,7 +445,9 @@ func (a *App) enrichOne(ctx context.Context, cfg *LlmConfig, title, linkURL, rem
 		"1. 最多4个短标签，只描述资源本身：项目/发行版名（AlmaLinux、Debian、Windows、Chrome）、大版本（AlmaLinux 10，禁止单独写 10）、架构（x86_64、aarch64）、镜像或安装包类型（DVD ISO、Netinst ISO、Minimal ISO、QCOW2、VHD）。\n" +
 		"2. 不要输出公司名、基金会、社区、项目组、域名、镜像站名、状态词（稳定/最新/待验证/有效/归档）、孤立数字或泛词（下载、镜像、官网、Linux发行版）。\n" +
 		"3. 名称优先，链接只用于补充确认版本、架构和镜像形态；两者不一致时以名称为准。\n" +
-		"4. 标签之间不要互相包含，同类只保留最具体的一个。\n" +
+		"4. 你无法访问互联网，也拿不到链接的网页内容；请只依据名称、备注与域名本身推断，宁可概括也不要臆造细节。\n" +
+		"5. 摘要禁止出现「无法确认」「无法识别」「未知」等推辞措辞；确实信息不足时，就说明这是名称所述项目的官方站点或资源页。\n" +
+		"6. 标签之间不要互相包含，同类只保留最具体的一个。\n" +
 		"摘要：不超过40字，说明这是什么资源，尽量包含项目名、版本、架构或镜像类型中可确认的信息。\n" +
 		"只输出 JSON：" + schema + "\n\n名称：" + title + "\n链接：" + linkURL + "\n备注：" + remark
 
@@ -458,7 +468,7 @@ func (a *App) enrichOne(ctx context.Context, cfg *LlmConfig, title, linkURL, rem
 	}, nil
 }
 
-// defaultLLMConfig 取默认可用配置：优先 IsDefault，其次最早创建。
+// defaultLLMConfig returns the default usable config: prefer IsDefault, then earliest created.
 func (a *App) defaultLLMConfig() (*LlmConfig, error) {
 	list, err := a.queryLlmConfigs(` WHERE "IsConfigured" = ` + a.db.True() + ` ORDER BY "IsDefault" DESC, "Id" LIMIT 1`)
 	if err != nil {
@@ -470,9 +480,10 @@ func (a *App) defaultLLMConfig() (*LlmConfig, error) {
 	return &list[0], nil
 }
 
-// applyEnrich 把补料结果写回链接（标签只增不删）。
-// overwriteSummary 控制是否覆盖已有摘要：用户主动单条补料/批量 all 为 true；
-// 批量 missing 必须为 false，否则会静默覆盖用户手写的摘要（数据丢失）。
+// applyEnrich writes enrichment results back to a link (tags are only added, never removed).
+// overwriteSummary controls whether an existing summary is overwritten: true for
+// user-initiated single enrichment and batch mode "all"; batch mode "missing" must
+// pass false, otherwise user-written summaries would be silently overwritten (data loss).
 func (a *App) applyEnrich(linkID int, r enrichResult, overwriteSummary bool) error {
 	tx, err := a.db.sql.Begin()
 	if err != nil {
@@ -483,14 +494,14 @@ func (a *App) applyEnrich(linkID int, r enrichResult, overwriteSummary bool) err
 	if r.Summary != "" {
 		summarySQL := `UPDATE "Links" SET "Summary" = ? WHERE "Id" = ?`
 		if !overwriteSummary {
-			// 仅当原摘要为空时才写入，绝不触碰用户手写内容
+			// Only write when the original summary is empty; never touch user-written content
 			summarySQL = `UPDATE "Links" SET "Summary" = ? WHERE "Id" = ? AND COALESCE("Summary",'') = '' AND "IsDeleted" = ` + a.db.False()
 		}
 		if _, err := tx.Exec(a.db.Rebind(summarySQL), r.Summary, linkID); err != nil {
 			return err
 		}
 	}
-	// 已有关联标签先查出来，避免重复插入撞复合主键
+	// Query existing linked tags first to avoid duplicate inserts hitting the composite primary key
 	existing := map[string]bool{}
 	rows, err := tx.Query(a.db.Rebind(`SELECT tg."Name" FROM "LinkTags" lt JOIN "Tags" tg ON tg."Id"=lt."TagId" WHERE lt."LinkId" = ?`), linkID)
 	if err != nil {
@@ -571,7 +582,7 @@ func (a *App) handleEnrich(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"tags": result.Tags, "summary": result.Summary})
 }
 
-// ======================= 批量补料（后台任务） =======================
+// ======================= Batch enrichment (background task) =======================
 
 type batchEnricher struct {
 	mu         sync.Mutex
@@ -614,7 +625,7 @@ func (b *batchEnricher) requestCancel() bool {
 	b.status.CancelRequested = true
 	b.status.Message = "正在取消…"
 	if b.cancelFn != nil {
-		b.cancelFn() // 立即中断在途 LLM HTTP 请求
+		b.cancelFn() // Immediately abort in-flight LLM HTTP requests
 	}
 	return true
 }
@@ -665,7 +676,7 @@ func (a *App) handleStartBatchEnrich(w http.ResponseWriter, r *http.Request) {
 	}
 	concurrency = clamp(concurrency, 1, 8)
 
-	// 表格勾选优先：只补选中的 ID，忽略「条数」上限
+	// Table selection takes priority: only enrich selected IDs, ignore the "count" limit
 	var linkIDs []int
 	seen := make(map[int]bool, len(req.LinkIDs))
 	for _, id := range req.LinkIDs {
@@ -708,7 +719,8 @@ func (a *App) handleStartBatchEnrich(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"started": true, "status": globalBatch.snapshot()})
 }
 
-// runBatchEnrich 拉取候选链接后按并发度消费。linkIDs 非空时只处理表格勾选的链接。
+// runBatchEnrich fetches candidate links and consumes them at the given concurrency.
+// When linkIDs is non-empty, only links selected in the table are processed.
 func (a *App) runBatchEnrich(ctx context.Context, cfg *LlmConfig, mode string, limit, concurrency, libraryID int, linkIDs []int) {
 	cond := `"IsDeleted" = ` + a.db.False()
 	args := make([]any, 0, len(linkIDs)+1)
@@ -724,12 +736,12 @@ func (a *App) runBatchEnrich(ctx context.Context, cfg *LlmConfig, mode string, l
 		cond += ` AND "Id" IN (` + strings.Join(marks, ",") + `)`
 	}
 	if mode == "missing" {
-		// 摘要为空 或 没有任何标签
+		// Empty summary OR no tags at all
 		cond += ` AND (COALESCE("Summary",'') = '' OR NOT EXISTS (SELECT 1 FROM "LinkTags" lt WHERE lt."LinkId" = "Links"."Id"))`
 	}
 	queryLimit := limit
 	if len(linkIDs) > 0 {
-		queryLimit = len(linkIDs) // 勾选模式不受「条数」输入限制
+		queryLimit = len(linkIDs) // Selection mode is not limited by the "count" input
 	}
 	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id" FROM "Links" WHERE `+cond+` ORDER BY "SortOrder","Id" LIMIT ?`), append(args, queryLimit)...)
 	if err != nil {
@@ -750,7 +762,7 @@ func (a *App) runBatchEnrich(ctx context.Context, cfg *LlmConfig, mode string, l
 	}
 	rows.Close()
 
-	// 勾选模式按用户勾选顺序处理，便于进度与选择一一对应
+	// In selection mode, process links in the user's selection order so progress maps to the selection one-to-one
 	if len(linkIDs) > 0 {
 		order := make(map[int]int, len(linkIDs))
 		for i, id := range linkIDs {
@@ -780,8 +792,9 @@ func (a *App) runBatchEnrich(ctx context.Context, cfg *LlmConfig, mode string, l
 		go func() {
 			defer wg.Done()
 			for id := range jobs {
-				// ctx 被取消（用户点取消）时立刻收工；只靠 isCancelled 会在
-				// 生产者已经阻塞在 jobs <- id 上时把所有接收者撤走，任务永久卡住
+				// Finish immediately when ctx is cancelled (user clicks cancel); relying only
+				// on isCancelled would withdraw all receivers while the producer is blocked
+				// on jobs <- id, leaving the task permanently stuck
 				if ctx.Err() != nil || globalBatch.isCancelled() {
 					return
 				}
@@ -808,7 +821,7 @@ func (a *App) runBatchEnrich(ctx context.Context, cfg *LlmConfig, mode string, l
 					})
 					continue
 				}
-				// mode=all 才覆盖摘要；mode=missing 只填空缺，保护用户手写内容
+				// Only mode=all overwrites summaries; mode=missing fills gaps only, protecting user-written content
 				aerr := a.applyEnrich(id, res, mode == "all")
 				globalBatch.update(func(s *BatchEnrichStatus) {
 					s.Processed++
@@ -824,8 +837,9 @@ func (a *App) runBatchEnrich(ctx context.Context, cfg *LlmConfig, mode string, l
 			}
 		}()
 	}
-	// 生产者必须可被取消，否则 worker 全退后 jobs <- id 会永久阻塞，
-	// close(jobs)/wg.Wait()/状态收尾都不执行，任务就一直显示"运行中"
+	// The producer must be cancellable, otherwise after all workers exit, jobs <- id
+	// blocks forever, close(jobs)/wg.Wait()/status finalization never run, and the
+	// task keeps showing "running"
 sendLoop:
 	for _, id := range ids {
 		select {

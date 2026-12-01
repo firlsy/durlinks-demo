@@ -1,6 +1,6 @@
-# Durlinks Go 版本地/单机 Compose：SQLite 零依赖
-# 用法：docker compose -f deploy/docker-compose.yml up -d --build
-# 端口：8789 用户端（免登录） / 8788 管理端
+# Durlinks Go edition, local/single-host Compose: SQLite, zero dependencies
+# Usage: docker compose -f deploy/docker-compose.yml up -d --build
+# Ports: 8789 public (no login) / 8788 admin
 name: durlinks
 
 services:
@@ -11,8 +11,8 @@ services:
     container_name: durlinks
     environment:
       DURLINKS_HOST: "0.0.0.0"
-      # 必填：JWT 密钥至少 32 位，占位符会被服务端拒绝
-      DURLINKS_JWT_SECRET: "${JWT_SECRET:?请先 export JWT_SECRET=\"$(openssl rand -base64 48)\" 或写进 deploy/.env}"
+      # Required: JWT secret with at least 32 chars; placeholders are rejected by the server
+      DURLINKS_JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET first: export JWT_SECRET=\"$(openssl rand -base64 48)\" or put it in deploy/.env}"
       TZ: Asia/Shanghai
     volumes:
       - ../data:/app/data

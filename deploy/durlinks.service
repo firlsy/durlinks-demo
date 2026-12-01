@@ -5,20 +5,20 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# 按实际部署目录修改
+# Adjust to the actual deployment directory
 WorkingDirectory=/opt/durlinks/app
 ExecStart=/opt/durlinks/app/durlinks-server
-# 可选：预置首次初始化的管理员口令（不设则随机生成，写入数据目录 admin-initial-password.txt）
+# Optional: preset the initial admin password for first-time initialization (if unset, one is generated randomly and written to admin-initial-password.txt in the data directory)
 # Environment=DURLINKS_ADMIN_PASSWORD=change-me-now
-# 挂在 HTTPS 反代后面时打开这两项：信任 X-Forwarded-Proto，并给登录 cookie 加 Secure
+# Enable these two when running behind an HTTPS reverse proxy: trust X-Forwarded-Proto and mark the login cookie Secure
 # Environment=DURLINKS_BEHIND_PROXY=1
 # Environment=DURLINKS_COOKIE_SECURE=1
-# 生产建议显式指定 JWT 密钥（≥32 位）；不设则首次启动生成到 appsettings.json
-# Environment=DURLINKS_JWT_SECRET=请替换为32位以上随机串
+# In production, set the JWT secret explicitly (>= 32 chars); if unset, one is generated into appsettings.json on first start
+# Environment=DURLINKS_JWT_SECRET=replace-with-a-random-string-of-32-plus-chars
 Restart=always
 RestartSec=3
 LimitNOFILE=65535
-# 让服务跑在普通用户下（先 useradd -r -s /sbin/nologin durlinks）
+# Run the service under a regular user (create it first: useradd -r -s /sbin/nologin durlinks)
 User=durlinks
 Group=durlinks
 NoNewPrivileges=true

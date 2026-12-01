@@ -16,30 +16,30 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
-// 导入模板随二进制内置：单文件部署不再需要额外携带 xlsx。
+// The import template is embedded in the binary: single-file deployment no longer needs to carry the xlsx.
 //
 //go:embed templates/import-template.xlsx
 var importTemplateXLSX []byte
 
 const (
 	xlsxContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-	// 同时给 ASCII 回退名与 RFC 5987 中文名，浏览器保存为「导入模板.xlsx」
+	// Provide both an ASCII fallback name and an RFC 5987 Chinese name, so browsers save it as "导入模板.xlsx"
 	xlsxAttachment = `attachment; filename="import-template.xlsx"; filename*=UTF-8''%E5%AF%BC%E5%85%A5%E6%A8%A1%E6%9D%BF.xlsx`
 )
 
-// ======================= Excel 解析（等价 ExcelImportService） =======================
+// ======================= Excel parsing (equivalent of ExcelImportService) =======================
 
 type xlsxRow map[string]string
 
 var tagSeparators = []string{";", "；", ",", "，"}
 
-// trimCell 去空白并限制单元格字符数，防止超长字符串耗尽内存。
+// trimCell trims whitespace and caps cell character count, preventing oversized strings from exhausting memory.
 func trimCell(s string) string {
 	s = strings.TrimSpace(s)
 	if len(s) <= maxXlsxCellRunes {
 		return s
 	}
-	// 按 rune 截断，避免切断 UTF-8 多字节字符
+	// Truncate by rune to avoid cutting UTF-8 multi-byte characters in half
 	r := []rune(s)
 	if len(r) > maxXlsxCellRunes {
 		r = r[:maxXlsxCellRunes]
@@ -47,17 +47,17 @@ func trimCell(s string) string {
 	return strings.TrimSpace(string(r))
 }
 
-// 解压炸弹防护：xlsx 是 zip 包，压缩后几 MB 可膨胀到数 GB。
-// 上传体积上限 64MB，这里把解压总量压到 128MB、单表 XML 内存上限 16MB。
+// Zip-bomb protection: xlsx is a zip archive; a few MB compressed can expand to several GB.
+// Upload size limit is 64MB; here total unzip size is capped at 128MB and per-sheet XML memory at 16MB.
 const (
-	maxXlsxRows       = 50000 // 单次导入最大数据行
-	maxXlsxCols       = 200   // 最大列数
-	maxXlsxCellRunes  = 32767 // 单单元格最大字符数（Excel 原生上限）
+	maxXlsxRows       = 50000 // Max data rows per import
+	maxXlsxCols       = 200   // Max column count
+	maxXlsxCellRunes  = 32767 // Max characters per cell (Excel native limit)
 	maxXlsxUnzipBytes = 128 << 20
 	maxXlsxXMLBytes   = 16 << 20
 )
 
-// parseXlsx 读取工作簿：优先选名称含「导入」的工作表，首行作表头。
+// parseXlsx reads the workbook: prefers a sheet whose name contains "导入", with the first row as header.
 func parseXlsx(r io.Reader) ([]xlsxRow, error) {
 	f, err := excelize.OpenReader(r, excelize.Options{
 		UnzipSizeLimit:    maxXlsxUnzipBytes,
@@ -95,7 +95,7 @@ func parseXlsx(r io.Reader) ([]xlsxRow, error) {
 		if err != nil {
 			continue
 		}
-		// 列数上限：防止超宽表头耗尽内存
+		// Column count cap: prevent overly wide headers from exhausting memory
 		if len(cols) > maxXlsxCols {
 			cols = cols[:maxXlsxCols]
 		}
@@ -127,7 +127,7 @@ func parseXlsx(r io.Reader) ([]xlsxRow, error) {
 		if empty {
 			continue
 		}
-		// 行数上限前置：先判断再 append，避免多分配一行
+		// Row limit checked up front: test before appending to avoid one extra allocation
 		if len(out) >= maxXlsxRows {
 			return out, fmt.Errorf("数据行超过 %d，请拆分后再导入", maxXlsxRows)
 		}
@@ -157,7 +157,7 @@ type parsedLink struct {
 	Tags []string
 }
 
-// mapXlsxRow 按列名映射 Excel 单元格。
+// mapXlsxRow maps Excel cells by column name.
 func mapXlsxRow(cells xlsxRow, rowNo, sortOrder int, warnings *[]string) *parsedLink {
 	get := func(name string) string {
 		for k, v := range cells {
@@ -174,7 +174,7 @@ func mapXlsxRow(cells xlsxRow, rowNo, sortOrder int, warnings *[]string) *parsed
 	}
 	l := &parsedLink{
 		SortOrder:   sortOrder,
-		LinkType:    nz(get("链接形式"), "官网/普通网址"),
+		LinkType:    nz(get("链接形式"), "普通网址"),
 		GroupName:   nz(get("分类"), "未分类"),
 		Title:       nz(title, nz(url, "(未命名)")),
 		URL:         url,
@@ -190,7 +190,8 @@ func mapXlsxRow(cells xlsxRow, rowNo, sortOrder int, warnings *[]string) *parsed
 			l.SortOrder = n
 		}
 	}
-	// 导出包带「添加时间」列，导入时按原时间回填；没有该列或解析不了才用入库时刻。
+	// Export packages carry a "添加时间" column; on import, refill with the original time.
+	// Only fall back to the insert time when the column is missing or unparseable.
 	if raw := get("添加时间"); raw != "" {
 		if t := parseExcelTime(raw); !t.IsZero() {
 			l.CreatedAt = t
@@ -257,17 +258,19 @@ func splitMulti(s string, seps []string) []string {
 	return out
 }
 
-// parseExcelTime 支持 Excel 序列号与常见日期格式；表格时间是北京时间，按 +08:00 解释。
+// parseExcelTime supports Excel serial numbers and common date formats; sheet times
+// are in Beijing time and interpreted as +08:00.
 func parseExcelTime(raw string) time.Time {
 	raw = strings.TrimSpace(raw)
 	if serial, err := strconv.ParseFloat(raw, 64); err == nil && serial > 20000 && serial < 80000 {
-		// Excel 序列号 → 时间（1900 日期系统）
+		// Excel serial number → time (1900 date system)
 		base := time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC)
 		t := base.Add(time.Duration(serial*24) * time.Hour)
 		return t.Add(-8 * time.Hour)
 	}
-	// 导出格式是 UTC 的 RFC3339（带毫秒）：Z 在自定义 layout 里只是普通字符，
-	// 用 ParseInLocation 会按北京时间解释，往返一次时间就偏了 8 小时。
+	// The export format is UTC RFC3339 (with milliseconds): in a custom layout "Z" is just
+	// an ordinary character, and ParseInLocation would interpret it as Beijing time, shifting
+	// the round-tripped time by 8 hours.
 	if strings.HasSuffix(raw, "Z") || strings.Contains(raw, "+") {
 		if t, err := time.Parse(time.RFC3339, raw); err == nil {
 			return t.UTC()
@@ -284,20 +287,22 @@ func parseExcelTime(raw string) time.Time {
 	return time.Time{}
 }
 
-// ======================= 导入（同步 + 后台任务） =======================
+// ======================= Import (synchronous + background job) =======================
 
-// importMu 保证同一时刻只有一个导入在执行。去重依赖开头的 seen 快照，
-// 若两个导入并发，各自看到旧的 seen 会插入重复的 URL（TOCTOU）。
+// importMu ensures only one import runs at a time. Deduplication depends on the
+// seen snapshot taken at the start; with two concurrent imports each seeing a stale
+// snapshot, duplicate URLs would be inserted (TOCTOU).
 var importMu sync.Mutex
 
-// importParsedLinks 把解析结果写入目标库；按 URL 去重，批量提交。
+// importParsedLinks writes parsed results into the target library; deduplicates by URL and commits in batches.
 func (a *App) importParsedLinks(links []*parsedLink, libraryID int, source ImportSource, progress func(processed, imported, skipped, failed int), cancelled func() bool) (imported, skipped, failed int) {
 	importMu.Lock()
 	defer importMu.Unlock()
 
 	seen := map[string]bool{}
-	// 加载已有 URL 快照：查询中途失败必须中止导入。
-	// 之前忽略了 err 与 rows.Err()，拿到半份快照就继续跑，会把已存在的链接重复导入。
+	// Load an existing URL snapshot: a mid-query failure must abort the import.
+	// Previously err and rows.Err() were ignored; continuing with a partial snapshot
+	// re-imported links that already existed.
 	if rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Url" FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "LibraryId" = ?`), libraryID); err != nil {
 		failed = len(links)
 		if progress != nil {
@@ -330,7 +335,7 @@ func (a *App) importParsedLinks(links []*parsedLink, libraryID int, source Impor
 		key string
 	}
 	var pending []pendingItem
-	// batchSeen 只负责本批内去重；真正入库后才写进 seen。
+	// batchSeen only deduplicates within the current batch; entries enter seen only after a real commit.
 	batchSeen := map[string]bool{}
 	flush := func() {
 		if len(pending) == 0 {
@@ -342,13 +347,13 @@ func (a *App) importParsedLinks(links []*parsedLink, libraryID int, source Impor
 			pending, batchSeen = nil, map[string]bool{}
 			return
 		}
-		// panic 时回滚，避免 SQLite 单连接被永久占用导致后续请求全部挂死
+		// Roll back on panic so a SQLite single connection isn't held forever, hanging all later requests
 		defer tx.Rollback()
 		committed := 0
 		committedKeys := []string{}
 		for idx, item := range pending {
 			pl := item.pl
-			// 每条一个 SAVEPOINT：任一步失败就回滚该条，避免留下无标签/无附属数据的半成品链接
+			// One SAVEPOINT per row: roll back that row on any failure, avoiding half-built links missing tags/sub-links
 			sp := fmt.Sprintf("sp_import_%d", idx)
 			if _, err := tx.Exec(`SAVEPOINT ` + sp); err != nil {
 				failed++
@@ -402,13 +407,14 @@ func (a *App) importParsedLinks(links []*parsedLink, libraryID int, source Impor
 			}
 		}
 		if err := tx.Commit(); err != nil {
-			// 本批 committed 从未计入 imported，不能扣减之前批次已成功导入的数量
+			// This batch's committed rows were never counted in imported; don't subtract from earlier batches' successes
 			failed += committed
 		} else {
 			imported += committed
-			// 关键：只有整批提交成功后才登记 URL。
-			// 之前在入 pending 时就写 seen，一旦 SAVEPOINT 回滚或 Commit 失败，
-			// 链接一条没进库，后面同 URL 的行却全被当作「仓库里已有」跳过。
+			// Key point: register URLs only after the whole batch commits successfully.
+			// Previously seen was written when entering pending; if a SAVEPOINT rolled
+			// back or Commit failed, no links entered the DB while later rows with the
+			// same URL were all skipped as "already in the repository".
 			for _, k := range committedKeys {
 				seen[k] = true
 			}
@@ -421,8 +427,8 @@ func (a *App) importParsedLinks(links []*parsedLink, libraryID int, source Impor
 			break
 		}
 		processed++
-		// Excel 里同样可能有 javascript:/data: 之类的脏链接，导入阶段就挡掉。
-		// 「链接」列允许多行，必须逐行检查；附属链接同样逐条检查。
+		// Excel can also contain dirty links like javascript:/data:; block them at import time.
+		// The "链接" column allows multiple lines, so each line must be checked; sub-links likewise.
 		safeURL, err := sanitizeMultilineURL(pl.URL)
 		if err != nil {
 			failed++
@@ -470,7 +476,7 @@ func (a *App) importParsedLinks(links []*parsedLink, libraryID int, source Impor
 }
 
 // handleImportTemplate GET /api/admin/import/template
-// 磁盘上的同名模板优先（方便替换自定义模板），没有则回落到二进制内置的模板。
+// A same-named template on disk takes priority (easy to swap in a custom template); otherwise fall back to the embedded one.
 func (a *App) handleImportTemplate(w http.ResponseWriter, r *http.Request) {
 	candidates := []string{
 		filepath.Join(a.baseDir, "templates", "导入模板.xlsx"),
@@ -494,8 +500,8 @@ func (a *App) handleImportTemplate(w http.ResponseWriter, r *http.Request) {
 }
 
 func readUpload(w http.ResponseWriter, r *http.Request, maxBytes int64) (multipart.File, *multipart.FileHeader, error) {
-	// ParseMultipartForm 的 maxBytes 只是"超过多少写入磁盘"的内存阈值，不是总量上限。
-	// 用 MaxBytesReader 限制整个请求体，避免超大 body 先把临时目录写满。
+	// ParseMultipartForm's maxBytes is only the memory threshold for "spill to disk beyond this", not a total limit.
+	// Use MaxBytesReader to cap the whole request body so an oversized body can't fill the temp directory first.
 	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	if err := r.ParseMultipartForm(4 << 20); err != nil {
 		return nil, nil, err
@@ -504,7 +510,7 @@ func readUpload(w http.ResponseWriter, r *http.Request, maxBytes int64) (multipa
 	return file, header, err
 }
 
-// handleImportExcel POST /api/admin/import/excel?libraryId=（≤10MB 同步导入）
+// handleImportExcel POST /api/admin/import/excel?libraryId= (≤10MB synchronous import)
 func (a *App) handleImportExcel(w http.ResponseWriter, r *http.Request) {
 	file, header, err := readUpload(w, r, 16<<20)
 	if err != nil {
@@ -547,7 +553,7 @@ func (a *App) handleImportExcel(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"imported": imported, "skipped": skipped, "failed": failed, "message": msg})
 }
 
-// ---------- 后台任务（大表） ----------
+// ---------- Background job (large sheets) ----------
 
 type importJob struct {
 	mu     sync.Mutex
@@ -697,7 +703,7 @@ func (a *App) handleStartExcelImport(w http.ResponseWriter, r *http.Request) {
 			s.Imported = imported
 			s.Skipped = skipped
 			s.Failed = failed
-			// 取消时不要用总行数覆盖已处理数，否则进度会显示成"全部处理完"
+			// On cancel, don't overwrite processed count with total rows, or progress would show "all processed"
 			if !s.CancelRequested {
 				s.Processed = len(parsed)
 			}
@@ -727,8 +733,8 @@ func (a *App) handleCancelExcelImport(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"cancelling": true})
 }
 
-// excelSafe 防公式注入：以 = + - @ 或制表/回车开头的字符串，Excel 会当公式执行。
-// 前面加一个单引号，Excel 会强制作文本显示。
+// excelSafe guards against formula injection: strings starting with = + - @ or tab/CR
+// are executed as formulas by Excel. Prefixing a single quote forces text display.
 func excelSafe(v any) any {
 	s, ok := v.(string)
 	if !ok {
@@ -744,7 +750,7 @@ func excelSafe(v any) any {
 	return s
 }
 
-// collectAllLinks 分页拉取全量链接（导出与数据包共用）。
+// collectAllLinks fetches all links with pagination (shared by export and data packages).
 func (a *App) collectAllLinks(limit int, libraryID *int) ([]LinkDto, error) {
 	if limit <= 0 || limit > 200000 {
 		limit = 200000
@@ -768,13 +774,13 @@ func (a *App) collectAllLinks(limit int, libraryID *int) ([]LinkDto, error) {
 	return items, nil
 }
 
-// buildLinksXLSX 生成导入模板同结构的 xlsx（14 列，可直接再次导入）。
+// buildLinksXLSX builds an xlsx with the same structure as the import template (14 columns, re-importable).
 func (a *App) buildLinksXLSX(items []LinkDto) ([]byte, error) {
 	f := excelize.NewFile()
 	sheet := "链接"
 	idx, _ := f.NewSheet(sheet)
 	f.SetActiveSheet(idx)
-	// excelize.NewFile 默认带一个空 Sheet1，不删的话用户打开先看到一张空表
+	// excelize.NewFile ships with an empty Sheet1 by default; without deleting it, users see an empty sheet first
 	_ = f.DeleteSheet("Sheet1")
 	headers := []string{"序号", "链接形式", "分类", "名称", "链接", "附属链接", "提取码", "网盘过期时间", "平台", "版本", "备注", "AI摘要", "标签", "添加时间"}
 	for i, h := range headers {
@@ -802,7 +808,7 @@ func (a *App) buildLinksXLSX(items []LinkDto) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// handleExportEnriched GET /api/admin/ai/enrich/export（导出补料结果 xlsx）
+// handleExportEnriched GET /api/admin/ai/enrich/export (export enrichment results as xlsx)
 func (a *App) handleExportEnriched(w http.ResponseWriter, r *http.Request) {
 	items, err := a.collectAllLinks(queryInt(r, "limit", 200000), queryIntPtr(r, "libraryId"))
 	if err != nil {

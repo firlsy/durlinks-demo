@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// 解压即用：没有任何配置文件时自动生成 appsettings.json + 随机密钥
+// Works out of the box: with no config file present, auto-generates appsettings.json + a random secret
 func TestEnsureJWTSecretCreatesConfig(t *testing.T) {
 	dir := t.TempDir()
 	cfg, err := LoadConfig("")
@@ -46,7 +46,7 @@ func TestEnsureJWTSecretCreatesConfig(t *testing.T) {
 	}
 }
 
-// 已有配置且只写了占位符：就地替换，其他键原样保留
+// Existing config with only a placeholder: replace in place, keeping other keys intact
 func TestEnsureJWTSecretReplacesPlaceholder(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "appsettings.json")
@@ -85,11 +85,11 @@ func TestEnsureJWTSecretReplacesPlaceholder(t *testing.T) {
 	}
 }
 
-// 合规密钥原样使用，不改文件
+// A compliant secret is used as-is; the file is left untouched
 func TestEnsureJWTSecretKeepsValidSecret(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "appsettings.json")
-	valid := strings.Repeat("a1b2c3d4", 5) // 40 位
+	valid := strings.Repeat("a1b2c3d4", 5) // 40 chars
 	if err := os.WriteFile(path, []byte(`{"jwt":{"secret":"`+valid+`"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestEnsureJWTSecretKeepsValidSecret(t *testing.T) {
 	}
 }
 
-// 显式写入的短密钥是运维错误，必须报错而不是悄悄替换
+// An explicitly written short secret is an operator error; it must error out rather than be silently replaced
 func TestEnsureJWTSecretRejectsShortSecret(t *testing.T) {
 	cfg, _ := LoadConfig("")
 	cfg.Jwt.Secret = "only-16-chars!!"
@@ -115,7 +115,7 @@ func TestEnsureJWTSecretRejectsShortSecret(t *testing.T) {
 	}
 }
 
-// Notepad 存成 UTF-8 with BOM 的配置也要能读
+// Configs saved as UTF-8 with BOM by Notepad must still be readable
 func TestLoadConfigWithBOM(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "appsettings.json")

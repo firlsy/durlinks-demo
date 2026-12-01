@@ -1,25 +1,25 @@
-// 管理控制台前端脚本：SSR 页面 + 少量 fetch 交互（对应 .NET 版的 code-behind）
+// Admin console frontend script: SSR pages + a few fetch interactions (the .NET version's code-behind equivalent)
 (function () {
   'use strict';
 
   var TOKEN_KEY = 'durlinks_token';
   function token() { return localStorage.getItem(TOKEN_KEY) || ''; }
 
-  // ---------- 基础 ----------
+  // ---------- Basics ----------
   window.go = function (href) { location.href = href; };
   var loggingOut = false;
   window.logout = function () {
     if (loggingOut) return;
     loggingOut = true;
-    // 先让服务端 TokenVersion+1，撤销已签发的 Bearer；再清本地凭证并跳登录页。
-    // 这里不用 api()：401 时 api() 会再次调用 logout()，会形成递归。
+    // Bump the server-side TokenVersion first to revoke issued Bearer tokens; then clear local credentials and go to the login page.
+    // Don't use api() here: on 401 api() would call logout() again, forming a recursion.
     fetch('/api/auth/logout', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Authorization': 'Bearer ' + token() }
     }).then(function (r) {
-      // 401 说明凭证本来就失效了，可以安全跳转；500 / 网络错误时 GET /console/logout
-      // 不清 HttpOnly cookie，跳转会造成"界面退出、cookie 还在"，所以留在当前页重试。
+      // A 401 means the credentials were already invalid, so navigating is safe; on 500 / network errors, GET /console/logout
+      // doesn't clear the HttpOnly cookie, and navigating would leave "UI logged out but cookie still alive", so stay and retry.
       if (!r.ok && r.status !== 401) throw new Error('logout failed');
       try { localStorage.clear(); } catch (e) {}
       location.href = '/console/logout';
@@ -28,6 +28,33 @@
       if (window.flash) window.flash('退出失败，请重试', true);
     });
   };
+
+  // Sidebar focus helpers: the new-library form sits at the bottom of the list and
+  // the reload used to jump back to the top, so scroll to what the user just acted on.
+  (function () {
+    var nameInput = document.getElementById('libNewName');
+    if (nameInput) {
+      setTimeout(function () {
+        nameInput.scrollIntoView({ block: 'center' });
+        nameInput.focus();
+      }, 60);
+      return;
+    }
+    try {
+      var target = sessionStorage.getItem('libScrollTo');
+      if (target) {
+        sessionStorage.removeItem('libScrollTo');
+        var card = document.querySelector('.lib-card[data-lib-id="' + target + '"]');
+        if (card) {
+          setTimeout(function () {
+            card.scrollIntoView({ block: 'center' });
+            card.classList.add('lib-flash');
+            setTimeout(function () { card.classList.remove('lib-flash'); }, 1200);
+          }, 80);
+        }
+      }
+    } catch (e) { }
+  })();
 
   var flashTimer = null;
   window.flash = function (msg, isErr) {
@@ -56,17 +83,17 @@
         return { ok: r.ok, status: r.status, data: data };
       });
     }).catch(function (e) {
-      // 401 已经触发跳转，把控制权交回调用方终止流程；其余失败（断网、DNS、超时）
-      // 统一转成「失败结果」而不是 rejection —— 否则调用方的 .then 里收尾的
-      // 按钮恢复逻辑永远不执行，界面会停在「保存中…」。
+      // 401 has already triggered navigation; hand control back to the caller to stop the flow. Other failures
+      // (offline, DNS, timeout) are turned into a "failure result" instead of a rejection — otherwise the
+      // button-restoration code in the caller's .then never runs and the UI stays stuck on "Saving...".
       if (e && e.authFailed) throw e;
       return { ok: false, status: 0, data: { message: '网络异常，请检查网络后重试' } };
     });
   }
 
-  // 弹窗里的密码框初始是 type=text（带 data-secret）：页面刚加载时 DOM 里一个 password 字段都没有，
-  // Chrome 就不会把整页判成登录表单，搜索 / 筛选这类普通输入框也就不会弹已保存的账号密码。
-  // 打开对应弹窗时才切回 password，关闭时还原成 text 并清空。
+  // Password fields inside modals start as type=text (with data-secret): right after page load the DOM contains no password field,
+  // so Chrome won't classify the whole page as a login form, and plain inputs like search/filter won't pop saved credentials.
+  // Switch back to password when the corresponding modal opens; restore to text and clear on close.
   function revealSecrets(root) {
     var list = (root || document).querySelectorAll('input[data-secret]');
     for (var i = 0; i < list.length; i++) list[i].type = 'password';
@@ -82,11 +109,11 @@
     hideSecrets();
   };
 
-  // 弹窗只认右上角 ×（以及各弹窗自己的「取消」按钮）关闭。
-  // 点遮罩空白处【不关闭】——这是产品明确要求：录入过程中手滑点到弹窗外，
-  // 已经填好的内容不能就这么没了。这里刻意不挂任何遮罩点击监听；
-  // 因为元素内拖选文字到遮罩上松手时，浏览器会把 click 派给共同祖先（遮罩），
-  // 按 click 判断也会误关，所以连坐标判定也一并不做。
+  // Modals only close via the top-right × (and each modal's own "Cancel" button).
+  // Clicking the blank backdrop does NOT close them — an explicit product requirement: a stray click outside
+  // during data entry must not wipe what has already been filled in. No backdrop click listeners are attached here on purpose;
+  // when text is drag-selected inside an element and released over the backdrop, the browser dispatches the click
+  // to the common ancestor (the backdrop), so click-based checks would mis-close; coordinate checks are skipped too.
 
   function show(id, text) {
     var el = document.getElementById(id);
@@ -96,19 +123,40 @@
     el.style.display = '';
   }
 
-  // 未登录时（cookie 过期）直接回登录页
+  // When not logged in (cookie expired), go straight back to the login page
   if (!token()) { location.href = '/'; return; }
 
-  // 侧栏折叠：走 URL 参数，刷新后保持
-  var navFold = document.getElementById('navFold');
-  if (navFold) navFold.addEventListener('click', function () {
+  // Single implementation for every fold toggle (nav / publish libraries / category options).
+  // Toggles a class in place (no reload); the URL query is rewritten with replaceState so
+  // the state still survives a refresh, and the server renders the same classes on load.
+  window.toggleFold = function (btn) {
+    var key = (btn && btn.getAttribute('data-fold')) || 'nav';
     var u = new URL(location.href);
-    if (u.searchParams.get('nav') === '1') u.searchParams.delete('nav');
-    else u.searchParams.set('nav', '1');
-    location.href = u.toString();
-  });
+    var folded = u.searchParams.get(key) === '1';
+    if (folded) u.searchParams.delete(key);
+    else u.searchParams.set(key, '1');
+    try { history.replaceState(null, '', u.toString()); } catch (e) { }
+    applyFold(key, !folded, btn);
+  };
+  function applyFold(key, folded, btn) {
+    if (key === 'nav') {
+      var consoleEl = document.querySelector('.console');
+      if (consoleEl) consoleEl.classList.toggle('nav-folded', folded);
+    } else if (key === 'fold') {
+      var layout = document.querySelector('.publish-layout');
+      var col = document.querySelector('.lib-column');
+      if (layout) layout.classList.toggle('lib-folded', folded);
+      if (col) col.classList.toggle('folded', folded);
+    } else if (key === 'cfold') {
+      var catLayout = document.querySelector('.cat-layout');
+      var catCol = document.querySelector('.cat-options-column');
+      if (catLayout) catLayout.classList.toggle('lib-folded', folded);
+      if (catCol) catCol.classList.toggle('folded', folded);
+    }
+    if (btn) btn.textContent = folded ? '»' : '«';
+  }
 
-  // ---------- 发布管理：筛选 / 分页 ----------
+  // ---------- Publish management: filters / pagination ----------
   function withParam(k, v, resetPage) {
     var u = new URL(location.href);
     if (v === '' || v === null || v === undefined) u.searchParams.delete(k);
@@ -123,7 +171,7 @@
   window.applySize = function (v) { withParam('size', v, true); };
   window.applyPage = function (v) { withParam('page', v, false); };
 
-  // 勾选
+  // Checkbox selection
   function selectedIds() {
     var out = [], boxes = document.querySelectorAll('.row-check');
     for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) out.push(Number(boxes[i].value));
@@ -197,7 +245,7 @@
     });
   };
 
-  // ---------- 投稿管理 ----------
+  // ---------- Submission management ----------
   window.approveSubmission = function (id) {
     api('/api/admin/submissions/' + id + '/approve', 'POST').then(function (r) {
       if (r.ok) reloadSoon('已通过，链接已显示在用户端');
@@ -231,7 +279,7 @@
     location.href = '/api/admin/ai/enrich/export' + (lib ? '?libraryId=' + lib : '');
   };
 
-  // ---------- AI 补料帮助气泡 ----------
+  // ---------- AI enrichment help bubble ----------
   function closeEnrichHelp() {
     var pop = document.getElementById('enrichHelpPop');
     var btn = document.getElementById('enrichHelp');
@@ -253,10 +301,17 @@
     if (btn && !btn.contains(e.target)) closeEnrichHelp();
   });
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape') closeEnrichHelp();
+    if (e.key === 'Escape') {
+      // Close the top-most open dialog first (category-new, then manage-libraries), then the help popover
+      var catNew = document.getElementById('catNewModal');
+      if (catNew && catNew.style.display !== 'none') { closeModal('catNewModal'); return; }
+      var manage = document.getElementById('libOrderModal');
+      if (manage && manage.style.display !== 'none') { closeLibOrder(); return; }
+      closeEnrichHelp();
+    }
   });
 
-  // ---------- 批量 AI 补料 ----------
+  // ---------- Batch AI enrichment ----------
   function pollEnrich() {
     var bar = document.getElementById('enrichProgress');
     var startBtn = document.getElementById('enrichStart');
@@ -281,7 +336,7 @@
     tick();
   }
   window.startEnrich = function () {
-    var ids = selectedIds(); // 表格勾选优先：只补选中的链接
+    var ids = selectedIds(); // table selection takes priority: enrich only the checked links
     var lim = Number((document.getElementById('enrichLimit') || {}).value || 0);
     if (!(lim > 0)) lim = 100;
     if (lim > 100000) lim = 100000;
@@ -312,7 +367,7 @@
       .catch(function () {});
   }
 
-  // ---------- 通用确认弹窗 ----------
+  // ---------- Generic confirmation modal ----------
   var askHandler = null;
   function ask(title, message, kind, value, onConfirm) {
     document.getElementById('askTitle').textContent = title;
@@ -336,7 +391,7 @@
     if (fn) fn(v);
   });
 
-  // ---------- 发布库：就地新建 / 就地编辑 / 删除 / 渠道（与 .NET 版一致） ----------
+  // ---------- Libraries: inline create / inline edit / delete / channels (same as the .NET version) ----------
   function libPayload(nameId, descId, webId, clientId) {
     return {
       name: (document.getElementById(nameId).value || '').trim(),
@@ -349,14 +404,30 @@
     var payload = libPayload('libEditName', 'libEditDesc', 'libEditWeb', 'libEditClient');
     if (!payload.name) { show('libEditMsg', '名称不能为空'); return; }
     api('/api/admin/libraries/' + id, 'PUT', payload).then(function (r) {
-      if (r.ok) reloadSoon('已保存'); else show('libEditMsg', r.data.message || '保存失败');
+      if (!r.ok) { show('libEditMsg', r.data.message || '保存失败'); return; }
+      // Drop libedit so the edit form does not reopen after the reload
+      var u = new URL(location.href);
+      u.searchParams.delete('libedit');
+      try { sessionStorage.setItem('libScrollTo', String(id)); } catch (e) { }
+      location.href = u.toString();
     });
   };
   window.saveLibNew = function () {
     var payload = libPayload('libNewName', 'libNewDesc', 'libNewWeb', 'libNewClient');
     if (!payload.name) { show('libNewMsg', '名称不能为空'); return; }
     api('/api/admin/libraries', 'POST', payload).then(function (r) {
-      if (r.ok) reloadSoon('已保存'); else show('libNewMsg', r.data.message || '保存失败');
+      if (!r.ok) { show('libNewMsg', r.data.message || '保存失败'); return; }
+      // Success: drop libnew from the URL (otherwise the empty form reopens on
+      // reload) and jump into the new library; remember it so the sidebar can
+      // scroll to the new card instead of jumping back to the top.
+      var u = new URL(location.href);
+      u.searchParams.delete('libnew');
+      if (r.data && r.data.id) {
+        u.searchParams.set('lib', String(r.data.id));
+        u.searchParams.set('page', '0');
+        try { sessionStorage.setItem('libScrollTo', String(r.data.id)); } catch (e) { }
+      }
+      location.href = u.toString();
     });
   };
   var libDelId = 0;
@@ -398,11 +469,13 @@
       });
   };
 
-  // ---------- 全库控制：一次切换所有发布库在某渠道的可见性 ----------
-  // 全开时点一下 → 全部隐藏；全关或「部分」时点一下 → 全部显示（幂等的统一设定，点错再点回来即可）
-  window.toggleAllChannels = function (isWeb) {
-    var pills = document.querySelectorAll('.lib-global .ch-pill');
-    var el = pills[isWeb ? 0 : 1];
+  // ---------- All-libraries control: toggle every library's visibility on one channel at once ----------
+  // All-on: one click → hide all; all-off or "partial": one click → show all (idempotent global setting; click again to undo)
+  window.toggleAllChannels = function (isWeb, el) {
+    if (!el) {
+      var pills = document.querySelectorAll('.lib-manage-all .ch-pill');
+      el = pills[isWeb ? 0 : 1];
+    }
     if (!el) return;
     var want = el.getAttribute('data-state') !== 'on';
     el.disabled = true;
@@ -415,8 +488,60 @@
     }).catch(function () { el.disabled = false; flash('网络异常，请重试', true); });
   };
 
-  // ---------- 发布库排序 ----------
-  // 卡片左侧把手拖动：松手即保存，失败重新加载还原
+  // ---------- Manage-libraries modal: inline rename / channel switch ----------
+  // Row state lives in data-* attributes so rename and channel toggles never
+  // overwrite each other (the PUT carries the full library payload).
+  function libRow(el) { return el.closest ? el.closest('.lib-order-item') : null; }
+  function libRowPayload(row) {
+    return {
+      name: row.getAttribute('data-name') || '',
+      description: row.getAttribute('data-desc') || '',
+      visibleOnWeb: row.getAttribute('data-web') === 'true',
+      visibleOnClient: row.getAttribute('data-client') === 'true'
+    };
+  }
+  window.libManageRename = function (input) {
+    var row = libRow(input);
+    if (!row) return;
+    var name = (input.value || '').trim();
+    if (!name) { flash('名称不能为空', true); input.value = row.getAttribute('data-name') || ''; return; }
+    if (name === row.getAttribute('data-name')) return;
+    var payload = libRowPayload(row);
+    payload.name = name;
+    api('/api/admin/libraries/' + row.getAttribute('data-id'), 'PUT', payload).then(function (r) {
+      if (r.ok) {
+        row.setAttribute('data-name', name);
+        var del = row.querySelector('.lib-order-ops .danger');
+        if (del) del.setAttribute('data-name', name);
+        flash('已改名：' + name + '（刷新后左侧列表同步）');
+      } else {
+        input.value = row.getAttribute('data-name') || '';
+        flash((r.data && r.data.message) || '改名失败', true);
+      }
+    }).catch(function () { input.value = row.getAttribute('data-name') || ''; flash('网络异常，请重试', true); });
+  };
+  window.libManageToggle = function (btn) {
+    var row = libRow(btn);
+    if (!row) return;
+    var isWeb = btn.getAttribute('data-ch') === 'web';
+    var payload = libRowPayload(row);
+    if (isWeb) { payload.visibleOnWeb = !payload.visibleOnWeb; } else { payload.visibleOnClient = !payload.visibleOnClient; }
+    if (!payload.name) { flash('发布库名称缺失，请刷新后重试', true); return; }
+    btn.disabled = true;
+    api('/api/admin/libraries/' + row.getAttribute('data-id'), 'PUT', payload).then(function (r) {
+      btn.disabled = false;
+      if (r.ok) {
+        row.setAttribute('data-web', String(payload.visibleOnWeb));
+        row.setAttribute('data-client', String(payload.visibleOnClient));
+        btn.className = 'ch-pill ' + (isWeb ? (payload.visibleOnWeb ? 'on' : 'off') : (payload.visibleOnClient ? 'on' : 'off'));
+      } else {
+        flash((r.data && r.data.message) || '切换失败', true);
+      }
+    }).catch(function () { btn.disabled = false; flash('网络异常，请重试', true); });
+  };
+
+  // ---------- Library ordering ----------
+  // Drag by the grip on the card's left: saved on drop, reloaded to restore on failure
   (function () {
     var list = document.querySelector('.lib-list');
     if (!list) return;
@@ -513,7 +638,7 @@
       flash('网络异常，请重试', true);
     });
   };
-  // 弹窗列表内拖动
+  // Dragging inside the modal list
   (function () {
     var list = document.getElementById('libOrderList');
     if (!list) return;
@@ -539,19 +664,154 @@
     });
   })();
 
-  // ---------- 链接新建 / 编辑 ----------
+  // ---------- Link create / edit ----------
   function toggleNetdiskRow() {
     var t = document.getElementById('lfLinkType').value;
     document.getElementById('lfNetdiskRow').style.display = (t === '网盘') ? '' : 'none';
   }
   window.toggleNetdiskRow = toggleNetdiskRow;
 
-  // 链接形式选项由模板里的 datalist#cat-linktype-list 提供（与服务端 .Cats.LinkTypes 同源）
+  // ---------- Multi-select chips (group / platform / tags) ----------
+  // Values are written back to a hidden input (comma-separated); saveLink still reads the original fields, so the API contract is unchanged.
+  // Instantiated per element: the edit modal uses fixed ids, each new draft row gets its own set.
+  function createMulti(root, listId, hidden) {
+    if (!root || !hidden) return null;
+    var input = root.querySelector('.multi-input');
+    var menu = root.querySelector('.multi-menu');
+    var chips = root.querySelector('.multi-chips');
+    var ph = input ? input.placeholder : '';
+    var values = [];
+
+    function options() {
+      var dl = document.getElementById(listId), out = [];
+      if (dl) {
+        var os = dl.querySelectorAll('option');
+        for (var i = 0; i < os.length; i++) {
+          var v = (os[i].value || '').trim();
+          if (v && out.indexOf(v) < 0) out.push(v);
+        }
+      }
+      return out;
+    }
+    function split(s) { return (s || '').split(/[,;，；\n]/).map(function (x) { return x.trim(); }).filter(Boolean); }
+    function commit(vals) {
+      values = vals;
+      hidden.value = vals.join(',');
+      chips.innerHTML = '';
+      vals.forEach(function (v) {
+        var c = document.createElement('span'); c.className = 'multi-chip';
+        var t = document.createElement('span'); t.textContent = v;
+        var x = document.createElement('b'); x.textContent = '×'; x.title = '移除';
+        x.onclick = function (e) { e.stopPropagation(); commit(values.filter(function (w) { return w !== v; })); renderMenu(); };
+        c.appendChild(t); c.appendChild(x); chips.appendChild(c);
+      });
+      // Hide the input placeholder while chips exist so the word "Group" doesn't repeat on the second line
+      if (input) input.placeholder = vals.length ? '' : ph;
+    }
+    function placeMenu() {
+      // Draft lists/modals are all overflow:auto and would clip an absolute menu; use fixed positioning throughout.
+      var r = root.getBoundingClientRect();
+      var w = Math.max(r.width, 180);
+      menu.style.position = 'fixed';
+      menu.style.right = 'auto';
+      menu.style.bottom = 'auto';
+      menu.style.marginTop = '0';
+      menu.style.width = w + 'px';
+      menu.style.left = Math.min(r.left, window.innerWidth - w - 8) + 'px';
+      var h = menu.offsetHeight || 190;
+      if (r.bottom + h + 8 > window.innerHeight && r.top > h + 8) {
+        menu.style.top = (r.top - h - 4) + 'px';
+      } else {
+        menu.style.top = (r.bottom + 4) + 'px';
+      }
+    }
+    function renderMenu() {
+      var kw = (input.value || '').trim().toLowerCase();
+      var opts = options().filter(function (v) {
+        return values.indexOf(v) < 0 && (!kw || v.toLowerCase().indexOf(kw) >= 0);
+      });
+      menu.innerHTML = '';
+      if (!opts.length) {
+        var e = document.createElement('div'); e.className = 'multi-empty';
+        e.textContent = kw ? '按回车添加「' + input.value.trim() + '」' : '暂无可选项，直接输入后回车';
+        menu.appendChild(e);
+      } else {
+        opts.slice(0, 200).forEach(function (v) {
+          var d = document.createElement('div'); d.className = 'multi-opt';
+          var tick = document.createElement('span'); tick.className = 'tick'; tick.textContent = '+';
+          var s = document.createElement('span'); s.textContent = v;
+          d.appendChild(tick); d.appendChild(s);
+          d.onclick = function (e) {
+            e.stopPropagation(); commit(values.concat([v])); input.value = ''; renderMenu(); input.focus();
+          };
+          menu.appendChild(d);
+        });
+      }
+      menu.classList.add('open');
+      placeMenu();
+    }
+    function addTyped() {
+      var v = (input.value || '').trim();
+      if (!v) return;
+      if (values.indexOf(v) < 0) commit(values.concat([v]));
+      input.value = ''; renderMenu();
+    }
+    root.addEventListener('click', function (e) { if (e.target !== input) input.focus(); });
+    input.addEventListener('focus', renderMenu);
+    input.addEventListener('input', renderMenu);
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); addTyped(); }
+      else if (e.key === 'Escape') { menu.classList.remove('open'); }
+      else if (e.key === 'Backspace' && !input.value && values.length) { commit(values.slice(0, -1)); renderMenu(); }
+    });
+    // Must use the capture phase: the modal container has onclick="event.stopPropagation()",
+    // so bubble-phase document listeners never see clicks inside the modal and the menu would never close.
+    document.addEventListener('click', function (e) {
+      if (!root.contains(e.target) && !menu.contains(e.target)) menu.classList.remove('open');
+    }, true);
+    // Clicking the modal backdrop/scrollbar etc. also counts as "clicked elsewhere": capture-phase fallback, collapse on blur
+    input.addEventListener('blur', function () {
+      setTimeout(function () {
+        if (document.activeElement !== input) menu.classList.remove('open');
+      }, 120);
+    });
+    // The menu must follow container scrolling: collapsing outright would mis-close it from "scroll on focus"
+    window.addEventListener('scroll', function () {
+      if (menu.classList.contains('open')) placeMenu();
+    }, true);
+    window.addEventListener('resize', function () {
+      if (menu.classList.contains('open')) placeMenu();
+    });
+    return {
+      set: function (s) { commit(split(s)); },
+      get: function () { return values.slice(); }
+    };
+  }
+
+  var multis = {
+    group: createMulti(document.getElementById('msGroup'), 'cat-group-list', document.getElementById('lfGroup')),
+    platform: createMulti(document.getElementById('msPlatform'), 'cat-platform-list', document.getElementById('lfPlatform')),
+    tags: createMulti(document.getElementById('msTags'), 'cat-tag-list', document.getElementById('lfTags'))
+  };
+
+  // Multi-selects in draft rows: each row's .multi[data-list] pairs with its in-row hidden input
+  function initRowMultis(row) {
+    var list = row.querySelectorAll('.multi[data-list]');
+    for (var i = 0; i < list.length; i++) {
+      var m = list[i];
+      var hidden = m.querySelector('input[type=hidden]');
+      var api = createMulti(m, m.getAttribute('data-list'), hidden);
+      if (api) api.set(hidden.value || '');
+    }
+  }
+
+
+  // Link type options are provided by the template's datalist#cat-linktype-list (same source as the server's .Cats.LinkTypes)
   var draftSeq = 0;
-  // 动态插入的输入框必须在 HTML 里就带好反自动填充标记：等到 MutationObserver 再补，
-  // 浏览器已经把账号写进去了（v1.8.33 只在首屏扫，动态行会漏）。
+  // Dynamically inserted inputs must carry anti-autofill markers in their HTML: by the time the MutationObserver adds them,
+  // the browser has already written the saved account (v1.8.33 only scans the first paint and misses dynamic rows).
   var AF = ' autocomplete="off" data-form-type="other" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" spellcheck="false"';
-  // 自动增高：内容换行后输入框跟着长高，最多 132px 后内部滚动。
+  // Auto-grow: the input expands as content wraps, scrolling internally after 132px.
   function growArea(el) {
     if (!el) return;
     el.style.height = 'auto';
@@ -572,21 +832,45 @@
 
   function draftRowHTML(opt) {
     opt = opt || {};
-    // 所有文本列都用自动增高的 textarea：长标题、多条标签、多行附属链接都能直接换行，
-    // 不会像 input 那样把内容挤成一条横向滚动条。
+    // All text columns use auto-growing textareas: long titles, many tags and multi-line sub links wrap directly,
+    // instead of being squeezed into a horizontal scrollbar like an input.
     function ta(cls, ph, title, val) {
       return '<textarea class="' + cls + ' d-auto" rows="1" placeholder="' + ph + '" title="' + title + '"' +
         ' autocomplete="off" spellcheck="false">' + esc(val || '') + '</textarea>';
     }
+    // Link type must be a dropdown: a textarea can't be selected from and gets old values autofilled by the browser,
+    // wrapping into two lines in a narrow column (this is exactly the mess the "Type" column used to be).
+    function typeSelect(val) {
+      var dl = document.getElementById('cat-linktype-list');
+      var html = '<select class="draft-type" title="链接形式（导入模板第 2 列）"><option value="">选择形式</option>';
+      if (dl) {
+        var os = dl.querySelectorAll('option');
+        for (var i = 0; i < os.length; i++) {
+          var v = (os[i].value || '').trim();
+          if (!v) continue;
+          html += '<option value="' + esc(v) + '"' + (v === val ? ' selected' : '') + '>' + esc(v) + '</option>';
+        }
+      }
+      return html + '</select>';
+    }
+    // Group/platform/tags: dropdown multi-select chip controls whose values go back to the in-row hidden input (saveLink still reads by class name)
+    function multiCell(cls, listId, ph, val) {
+      return '<div class="multi draft-multi" data-list="' + listId + '">' +
+        '<div class="multi-chips"></div>' +
+        '<input class="multi-input" placeholder="' + ph + '" autocomplete="off" spellcheck="false">' +
+        '<div class="multi-menu"></div>' +
+        '<input type="hidden" class="' + cls + '" value="' + esc(val || '') + '">' +
+      '</div>';
+    }
     return '<div class="link-draft" data-seq="' + (++draftSeq) + '">' +
       '<div class="draft-row">' +
         '<span class="draft-no"></span>' +
-        ta('draft-type', '形式', '链接形式（导入模板第 2 列）：可填 网盘 / 磁力 / 下载直链 / 官网/普通网址', opt.linkType) +
+        typeSelect(opt.linkType) +
         ta('d-title', '名称', '名称（导入模板第 4 列）', opt.title) +
         ta('d-url', 'URL', '链接（导入模板第 5 列）', opt.url) +
-        ta('d-group', '分组', '分类 / 分组（导入模板第 3 列），多个用逗号或换行分隔', opt.groupName) +
-        ta('d-platform', '平台', '平台（导入模板第 8 列），多个用逗号或换行分隔', opt.platform) +
-        ta('d-tags', '标签', '标签（导入模板第 11 列），多个用逗号或换行分隔', (opt.tags || []).join(',')) +
+        multiCell('d-group', 'cat-group-list', '分组', opt.groupName) +
+        multiCell('d-platform', 'cat-platform-list', '平台', opt.platform) +
+        multiCell('d-tags', 'cat-tag-list', '标签', (opt.tags || []).join(',')) +
         ta('d-version', '版本', '版本（导入模板第 9 列）', opt.version) +
         ta('d-remark', '备注', '备注（导入模板第 12 列）', opt.remark) +
         '<span class="draft-ops"><button type="button" onclick="duplicateLinkDraft(this)" title="复制这一行">克隆</button>' +
@@ -616,7 +900,7 @@
     var t = el ? (el.value || '').trim() : '';
     row.querySelector('.draft-netdisk').style.display = (t === '网盘') ? '' : 'none';
   }
-  // input + datalist：change 只在失焦/选建议时触发，键入过程靠 input 才能即时展开网盘行
+  // input + datalist: change fires only on blur/suggestion pick, so typing needs the input event to expand the netdisk row immediately
   function bindDraftType(row) {
     var el = row.querySelector('.draft-type');
     if (!el) return;
@@ -632,6 +916,7 @@
     var last = rows[rows.length - 1];
     bindDraftType(last);
     bindAutoGrow(last);
+    initRowMultis(last);
   };
   window.duplicateLinkDraft = function (btn) {
     var row = btn.closest('.link-draft');
@@ -649,6 +934,7 @@
     var rows = body.querySelectorAll('.link-draft'), last = rows[rows.length - 1];
     bindDraftType(last);
     bindAutoGrow(last);
+    initRowMultis(last);
     syncDraftNetdisk(last);
   };
   window.removeLinkDraft = function (btn) {
@@ -682,25 +968,26 @@
         document.getElementById('linkFormSingle').style.display = '';
         document.getElementById('lfId').value = l.id;
         document.getElementById('lfLinkType').value = l.linkType || '';
-        document.getElementById('lfGroup').value = l.groupName || '';
+        if (multis.group) multis.group.set(l.groupName || ''); else document.getElementById('lfGroup').value = l.groupName || '';
         document.getElementById('lfTitle').value = l.title || '';
         document.getElementById('lfUrl').value = l.url || '';
         document.getElementById('lfExtractCode').value = l.extractCode || '';
         document.getElementById('lfExpireAt').value = l.expireAt || '';
-        document.getElementById('lfPlatform').value = l.platform || '';
+        if (multis.platform) multis.platform.set(l.platform || ''); else document.getElementById('lfPlatform').value = l.platform || '';
         document.getElementById('lfVersion').value = l.version || '';
-        document.getElementById('lfTags').value = (l.tags || []).join(',');
+        if (multis.tags) multis.tags.set((l.tags || []).join(',')); else document.getElementById('lfTags').value = (l.tags || []).join(',');
         document.getElementById('lfRemark').value = l.remark || '';
         document.getElementById('lfSummary').value = l.summary || '';
         document.getElementById('lfSubLinks').value = (l.subLinks || []).map(function (s) { return s.url; }).join('\n');
         document.getElementById('lfMsg').style.display = 'none';
         toggleNetdiskRow();
         document.getElementById('linkModal').style.display = 'flex';
-      });
+      })
+      .catch(function () { flash('加载链接失败，请重试', true); });
   };
 
   function splitTags(s) { return (s || '').split(/[,;，；]/).map(function (x) { return x.trim(); }).filter(Boolean); }
-  // 附属链接：换行 / 逗号 / 分号都算分隔符，转成后端要的 [{url,title}]
+  // Sub links: newline / comma / semicolon all count as separators, converted into the backend's [{url,title}] format
   function splitSubLinks(s) {
     return (s || '').split(/[\n\r,;，；]+/).map(function (x) { return x.trim(); }).filter(Boolean)
       .map(function (u) { return { url: u, title: null }; });
@@ -710,8 +997,7 @@
     var draftsMode = document.getElementById('linkFormDrafts').style.display !== 'none';
     var lib = Number(new URL(location.href).searchParams.get('lib') || 0);
     var payload = {
-      libraryId: lib,
-      linkType: (document.getElementById('lfLinkType').value || '').trim() || '官网/普通网址',
+      linkType: (document.getElementById('lfLinkType').value || '').trim() || '普通网址',
       groupName: (document.getElementById('lfGroup').value || '').trim() || '未分类',
       title: (document.getElementById('lfTitle').value || '').trim(),
       url: (document.getElementById('lfUrl').value || '').trim(),
@@ -726,6 +1012,9 @@
     };
     if (id > 0 || !draftsMode) {
       if (!payload.url) { show('lfMsg', 'URL 不能为空'); return; }
+      // Only creation assigns a library; if editing sent lib=0, the backend would fall back to the first library
+      // in the "All" view, silently relocating the link with a single save.
+      if (id === 0) payload.libraryId = lib;
       var p = id > 0 ? api('/api/admin/links/' + id, 'PUT', payload) : api('/api/admin/links', 'POST', payload);
       p.then(function (r) {
         if (r.ok) { closeModal('linkModal'); reloadSoon('已保存'); }
@@ -733,7 +1022,7 @@
       });
       return;
     }
-    // 新建：批量草稿逐条创建（与 .NET 版 SaveLinkForm 一致）
+    // New: create batch drafts one by one (same as the .NET version's SaveLinkForm)
     var rows = document.querySelectorAll('#linkDraftsBody .link-draft'), created = 0, failed = 0, lastMsg = '';
     var list = [];
     for (var i = 0; i < rows.length; i++) {
@@ -743,7 +1032,7 @@
       if (!title && !url) continue;
       list.push({
         libraryId: lib, title: title, url: url,
-        linkType: rv('.draft-type') || '官网/普通网址',
+        linkType: rv('.draft-type') || '普通网址',
         groupName: rv('.d-group') || '未分类',
         platform: rv('.d-platform'), version: rv('.d-version'), remark: rv('.d-remark'),
         extractCode: rv('.d-extract'), expireAt: rv('.d-expire'),
@@ -769,7 +1058,7 @@
     });
   };
 
-  // ---------- 导入 ----------
+  // ---------- Import ----------
   window.openImport = function () {
     var m = document.getElementById('importModal');
     if (!m) { flash('请先进入发布管理页', true); return; }
@@ -812,15 +1101,32 @@
       })
       .catch(function () {});
   }
+  // Preview result cache: importing reuses it so the model runs once per line,
+  // not twice (preview + import used to re-recognize everything).
+  var lastParse = { text: null, data: null };
+  // Clears the search box; when a query was active, also reloads the unfiltered list.
+  window.clearSearch = function () {
+    var input = document.getElementById('searchInput');
+    if (!input) return;
+    var had = input.value.trim() !== '';
+    input.value = '';
+    if (had) applySearch('');
+    input.focus();
+  };
   window.parsePaste = function () {
     var text = (document.getElementById('pasteText') || {}).value || '';
     if (!text.trim()) { importMsg('请先粘贴链接', true); return; }
     var btn = document.getElementById('parseBtn');
-    btn.disabled = true; var t0 = btn.textContent; btn.textContent = '识别中…';
+    var impBtn = document.getElementById('pasteImportBtn');
+    // Disable Import too: clicking it mid-recognition re-ran the whole
+    // recognition (double model cost) and looked like a hang.
+    btn.disabled = true; impBtn.disabled = true;
+    var t0 = btn.textContent; btn.textContent = '识别中…';
     api('/api/admin/import/links/parse', 'POST', { text: text }).then(function (r) {
-      btn.disabled = false; btn.textContent = t0;
+      btn.disabled = false; impBtn.disabled = false; btn.textContent = t0;
       if (!r.ok) { importMsg(r.data.message || '识别失败', true); return; }
       var arr = r.data || [];
+      lastParse = { text: text, data: arr };
       var recognized = arr.filter(function (x) { return x.recognized; }).length;
       var out = document.getElementById('parseOut');
       out.style.display = '';
@@ -831,8 +1137,13 @@
           (x.tags && x.tags.length ? ' #' + x.tags.join(' #') : '') +
           (x.summary ? '\n   ' + x.summary : '');
       }).join('\n\n');
-      importMsg('识别完成：' + arr.length + ' 行，其中 ' + recognized + ' 行由模型识别');
-    }).catch(function () { btn.disabled = false; btn.textContent = t0; });
+      var totalLines = text.split(/\r?\n/).filter(function (x) { return x.trim(); }).length;
+      var skipped = totalLines > arr.length ? '，跳过 ' + (totalLines - arr.length) + ' 行非链接内容' : '';
+      importMsg('识别完成：' + arr.length + ' 行，其中 ' + recognized + ' 行由模型识别' + skipped);
+    }).catch(function () {
+      btn.disabled = false; impBtn.disabled = false; btn.textContent = t0;
+      importMsg('识别失败', true);
+    });
   };
   window.importPaste = function () {
     var text = (document.getElementById('pasteText') || {}).value || '';
@@ -841,16 +1152,30 @@
     btn.disabled = true; var t0 = btn.textContent; btn.textContent = '导入中…';
     var lib = new URL(location.href).searchParams.get('lib');
     var url = '/api/admin/import/links' + (lib ? '?libraryId=' + lib : '');
+    // Reuse the preview result when the text has not changed since parsing;
+    // only re-run recognition if the user edited the textarea afterwards.
+    if (lastParse.text === text && lastParse.data) {
+      finishPasteImport(url, lastParse.data);
+      return;
+    }
     api('/api/admin/import/links/parse', 'POST', { text: text }).then(function (r) {
       if (!r.ok) throw new Error(r.data.message || '识别失败');
-      return api(url, 'POST', r.data);
-    }).then(function (r2) {
-      btn.disabled = false; btn.textContent = t0;
-      if (r2.ok) { importMsg('已导入 ' + (r2.data.imported || 0) + ' 条'); setTimeout(function () { location.reload(); }, 800); }
-      else importMsg(r2.data.message || '导入失败', true);
+      lastParse = { text: text, data: r.data };
+      finishPasteImport(url, r.data);
     }).catch(function (e) {
       btn.disabled = false; btn.textContent = t0;
       importMsg(e.message || '导入失败', true);
+    });
+  };
+  window.finishPasteImport = function (url, parsed) {
+    var btn = document.getElementById('pasteImportBtn');
+    api(url, 'POST', parsed).then(function (r2) {
+      btn.disabled = false; btn.textContent = '确认导入';
+      if (r2.ok) { importMsg('已导入 ' + (r2.data.imported || 0) + ' 条'); setTimeout(function () { location.reload(); }, 800); }
+      else importMsg(r2.data.message || '导入失败', true);
+    }).catch(function () {
+      btn.disabled = false; btn.textContent = '确认导入';
+      importMsg('导入失败', true);
     });
   };
   window.showExcelFile = function (input) {
@@ -892,7 +1217,7 @@
     if (im) { im.style.display = 'flex'; refreshImportStatus(); }
   }
 
-  // ---------- 去重 ----------
+  // ---------- Dedupe ----------
   var dedupeState = null;
   window.openDedupe = function () {
     document.getElementById('dedupeSummary').style.display = 'none';
@@ -934,8 +1259,8 @@
     });
   };
 
-  // ---------- 分组管理 ----------
-  // 点选项行 → 右侧链接面板按该项筛选；行内的勾选框和按钮不触发跳转
+  // ---------- Category management ----------
+  // Clicking an option row filters the right link panel by that item; in-row checkboxes and buttons don't trigger navigation
   window.catPick = function (e, el) {
     if (!el) return;
     if (e && e.target && e.target.closest && e.target.closest('button, input, a')) return;
@@ -949,11 +1274,11 @@
   }
   function refreshCatSel() {
     var n = catSelected().length;
+    var bar = document.getElementById('catBatchBar');
     var hint = document.getElementById('catSelHint');
     if (hint) {
+      if (bar) bar.style.display = n ? '' : 'none';
       hint.style.display = n ? '' : 'none';
-      document.getElementById('catBatchDel').style.display = n ? '' : 'none';
-      document.getElementById('catClear').style.display = n ? '' : 'none';
       document.getElementById('catSelCount').textContent = String(n);
     }
     var all = document.getElementById('catCheckAll');
@@ -1007,13 +1332,42 @@
     refreshCatSel();
   };
   function catKind() { return new URL(location.href).searchParams.get('kind') || 'group'; }
+  window.openCatNew = function () {
+    var modal = document.getElementById('catNewModal');
+    if (!modal) return;
+    var sel = document.getElementById('catNewKind');
+    if (sel) sel.value = catKind();
+    var input = document.getElementById('catNew');
+    if (input) input.value = '';
+    var msg = document.getElementById('catNewMsg');
+    if (msg) msg.style.display = 'none';
+    modal.style.display = 'flex';
+    setTimeout(function () { if (input) input.focus(); }, 30);
+  };
+  // Toggle the inline option search next to the category chips
+  window.toggleCatSearch = function () {
+    var wrap = document.getElementById('catSearchWrap');
+    if (!wrap) return;
+    wrap.classList.toggle('open');
+    if (wrap.classList.contains('open')) {
+      var input = document.getElementById('catFilter');
+      if (input) { input.focus(); }
+    } else {
+      var input2 = document.getElementById('catFilter');
+      if (input2) { input2.value = ''; }
+      if (typeof filterCat === 'function') filterCat('');
+    }
+  };
   window.catAdd = function () {
     var el = document.getElementById('catNew');
     var name = (el.value || '').trim();
-    if (!name) { flash('请输入名称', true); return; }
-    api('/api/admin/categories/' + catKind(), 'POST', { name: name }).then(function (r) {
-      if (r.ok) reloadSoon('已创建');
-      else show('catMsg', r.data.message || '创建失败');
+    if (!name) { show('catNewMsg', '请输入名称'); return; }
+    var sel = document.getElementById('catNewKind');
+    var kind = sel && sel.value ? sel.value : catKind();
+    api('/api/admin/categories/' + kind, 'POST', { name: name }).then(function (r) {
+      if (!r.ok) { show('catNewMsg', r.data.message || '创建失败'); return; }
+      closeModal('catNewModal');
+      reloadSoon('已创建');
     });
   };
   window.catRename = function (btn) {
@@ -1034,7 +1388,7 @@
       var url = '/api/admin/categories/' + kind + '?name=' + encodeURIComponent(name) + (force ? '&force=1' : '');
       api(url, 'DELETE').then(function (r) {
         if (r.ok) { reloadSoon(force ? '已删除标签并解除关联' : '已删除'); return; }
-        // 标签仍在使用：服务端回 409 + inUse，二次确认后带 force 再删一次
+        // Tag still in use: server replies 409 + inUse; after a second confirmation, delete again with force
         if (r.status === 409 && r.data && r.data.inUse) {
           ask('标签仍在使用',
             '「' + name + '」仍被 ' + r.data.inUse + ' 条链接使用。' +
@@ -1045,7 +1399,7 @@
         show('catMsg', r.data.message || '删除失败');
       });
     }
-    // 分组 / 平台 / 链接形式删的只是下拉候选，链接上的值不受影响；标签会动关联，提示要说清
+    // Deleting group / platform / link type only removes dropdown candidates; link values are untouched. Tags affect associations, so the warning must be explicit
     var tip = kind === 'tag'
       ? '确定删除标签「' + name + '」？若仍被链接使用会再确认一次。'
       : '确定删除「' + name + '」？仍被链接使用的选项会被拒绝删除。';
@@ -1056,8 +1410,8 @@
     if (!names.length) return;
     ask('批量删除分类', '将删除选中的 ' + names.length + ' 项。仍被链接使用的会被跳过。', 'delete', '', function () {
       api('/api/admin/categories/' + catKind() + '/batch-delete', 'POST', { names: names }).then(function (r) {
-        // 服务端返回的是名字数组（deleted / skipped），不是条数：
-        // 直接拼数组会显示成「已删除 音乐,电影 项」
+        // The server returns name arrays (deleted / skipped), not counts:
+        // joining the array directly would render as "Deleted music,movies items"
         if (r.ok) {
           var skipped = (r.data.skipped || []).length;
           reloadSoon('已删除 ' + ((r.data.deleted || []).length) + ' 项' +
@@ -1077,7 +1431,7 @@
   };
   refreshCatSel();
 
-  // ---------- 用户 ----------
+  // ---------- Users ----------
   window.createUser = function () {
     var u = (document.getElementById('newUser').value || '').trim();
     var p = (document.getElementById('newPwd').value || '');
@@ -1155,7 +1509,7 @@
     pfModels = ms ? ms.split(',').map(function (s) { return s.trim(); }).filter(Boolean) : [];
     pfActive = isEdit ? (btn.getAttribute('data-model') || '') : '';
     if (pfActive && pfModels.indexOf(pfActive) < 0) pfModels.push(pfActive);
-    // 重试设置回填
+    // Restore retry settings
     var policy = isEdit ? (btn.getAttribute('data-retrypolicy') || 'default') : 'default';
     document.getElementById('pfRetryPolicy').value = policy;
     document.getElementById('pfMaxRetries').value = isEdit ? (btn.getAttribute('data-maxretries') || '8') : '8';
@@ -1308,7 +1662,7 @@
     });
   };
 
-  // ---------- 账号 ----------
+  // ---------- Account ----------
   var mfaSecretText = '';
   window.mfaStart = function () {
     api('/api/auth/mfa/setup', 'POST').then(function (r) {
@@ -1386,7 +1740,7 @@
       }
     }).catch(function () { btn.disabled = false; btn.textContent = '保存'; });
   };
-  // ---------- 链接表格：拖动列边框调整列宽 ----------
+  // ---------- Link table: drag column borders to resize columns ----------
   (function initLinkColumnResize() {
     var table = document.querySelector('.links-grid');
     if (!table) return;
@@ -1460,10 +1814,10 @@
     });
   })();
 
-  // ---------- 自动填充治理 ----------
-  // 后台所有 tab 都在同一个 DOM 里，Chrome 会把「新建用户」的密码框和它上方最近的文本框
-  // 配成一对登录表单，于是「搜索选项」被当成账号框，弹出已保存的账号 / 密码下拉。
-  // 这里给所有输入框补上禁用自动填充的标记，并在首屏清掉被浏览器写进去的假值。
+  // ---------- Autofill hardening ----------
+  // All admin tabs live in the same DOM, so Chrome pairs the "Create User" password box with the nearest text box
+  // above it as a login form; "Filter options" then gets treated as the username field and pops a saved account/password dropdown.
+  // Add autofill-disabling markers to all inputs here, and clear fake browser-written values on the first paint.
   (function hardenAutofill() {
     var TEXTUAL = { text: 1, search: 1, url: 1, tel: 1, email: 1, number: 1 };
 
@@ -1472,9 +1826,9 @@
       var type = (el.getAttribute('type') || 'text').toLowerCase();
       if (type === 'checkbox' || type === 'radio' || type === 'file' || type === 'hidden' ||
         type === 'submit' || type === 'button' || type === 'reset') return;
-      // 密码框（含弹窗里平时保持 text 的 data-secret）：固定 new-password。
-      // 既不走 TEXTUAL 分支被改成 off，也不保留 current-password——后者会让 Chrome
-      // 认定"这一页有登录密码字段"，于是普通文本框聚焦就弹已保存的账号密码。
+      // Password fields (including data-secret inputs kept as text inside modals): force new-password.
+      // Neither the TEXTUAL branch (which would set off) nor current-password — the latter makes Chrome
+      // believe "this page has a login password field", so focusing any text box pops saved credentials.
       if (el.hasAttribute('data-secret') || type === 'password') {
         el.setAttribute('autocomplete', 'new-password');
         el.setAttribute('data-lpignore', 'true');
@@ -1483,8 +1837,8 @@
         return;
       }
       if (!TEXTUAL[type]) return;
-      // 搜索 / 筛选类输入框用 one-time-code：这是 Chrome / Edge 唯一不会拿来填账号密码的
-      // autocomplete 值（off 早被密码管理器忽略），桌面端不会因此弹任何验证码 UI。
+      // Search/filter inputs use one-time-code: the only autocomplete value Chrome / Edge won't use to fill
+      // account credentials (off is long ignored by password managers); desktop never shows a code UI because of it.
       var searchish = el.id === 'catFilter' || el.id === 'catNew' || el.id === 'searchInput' || type === 'search';
       el.setAttribute('autocomplete', searchish ? 'one-time-code' : 'off');
       el.setAttribute('data-lpignore', 'true');
@@ -1494,8 +1848,9 @@
       el.setAttribute('autocorrect', 'off');
       el.setAttribute('autocapitalize', 'off');
       el.setAttribute('spellcheck', 'false');
-      // 筛选/搜索框不是表单字段：带 name 会被 Chrome 当成可填表单项，聚焦就弹已保存的账号密码。
-      // 与「发布管理」的搜索框（模板里本来就没有 name）保持一致，这里再兜一层，防以后模板又加回来。
+      // Filter/search boxes are not form fields: with a name attribute Chrome treats them as fillable form items
+      // and pops saved credentials on focus. Matches the publish-management search box (which never had a name in
+      // the template); this is an extra guard in case a name is added back to the template later.
       if (el.id === 'catFilter' || el.id === 'catNew') el.removeAttribute('name');
     }
 
@@ -1504,7 +1859,7 @@
       for (var i = 0; i < list.length; i++) harden(list[i]);
     }
 
-    // 这几项 HTML 默认值就是空的，非空即浏览器误填，直接清掉
+    // These inputs are empty by default in HTML; any non-empty value is browser autofill and gets cleared
     function dropFakeFill() {
       var ids = ['catFilter', 'catNew'];
       for (var i = 0; i < ids.length; i++) {
@@ -1538,7 +1893,7 @@
       start();
     }
 
-    // 弹窗里的输入框是动态插入的，后续补标记
+    // Modal inputs are inserted dynamically; markers are applied afterwards
     if (window.MutationObserver) {
       var mo = new MutationObserver(function (records) {
         for (var i = 0; i < records.length; i++) {
@@ -1559,7 +1914,7 @@
     }
   })();
 
-  // ---------- 投稿管理：按投稿ID（批次）查看 / IP 白黑名单 / 提交次数排行 ----------
+  // ---------- Submissions: view by submission ID (batch) / IP allow-deny lists / submission ranking ----------
   var subState = 0, subPage = 1, subSize = 20, subCurrent = 0, subCurrentStatus = 0;
 
   function subApi(path, method, body) {
@@ -1584,7 +1939,7 @@
       .then(function (d) {
         var items = d.items || [], total = d.total || 0;
         if (line) line.textContent = '共 ' + total + ' 次投稿 · 第 ' + d.page + ' 页';
-        // 页签数字按「投稿批次」统计，和列表行数保持一致（左侧菜单红点仍是待审条目数）
+        // Tab counts use "submission batches" to stay consistent with the list rows (the sidebar badge still shows pending item counts)
         if (d.counts) {
           var m = { 0: 'subCount0', 1: 'subCount1', 2: 'subCount2', 3: 'subCount3' };
           for (var k in m) {
@@ -1709,7 +2064,7 @@
     decideBatchReq(id, !!approve);
   };
 
-  // ---------- IP 白 / 黑名单与排行 ----------
+  // ---------- IP allow / deny lists and ranking ----------
   window.saveIpRule = function () {
     var ip = (document.getElementById('ipRuleIp').value || '').trim();
     var kind = Number(document.getElementById('ipRuleKind').value || 1);
@@ -1812,7 +2167,7 @@
     else initSubmissions();
   }
 
-  // ---------- 通知渠道（钉钉 / 邮件） ----------
+  // ---------- Notification channels (DingTalk / email) ----------
   function notifyEl(id) { return document.getElementById(id); }
   function notifyVal(id) { var e = notifyEl(id); return e ? e.value.trim() : ''; }
   function notifyOn(id) { var e = notifyEl(id); return !!(e && e.checked); }
@@ -1855,7 +2210,7 @@
     subApi('/api/admin/notify', 'PUT', payload)
       .then(function (d) {
         flash('通知设置已保存');
-        // 用返回值回填，密码字段会变成掩码，避免下次误把明文当新密码保存
+        // Backfill from the response; password fields become masks, avoiding saving plaintext as a new password next time
         notifyEl('smtpPassword').value = d.smtpPassword || '';
         notifyEl('dingSecret').value = d.dingSecret || '';
       })

@@ -145,7 +145,7 @@
       });
     }).then(function (res) {
       if (res.ok) {
-        // 页面导航靠 HttpOnly cookie；控制台里的 fetch 走 Bearer，需要把 token 放进 localStorage
+        // Page navigation relies on the HttpOnly cookie; console fetch calls use Bearer, so the token must be stored in localStorage
         try { if (res.data && res.data.token) localStorage.setItem('durlinks_token', res.data.token); } catch (e) {}
         show('登录成功，正在进入…', true);
         location.replace('/console');

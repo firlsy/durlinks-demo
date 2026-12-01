@@ -1,6 +1,6 @@
 /* ============================================================
-   DurLinks · 链接仓库（用户端）
-   一张表：顶栏固定 → 左列发布库固定 → 右侧 dlink 列表滚动
+   DurLinks · Link repository (user-facing)
+   One page: fixed top bar → fixed library column on the left → scrolling dlink list on the right
    ============================================================ */
 
 :root {
@@ -31,6 +31,8 @@
     --ok-fg: #0f7048;
     --ai-bg: #ebe7fd;
     --ai-fg: #5a2ec4;
+    --sub-bg: #e0edff;
+    --sub-fg: #1553b8;
 
     --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
             "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
@@ -61,7 +63,7 @@ a { color: var(--link); }
     border-radius: 4px;
 }
 
-/* ---------- 顶栏：标题 / 副标题 / 搜索行 / 结果计数 ---------- */
+/* ---------- Top bar: title / subtitle / search row / result count ---------- */
 
 .top {
     position: sticky;
@@ -172,7 +174,7 @@ a { color: var(--link); }
 
 .search-go:hover { background: #232a33; }
 
-/* 投稿：搜索行最右侧的次级按钮，样式比「搜索」轻一档 */
+/* Submission: secondary button at the far right of the search row, styled one notch lighter than "Search" */
 .contribute-btn {
     flex: 0 0 auto;
     display: inline-flex;
@@ -218,7 +220,7 @@ a { color: var(--link); }
 
 .count-x::before { content: "· "; color: #c9ced6; }
 
-/* ---------- 主体：左列发布库 + 右侧列表 ---------- */
+/* ---------- Main body: library column on the left + list on the right ---------- */
 
 .body {
     display: flex;
@@ -299,7 +301,7 @@ a { color: var(--link); }
     padding: 13px 0 26px 20px;
 }
 
-/* ---------- 单条 dlink：名称 / 链接 / 摘要 三行单元格 ---------- */
+/* ---------- Single dlink card: title / links / summary in three row sections ---------- */
 
 .rows {
     display: flex;
@@ -317,7 +319,7 @@ a { color: var(--link); }
 
 .dl:hover { border-color: #d2d9e3; }
 
-/* 第 1 行：名称 + 链接形式/分组/平台/版本 + 来源 */
+/* Row 1: title + link type/group/platform/version + source */
 .dl-top {
     display: flex;
     flex-wrap: wrap;
@@ -373,8 +375,9 @@ a { color: var(--link); }
 
 .dl-src.manual { background: var(--ok-bg); color: var(--ok-fg); }
 .dl-src.ai { background: var(--ai-bg); color: var(--ai-fg); }
+.dl-src.sub { background: var(--sub-bg); color: var(--sub-fg); }
 
-/* 第 2 行：链接 + 提取码/有效期（仅网盘） */
+/* Row 2: links + extract code/expiration (cloud-drive links only) */
 .dl-mid {
     display: flex;
     flex-wrap: wrap;
@@ -450,7 +453,7 @@ a { color: var(--link); }
 
 .copy-btn:hover { border-color: #c3cad6; color: var(--ink-2); }
 
-/* 第 3 行：摘要 + 附属链接 + 标签 */
+/* Row 3: summary + sub links + tags */
 .dl-foot {
     display: flex;
     flex-wrap: wrap;
@@ -519,7 +522,7 @@ a { color: var(--link); }
     font-size: 13.5px;
 }
 
-/* ---------- 翻页 ---------- */
+/* ---------- Pagination ---------- */
 
 .pager {
     position: relative;
@@ -527,7 +530,7 @@ a { color: var(--link); }
     align-items: center;
     justify-content: center;
     gap: 10px;
-    /* 上下留白对称，右侧「每页」下拉的 50% 垂直居中才和按钮齐平 */
+    /* Symmetric vertical padding so the 50%-centered page-size dropdown on the right lines up with the buttons */
     padding: 16px 0;
     font-size: 12.5px;
     color: var(--muted);
@@ -550,7 +553,7 @@ a { color: var(--link); }
 
 .pager-now { font-variant-numeric: tabular-nums; }
 
-/* 每页条数：贴在翻页条右侧，不挤动居中的上一页/页码/下一页 */
+/* Page size: pinned to the right edge of the pager, without shifting the centered prev/page/next buttons */
 .pager-size {
     position: absolute;
     top: 50%;
@@ -575,15 +578,15 @@ a { color: var(--link); }
 
 .pager-size select:hover { border-color: #c3cad6; }
 
-/* ---------- 投稿弹窗 ---------- */
+/* ---------- Submission dialog ---------- */
 
 body.dlg-open { overflow: hidden; }
 
 .dlg {
     border: 0;
     padding: 0;
-    /* width:auto 会让 dialog 在 inset 0 下被拉伸到整行，卡片就会贴左；
-       用 fit-content 保持收缩，再由 UA 的 margin:auto 居中。 */
+    /* width:auto would stretch the dialog across the whole row under inset:0, pinning the card to the left;
+       use fit-content to keep it shrunk, with the UA's margin:auto doing the centering. */
     width: fit-content;
     max-width: calc(100vw - 24px);
     max-height: none;
@@ -636,6 +639,83 @@ body.dlg-open { overflow: hidden; }
     line-height: 1.5;
     color: var(--muted);
 }
+
+/* Show the submission warning right under the title instead of making users scroll to the bottom to see it */
+.dlg-warn {
+    margin: 5px 0 0;
+    font-size: 12px;
+    line-height: 1.4;
+    color: #d4380d;
+}
+
+.dlg-head-right {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+    padding-top: 1px;
+}
+
+.dlg-submit .dlg-x { margin-left: 0; }
+
+.quick-link {
+    padding: 9px 16px;
+    border: 1px dashed #b6c1f5;
+    border-radius: 9px;
+    background: #f5f7ff;
+    color: #4a5aa8;
+    font: 500 13.5px/1.2 var(--font);
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.quick-link:hover { border-color: #a5b4fc; background: #eef1ff; color: #39488f; }
+.quick-link[aria-pressed="true"] { border-style: solid; background: #eef1ff; }
+
+.quick-mode {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 0 2px;
+}
+
+/* display:flex overrides the hidden attribute, so it must be turned off explicitly */
+.quick-mode[hidden] { display: none; }
+
+#draftMode { display: flex; flex-direction: column; gap: 10px; }
+#draftMode[hidden] { display: none; }
+
+.quick-input {
+    width: 100%;
+    min-height: 210px;
+    padding: 12px 13px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: #fff;
+    color: var(--ink);
+    font: 13px/1.75 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    resize: vertical;
+    box-sizing: border-box;
+}
+
+.quick-input::placeholder { color: var(--faint); font-family: var(--font); }
+.quick-input:focus { outline: none; border-color: #94a3b8; box-shadow: 0 0 0 3px rgba(148, 163, 184, .16); }
+
+.quick-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.quick-hint { line-height: 1.5; }
+.quick-count { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.quick-count b { color: var(--ink); font-weight: 600; }
+.quick-count.over b { color: #d4380d; }
 
 .dlg-x {
     flex: 0 0 auto;
@@ -718,7 +798,7 @@ body.dlg-open { overflow: hidden; }
     resize: vertical;
 }
 
-/* 蜜罐：正常用户看不见，机器人会填 */
+/* Honeypot: invisible to real users, filled in by bots */
 .hp {
     position: absolute;
     left: -9999px;
@@ -747,7 +827,9 @@ body.dlg-open { overflow: hidden; }
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    margin: 4px -20px 0;
+    /* In the submission dialog the foot is a direct child of the card (not inside the padded form),
+       so a negative margin would push the text to the card edge; align it with the content above instead. */
+    margin: 4px 0 0;
     padding: 12px 20px;
     background: #fff;
     border-top: 1px solid var(--line-soft);
@@ -801,8 +883,8 @@ body.dlg-open { overflow: hidden; }
     text-align: center;
 }
 
-/* .dlg-form 显式设了 display:grid，会盖掉 UA 的 [hidden]{display:none}，
-   成功面板切换时表单必须真正消失，否则两块会同时堆在卡片里。 */
+/* .dlg-form sets display:grid explicitly, which overrides the UA's [hidden]{display:none};
+   the form must truly disappear when the success panel toggles, otherwise both stack inside the card. */
 .dlg-form[hidden],
 .dlg-done[hidden],
 .dlg-note[hidden] { display: none; }
@@ -852,7 +934,7 @@ body.dlg-open { overflow: hidden; }
     }
 }
 
-/* ---------- 平板 ---------- */
+/* ---------- Tablet ---------- */
 
 @media (max-width: 1080px) {
     .libbar { flex-basis: 150px; width: 150px; padding-right: 12px; }
@@ -860,7 +942,7 @@ body.dlg-open { overflow: hidden; }
     .list { padding-left: 16px; }
 }
 
-/* ---------- 手机：发布库横向排列，仍在固定区域 ---------- */
+/* ---------- Mobile: libraries laid out horizontally, still within a fixed area ---------- */
 
 @media (max-width: 860px) {
     .top-inner { padding: 9px 14px 0; }
@@ -909,7 +991,7 @@ body.dlg-open { overflow: hidden; }
 
     .list { padding: 10px 0 20px; }
 
-    /* 手机上横向放不下，每页条数换到翻页条下一行居中 */
+    /* No horizontal room on mobile, so the page-size selector wraps to the next pager row, centered */
     .pager { flex-wrap: wrap; }
     .pager-size {
         position: static;
@@ -931,7 +1013,7 @@ body.dlg-open { overflow: hidden; }
         min-width: 0;
     }
 
-    /* 手机上行内放不下，来源标签固定在卡片右上角（对应第一行右侧） */
+    /* No inline room on mobile, so the source badge is pinned to the card's top-right (aligned with row 1's right side) */
     .dl-src {
         position: absolute;
         top: 1px;
@@ -949,7 +1031,7 @@ body.dlg-open { overflow: hidden; }
     .dl-subs a { max-width: 100%; }
 }
 
-/* ---------- 手机：投稿弹窗改为底部抽屉 ---------- */
+/* ---------- Mobile: submission dialog becomes a bottom drawer ---------- */
 
 @media (max-width: 640px) {
     .dlg {
@@ -968,6 +1050,12 @@ body.dlg-open { overflow: hidden; }
 
     .dlg-head { padding: 15px 16px 12px; }
 
+    /* On mobile give the title, description and entry button one row each instead of cramming them together */
+    .dlg-submit .dlg-head { flex-wrap: wrap; row-gap: 8px; }
+    .dlg-head-right { width: 100%; margin-left: 0; padding-top: 0; }
+    .quick-link { flex: 1 1 auto; text-align: center; }
+    .quick-input { min-height: 170px; }
+
     .dlg-title { font-size: 16px; }
 
     .dlg-form {
@@ -976,7 +1064,7 @@ body.dlg-open { overflow: hidden; }
     }
 
     .dlg-foot {
-        margin: 4px -16px 0;
+        margin: 4px 0 0;
         padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
     }
 
@@ -994,7 +1082,7 @@ body.dlg-open { overflow: hidden; }
     * { transition: none !important; animation: none !important; }
 }
 
-/* ===== 投稿弹窗：多行草稿（与「新建链接」同一套横向布局） ===== */
+/* ===== Submission dialog: multi-row drafts (same horizontal layout as "New Link") ===== */
 .dlg-submit .dlg-card { width: min(1180px, calc(100vw - 32px)); }
 .dlg-form-wide { grid-template-columns: 1fr; gap: 10px; }
 .sub-toolbar { flex-direction: row; align-items: center; gap: 10px; }
@@ -1008,7 +1096,7 @@ body.dlg-open { overflow: hidden; }
 .sub-count { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
 .sub-draft-labels,
-.sub-draft { display: grid; grid-template-columns: 22px minmax(62px,.7fr) minmax(96px,1.5fr) minmax(112px,1.7fr) minmax(72px,.9fr) minmax(72px,.9fr) minmax(72px,.9fr) minmax(56px,.65fr) minmax(84px,1fr) 88px; gap: 6px; }
+.sub-draft { display: grid; grid-template-columns: 22px minmax(92px,.8fr) minmax(96px,1.5fr) minmax(112px,1.7fr) minmax(72px,.9fr) minmax(72px,.9fr) minmax(72px,.9fr) minmax(56px,.65fr) minmax(84px,1fr) 88px; gap: 6px; }
 .sub-draft-labels { padding: 0 10px 4px; font-size: 11px; color: var(--faint); }
 .sub-draft-labels span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sub-drafts { display: flex; flex-direction: column; gap: 8px; }
@@ -1023,6 +1111,45 @@ body.dlg-open { overflow: hidden; }
 }
 .sub-draft textarea.sd::placeholder { color: var(--faint); }
 .sub-draft textarea.sd:focus { outline: none; border-color: #94a3b8; }
+/* Submission dialog: link type dropdown + group/platform/tags multi-select (only existing categories can be picked, no new ones) */
+.sub-draft select.sd {
+    width: 100%; height: 32px; box-sizing: border-box; padding: 4px 4px;
+    border: 1px solid var(--line); border-radius: 7px; background: #fff;
+    font: 400 12px/1.4 var(--font); color: var(--ink); text-overflow: ellipsis;
+}
+.sub-draft select.sd:focus { outline: none; border-color: #94a3b8; }
+.sd-multi {
+    display: flex; align-items: center; gap: 3px; min-height: 32px; height: 32px;
+    padding: 3px 5px; border: 1px solid var(--line); border-radius: 7px; background: #fff;
+    cursor: pointer; overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+}
+.sd-multi::-webkit-scrollbar { display: none; }
+.sd-chips { display: contents; }
+.sd-chip {
+    display: inline-flex; flex: 0 0 auto; align-items: center; gap: 1px;
+    padding: 0 2px 0 6px; border-radius: 4px; background: #eef2f7; color: #334155;
+    font-size: 11px; line-height: 18px;
+}
+.sd-chip b { font-weight: 400; color: var(--faint); cursor: pointer; padding: 0 3px; font-size: 12px; }
+.sd-chip b:hover { color: #d4380d; }
+.sd-multi .sd-input {
+    flex: 1 0 70px; min-width: 50px; border: 0; outline: none; padding: 1px 2px;
+    background: transparent; font: 400 12px/1.4 var(--font); color: var(--ink);
+}
+.sd-multi .sd-input::placeholder { color: var(--faint); }
+.sd-menu {
+    position: fixed; z-index: 90; max-height: 230px; overflow: auto; display: none;
+    padding: 4px; background: #fff; border: 1px solid var(--line); border-radius: 8px;
+    box-shadow: 0 10px 28px rgba(15,23,42,.14);
+}
+.sd-menu.open { display: block; }
+.sd-opt {
+    display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px;
+    font-size: 12px; color: var(--ink-2); cursor: pointer; white-space: nowrap;
+}
+.sd-opt:hover { background: #f4f6f9; }
+.sd-opt.on { background: #f1f5f9; color: var(--ink); }
+.sd-opt .tick { width: 10px; color: var(--link); font-weight: 700; }
 .sub-draft-no { text-align: center; font-size: 11.5px; font-weight: 600; color: var(--muted); padding-top: 9px; }
 .sub-draft-ops { display: flex; gap: 3px; padding-top: 1px; }
 .sub-draft-ops button {
@@ -1039,7 +1166,7 @@ body.dlg-open { overflow: hidden; }
 @media (max-width: 900px) {
     .sub-draft-labels { display: none; }
     .sub-draft { grid-template-columns: 22px minmax(0, 1fr); }
-    .sub-draft textarea.sd { grid-column: 2; }
+    .sub-draft textarea.sd, .sub-draft select.sd, .sub-draft .sd-multi { grid-column: 2; }
     .sub-draft-ops { grid-column: 2; }
     .sub-draft-sub { grid-column: 2; flex-direction: column; }
     .sub-draft-sub > span { padding-top: 0; }

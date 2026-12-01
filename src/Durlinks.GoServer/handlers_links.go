@@ -17,11 +17,12 @@ func (a *App) handleStats(w http.ResponseWriter, r *http.Request) {
 		sql string
 		dst *int
 	}
-	var total, hidden, aiCount, netdisk, download int
+	var total, hidden, aiCount, subCount, netdisk, download int
 	queries := []kv{
 		{`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False(), &total},
 		{`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "IsHidden" = ` + a.db.True(), &hidden},
 		{`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "ImportSource" = 1`, &aiCount},
+		{`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "ImportSource" = 2`, &subCount},
 		{`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "LinkType" = '网盘'`, &netdisk},
 		{`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "LinkType" = '下载直链'`, &download},
 	}
@@ -31,7 +32,7 @@ func (a *App) handleStats(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// 分组数按逗号拆分后去重统计（与筛选页口径一致），不能用 COUNT(DISTINCT GroupName)
+	// Group count is deduplicated after splitting on commas (consistent with the filter page), not COUNT(DISTINCT GroupName)
 	groups := 0
 	groupSet := map[string]bool{}
 	rows, err := a.db.sql.Query(`SELECT "GroupName" FROM "Links" WHERE "IsDeleted" = ` + a.db.False())
@@ -61,14 +62,14 @@ func (a *App) handleStats(w http.ResponseWriter, r *http.Request) {
 	}
 	rows.Close()
 	groups = len(groupSet)
-	// 标签数只统计在用的（有 LinkTags 关联），排除孤立标签
+	// Tag count only counts in-use tags (with LinkTags associations), excluding orphan tags
 	tags := 0
 	if err := a.db.sql.QueryRow(`SELECT COUNT(DISTINCT tg."Id") FROM "Tags" tg WHERE EXISTS (SELECT 1 FROM "LinkTags" lt WHERE lt."TagId" = tg."Id")`).Scan(&tags); err != nil {
 		writeInternalErr(w, err)
 		return
 	}
 	writeOK(w, map[string]int{
-		"total": total, "hidden": hidden, "aiCount": aiCount,
+		"total": total, "hidden": hidden, "aiCount": aiCount, "subCount": subCount,
 		"groups": groups, "tags": tags, "netdisk": netdisk, "download": download,
 	})
 }
@@ -161,14 +162,15 @@ func (a *App) handleBatchDelete(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"affected": affected, "deleted": true})
 }
 
-// maxBatchIDs 单次批量操作的 ID 上限，防止生成超长 IN 子句导致数据库报错或内存问题。
+// maxBatchIDs caps IDs per batch operation, preventing overly long IN clauses that
+// cause database errors or memory issues.
 const maxBatchIDs = 1000
 
 func (a *App) execOnIDs(ids []int, sqlFmt string, head ...any) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	// SQLite 变量上限通常为 999，PostgreSQL 为 65535；统一截断到安全范围。
+	// SQLite's variable limit is usually 999, PostgreSQL's is 65535; truncate uniformly to a safe range.
 	if len(ids) > maxBatchIDs {
 		ids = ids[:maxBatchIDs]
 	}
@@ -232,7 +234,7 @@ func (a *App) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 			title = firstURL
 		}
 	}
-	linkType := nz(ptrStr(dto.LinkType), "官网/普通网址")
+	linkType := nz(ptrStr(dto.LinkType), "普通网址")
 	groupName := nz(ptrStr(dto.GroupName), "未分类")
 
 	tx, err := a.db.sql.Begin()
@@ -284,19 +286,19 @@ func (a *App) insertLink(tx *sql.Tx, l *Link) (int, error) {
 	if a.db.pg {
 		var id int
 		err := tx.QueryRow(a.db.Rebind(`INSERT INTO "Links"
-			("SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","CreatedAt","ImportSource","IsHidden","IsDeleted","SubmissionState","SubmissionId","LibraryId")
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING "Id"`),
+			("SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","CreatedAt","ImportSource","IsHidden","IsDeleted","SubmissionState","SubmissionId","LibraryId","PendingTags")
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING "Id"`),
 			l.SortOrder, l.LinkType, l.GroupName, l.Title, l.URL, nptr(l.ExtractCode), nptr(l.ExpireAt), nptr(l.Platform),
 			nptr(l.Version), nptr(l.Remark), nptr(l.Summary), created, int(l.ImportSource), a.db.BoolValue(l.IsHidden),
-			a.db.BoolValue(l.IsDeleted), l.SubmissionState, l.SubmissionID, l.LibraryID).Scan(&id)
+			a.db.BoolValue(l.IsDeleted), l.SubmissionState, l.SubmissionID, l.LibraryID, l.PendingTags).Scan(&id)
 		return id, err
 	}
 	res, err := tx.Exec(a.db.Rebind(`INSERT INTO "Links"
-		("SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","CreatedAt","ImportSource","IsHidden","IsDeleted","SubmissionState","SubmissionId","LibraryId")
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
+		("SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","CreatedAt","ImportSource","IsHidden","IsDeleted","SubmissionState","SubmissionId","LibraryId","PendingTags")
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
 		l.SortOrder, l.LinkType, l.GroupName, l.Title, l.URL, nptr(l.ExtractCode), nptr(l.ExpireAt), nptr(l.Platform),
 		nptr(l.Version), nptr(l.Remark), nptr(l.Summary), created, int(l.ImportSource),
-		a.db.BoolValue(l.IsHidden), a.db.BoolValue(l.IsDeleted), l.SubmissionState, l.SubmissionID, l.LibraryID)
+		a.db.BoolValue(l.IsHidden), a.db.BoolValue(l.IsDeleted), l.SubmissionState, l.SubmissionID, l.LibraryID, l.PendingTags)
 	if err != nil {
 		return 0, err
 	}
@@ -304,8 +306,9 @@ func (a *App) insertLink(tx *sql.Tx, l *Link) (int, error) {
 	return int(last), err
 }
 
-// replaceSubLinks 覆盖式写入附属链接（对应导入模板的「附属链接」列）。
-// 空值、非法协议、重复地址都会被丢弃，最多保留 20 条，避免一行塞进整本通讯录。
+// replaceSubLinks writes sub-links in overwrite mode (maps to the "附属链接" column of the import template).
+// Empty values, invalid protocols, and duplicate addresses are dropped; at most 20 are kept,
+// so a row can't swallow an entire address book.
 func (a *App) replaceSubLinks(tx *sql.Tx, linkID int, subs []SubLinkDto) error {
 	if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "LinkSubLinks" WHERE "LinkId" = ?`), linkID); err != nil {
 		return err
@@ -317,7 +320,7 @@ func (a *App) replaceSubLinks(tx *sql.Tx, linkID int, subs []SubLinkDto) error {
 		if raw == "" {
 			continue
 		}
-		// 用户常直接粘 "pan.baidu.com/s/xxx"，补协议比报错友好
+		// Users often paste "pan.baidu.com/s/xxx" directly; adding the protocol is friendlier than erroring
 		if !strings.Contains(raw, "://") {
 			raw = "https://" + strings.TrimLeft(raw, "/")
 		}
@@ -346,7 +349,7 @@ func (a *App) replaceSubLinks(tx *sql.Tx, linkID int, subs []SubLinkDto) error {
 	return nil
 }
 
-// replaceTags 覆盖式写入链接标签（去重、自动建标签）。
+// replaceTags writes link tags in overwrite mode (dedup, auto-create tags).
 func (a *App) replaceTags(tx *sql.Tx, linkID int, tags []string) error {
 	if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "LinkTags" WHERE "LinkId" = ?`), linkID); err != nil {
 		return err
@@ -361,8 +364,10 @@ func (a *App) replaceTags(tx *sql.Tx, linkID int, tags []string) error {
 		var tagID int
 		err := tx.QueryRow(a.db.Rebind(`SELECT "Id" FROM "Tags" WHERE "Name" = ?`), name).Scan(&tagID)
 		if err == sql.ErrNoRows {
-			// 并发下同名标签可能已被别的请求插入：UPSERT 吞掉唯一索引冲突再回查。
-			// 不能靠"插入失败后重查"——PostgreSQL 会把报错语句所在的事务直接标记为 aborted。
+			// Under concurrency, an identically named tag may already have been inserted by another
+			// request: UPSERT swallows the unique-index conflict then re-queries.
+			// Can't rely on "re-query after insert failure" — PostgreSQL marks the whole
+			// transaction of a failed statement as aborted.
 			if _, insErr := tx.Exec(a.db.Rebind(`INSERT INTO "Tags" ("Name") VALUES (?) ON CONFLICT ("Name") DO NOTHING`), name); insErr != nil {
 				return insErr
 			}
@@ -420,7 +425,8 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 		args = append(args, v)
 	}
 	if dto.LibraryID != nil {
-		// 必须在事务内查：SQLite 单连接，tx 之外的查询会等不到连接而永久阻塞
+		// Must query inside the transaction: SQLite has a single connection; a query
+		// outside tx would wait forever for the connection and block permanently
 		libID, err := a.db.resolveLibraryIDQ(tx, dto.LibraryID)
 		if err != nil {
 			writeInternalErr(w, err)
@@ -521,7 +527,7 @@ func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "单次最多 500 条")
 		return
 	}
-	// 移动/复制必须显式指定目标库，不能静默回退到默认库
+	// Move/copy must specify the target library explicitly; never silently fall back to the default library
 	if req.TargetLibraryID <= 0 {
 		writeErr(w, http.StatusBadRequest, "请选择目标发布库")
 		return
@@ -601,7 +607,7 @@ func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]int{"moved": len(ids)})
 }
 
-// handleCopyLinks POST /api/admin/links/copy（含 URL/附属链接/标签深拷贝）
+// handleCopyLinks POST /api/admin/links/copy (deep-copies URL / sub-links / tags)
 func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 	var req MoveCopyLinksRequest
 	if err := decodeJSON(r, &req, 8<<20); err != nil {
@@ -616,7 +622,7 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "单次最多复制 200 条")
 		return
 	}
-	// 移动/复制必须显式指定目标库，不能静默回退到默认库
+	// Move/copy must specify the target library explicitly; never silently fall back to the default library
 	if req.TargetLibraryID <= 0 {
 		writeErr(w, http.StatusBadRequest, "请选择目标发布库")
 		return
@@ -695,7 +701,7 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 			writeInternalErr(w, err)
 			return
 		}
-		// 深拷贝 URL / 附属链接 / 标签
+		// Deep-copy URL / sub-links / tags
 		if err := copyChildren(tx, src.ID, newID, a); err != nil {
 			writeInternalErr(w, err)
 			return
@@ -808,7 +814,7 @@ func (a *App) handleImportLinks(w http.ResponseWriter, r *http.Request) {
 	for _, item := range items {
 		urlText := ""
 		if strings.TrimSpace(item.RawText) != "" {
-			// RawText 也可能一行一个链接；逐行提取，不能只拿第一行丢掉后面几条。
+			// RawText may also carry one link per line; extract line by line — can't take only the first line and drop the rest.
 			var found []string
 			for _, line := range splitLines(item.RawText) {
 				if u := extractURL(line); u != "" {
@@ -825,7 +831,7 @@ func (a *App) handleImportLinks(w http.ResponseWriter, r *http.Request) {
 			urlText = strings.TrimSpace(item.URL)
 		}
 		if safe, err := sanitizeMultilineURL(urlText); err != nil {
-			// 单条危险协议直接跳过，不影响同批其它链接
+			// Skip a single dangerous protocol without affecting other links in the same batch
 			a.logf("导入跳过危险链接：%v", err)
 			continue
 		} else {
@@ -845,7 +851,7 @@ func (a *App) handleImportLinks(w http.ResponseWriter, r *http.Request) {
 		}
 		count++
 		id, err := a.insertLink(tx, &Link{
-			SortOrder: count, LinkType: nz(item.LinkType, "官网/普通网址"), GroupName: nz(item.GroupName, "未分类"),
+			SortOrder: count, LinkType: nz(item.LinkType, "普通网址"), GroupName: nz(item.GroupName, "未分类"),
 			Title: title, URL: urlText, Platform: strPtrOrNil(item.Platform), Summary: strPtrOrNil(item.Summary),
 			ImportSource: ImportAI, LibraryID: libID,
 		})
@@ -882,7 +888,8 @@ func (a *App) handleDedupe(w http.ResponseWriter, r *http.Request) {
 	cond := `"IsDeleted" = ` + a.db.False()
 	args := []any{}
 	if !all {
-		// 当前库去重必须指定库；否则无库过滤会跨库合并同 URL 并误删其它库的链接。
+		// Per-library dedupe must specify the library; otherwise no library filter would merge
+		// same-URL links across libraries and wrongly delete links in other libraries.
 		if req.LibraryID == nil || *req.LibraryID <= 0 {
 			writeErr(w, http.StatusBadRequest, "请指定要去的发布库")
 			return
@@ -934,10 +941,10 @@ func (a *App) handleDedupe(w http.ResponseWriter, r *http.Request) {
 		groups[key] = append(groups[key], x)
 	}
 
-	// 字段语义：
-	//   Groups     = 有重复的组数（不是总分组数）
-	//   Duplicates = 可清理的条数（每组 count-1 之和）
-	//   Kept       = 保留的组数（每组留一条）
+	// Field semantics:
+	//   Groups     = number of groups with duplicates (not total group count)
+	//   Duplicates = cleanable count (sum of count-1 per group)
+	//   Kept       = number of groups retained (one entry kept per group)
 	result := DedupeResult{Scanned: len(all_rows)}
 	var dupGroups [][]row
 	for _, g := range groups {
@@ -978,7 +985,7 @@ func (a *App) handleDedupe(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.DryRun {
-		// Kept 语义与实际执行保持一致：都是「保留的组数」
+		// Kept semantics stay consistent with actual execution: both mean "number of groups retained"
 		result.Message = fmt.Sprintf("预览：扫描 %d 条，发现 %d 组重复，可清理 %d 条（保留 %d 条）", result.Scanned, result.Groups, result.Duplicates, result.Kept)
 		writeOK(w, result)
 		return
@@ -1051,7 +1058,7 @@ func itoa(n int) string {
 	return string(buf[i:])
 }
 
-// extractDomain 取 host，去掉 www.
+// extractDomain extracts the host and strips www.
 func extractDomain(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -1078,20 +1085,22 @@ func extractURL(text string) string {
 	return m
 }
 
-// dangerousSchemes 是浏览器会当脚本/数据执行的协议，落库后一旦渲染成 href 就是存储型 XSS。
-// 只拦黑名单不拦白名单：库里合法存在 magnet:、ed2k:、thunder: 等自定义协议。
+// dangerousSchemes lists protocols browsers execute as script/data; once stored and
+// rendered as an href, they become stored XSS. Blacklist rather than whitelist:
+// the library legitimately stores custom protocols like magnet:, ed2k:, thunder:.
 var dangerousSchemes = map[string]bool{
 	"javascript": true, "vbscript": true, "data": true,
 	"file": true, "about": true, "blob": true, "jar": true,
 }
 
-// sanitizeLinkURL 拒绝危险协议；空串与相对路径放行。
+// sanitizeLinkURL rejects dangerous protocols; empty strings and relative paths pass through.
 func sanitizeLinkURL(raw string) (string, error) {
 	u := strings.TrimSpace(raw)
 	if u == "" {
 		return "", nil
 	}
-	// 去掉协议前可能存在的所有空白/控制字符（C0/C1），防止 "\x01javascript:"、"java\tscript:" 之类变形绕过协议检测
+	// Strip all whitespace/control characters (C0/C1) that may precede the scheme,
+	// preventing deformed bypasses like "\x01javascript:" or "java\tscript:" from evading scheme detection
 	probe := strings.Map(func(r rune) rune {
 		if r == ' ' || r < 0x20 || (r >= 0x7f && r <= 0x9f) {
 			return -1
@@ -1114,8 +1123,9 @@ func sanitizeLinkURL(raw string) (string, error) {
 	return u, nil
 }
 
-// sanitizeMultilineURL 逐行消毒多行「链接」单元格。
-// 只检查整串第一个冒号会漏掉第二行的 javascript:/data:，所以必须按行过一遍。
+// sanitizeMultilineURL sanitizes a multi-line "链接" cell line by line.
+// Checking only the first colon of the whole string would miss javascript:/data: on
+// the second line, so every line must be checked.
 func sanitizeMultilineURL(raw string) (string, error) {
 	lines := splitLines(raw)
 	if len(lines) == 0 {
@@ -1134,11 +1144,12 @@ func sanitizeMultilineURL(raw string) (string, error) {
 	return strings.Join(out, "\n"), nil
 }
 
-// softDeleteInChunks 分块软删除。
+// softDeleteInChunks soft-deletes in chunks.
 //
-// SQL 的 IN (...) 有变量个数上限（SQLite 999 / PostgreSQL 65535），
-// 一次塞上万个 id 会直接报错；而且 execOnIDs 会静默截断到 maxBatchIDs，
-// 结果是"去重只删掉前 1000 条"却回报已完成。分块循环把这件事做对。
+// SQL's IN (...) has a variable-count limit (SQLite 999 / PostgreSQL 65535); stuffing
+// tens of thousands of ids in one go errors out immediately. Also, execOnIDs silently
+// truncates to maxBatchIDs, resulting in "dedupe only deleted the first 1000" while
+// reporting completion. The chunked loop gets this right.
 func (a *App) softDeleteInChunks(ids []int, chunk int) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil

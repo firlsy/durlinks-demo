@@ -18,10 +18,11 @@ import (
 	"time"
 )
 
-// 通知推送：钉钉自定义机器人 + SMTP 邮件。
-// 投稿成功后在后台 goroutine 里发送，发送失败只写日志，不影响用户提交结果。
+// Notification push: DingTalk custom robot + SMTP email.
+// Sent in a background goroutine after a submission is stored; failures are only logged
+// and never affect the user's submission result.
 
-// notifyPayload 渲染通知模板用的数据。
+// notifyPayload carries the data used to render the notification template.
 type notifyPayload struct {
 	Code    string
 	IP      string
@@ -31,7 +32,7 @@ type notifyPayload struct {
 	At      time.Time
 }
 
-// renderNotify 把模板里的 {code} {ip} {count} {library} {items} {time} 换成实际内容。
+// renderNotify replaces {code} {ip} {count} {library} {items} {time} in the template with actual content.
 func renderNotify(tpl string, p notifyPayload) string {
 	if strings.TrimSpace(tpl) == "" {
 		tpl = defaultNotifyTemplate
@@ -54,7 +55,7 @@ func renderNotify(tpl string, p notifyPayload) string {
 	return repl.Replace(tpl)
 }
 
-// notifyTitle 取模板第一行作为邮件主题 / 日志摘要。
+// notifyTitle takes the template's first line as the email subject / log summary.
 func notifyTitle(text string, fallback string) string {
 	line := strings.TrimSpace(strings.SplitN(text, "\n", 2)[0])
 	if line == "" {
@@ -66,7 +67,8 @@ func notifyTitle(text string, fallback string) string {
 	return line
 }
 
-// sendDing 通过钉钉自定义机器人 webhook 发文本消息，支持「加签」安全设置。
+// sendDing sends a text message via a DingTalk custom robot webhook, supporting the
+// "signed" security setting.
 func sendDing(cfg *NotifyConfig, text string) error {
 	hook := strings.TrimSpace(cfg.DingWebhook)
 	if hook == "" {
@@ -83,8 +85,9 @@ func sendDing(cfg *NotifyConfig, text string) error {
 		}
 		hook = hook + sep + "timestamp=" + ts + "&sign=" + sign
 	}
-	// webhook 是管理员填写的外部地址，必须走公网白名单；否则测试接口会变成
-	// 可读响应的 SSRF，能探测内网服务与云元数据。
+	// The webhook is an externally entered admin address and must pass the public-network
+	// whitelist; otherwise the test endpoint becomes a readable-response SSRF that can
+	// probe intranet services and cloud metadata.
 	if _, err := validatePublicHTTPURL(hook); err != nil {
 		return fmt.Errorf("webhook 地址被拒绝：%v", err)
 	}
@@ -111,7 +114,8 @@ func sendDing(cfg *NotifyConfig, text string) error {
 	return nil
 }
 
-// sendMail 通过 SMTP 发送纯文本邮件。UseTLS=true 走 465 直连 TLS，否则用 STARTTLS 自动协商。
+// sendMail sends a plain-text email via SMTP. With UseTLS=true it connects directly to
+// TLS on 465; otherwise it negotiates STARTTLS automatically.
 func sendMail(cfg *NotifyConfig, subject, text string) error {
 	host := strings.TrimSpace(cfg.SmtpHost)
 	port := cfg.SmtpPort
@@ -189,7 +193,8 @@ func splitMailList(s string) []string {
 	return out
 }
 
-// buildMail 组装一封 UTF-8 纯文本邮件（主题做 RFC2047 编码，避免中文变乱码）。
+// buildMail assembles a UTF-8 plain-text email (the subject is RFC2047-encoded to keep
+// CJK text from being garbled).
 func buildMail(from string, to []string, subject, text string) []byte {
 	var b strings.Builder
 	b.WriteString("From: " + from + "\r\n")
@@ -203,7 +208,8 @@ func buildMail(from string, to []string, subject, text string) []byte {
 	return []byte(b.String())
 }
 
-// dispatchNotify 按配置把同一条通知发到已启用的渠道，错误汇总返回。
+// dispatchNotify sends the same notification to every enabled channel per config,
+// returning collected errors.
 func (a *App) dispatchNotify(text string) []string {
 	cfg, err := a.loadNotifyConfig()
 	if err != nil {
@@ -223,7 +229,7 @@ func (a *App) dispatchNotify(text string) []string {
 	return errs
 }
 
-// notifySubmission 在投稿入库后异步推送，不阻塞用户请求。
+// notifySubmission pushes asynchronously after a submission is stored, without blocking the request.
 func (a *App) notifySubmission(p notifyPayload) {
 	go func() {
 		cfg, err := a.loadNotifyConfig()

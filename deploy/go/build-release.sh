@@ -1,30 +1,31 @@
 #!/usr/bin/env bash
-# 本地构建 release 包（纯离线：只编译 + 打包，不联网、不打 tag、不推送）
-# 用法：bash deploy/go/build-release.sh [vX.Y.Z]     版本号默认取 docs/VERSION.md 的「当前版本」
-# 产物：release/<版本>/
-#         durlinks-<版本>-linux-amd64.zip
-#         durlinks-<版本>-linux-arm64.zip
-#         durlinks-<版本>-windows-amd64.zip
+# Build release packages locally (fully offline: compile + package only; no network, no tagging, no push)
+# Usage: bash deploy/go/build-release.sh [vX.Y.Z]     version defaults to the "Current Version" in docs/VERSION.md
+# Output: release/<version>/
+#         durlinks-<version>-linux-amd64.zip
+#         durlinks-<version>-linux-arm64.zip
+#         durlinks-<version>-windows-amd64.zip
 #         SHA256SUMS.txt
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-VER="${1:-$(sed -n 's/^## 当前版本：[[:space:]]*//p' "$ROOT/docs/VERSION.md" | head -1 | tr -d '[:space:]')}"
+VER="${1:-$(sed -n 's/^## Current version:[[:space:]]*//p' "$ROOT/docs/VERSION.md" | head -1 | tr -d '[:space:]')}"
 if [ -z "${VER:-}" ]; then
-    echo "[x] 未能从 docs/VERSION.md 读到版本号，可手动传入：bash deploy/go/build-release.sh v1.8.29"
+    echo "[x] Could not read the version from docs/VERSION.md; pass it manually: bash deploy/go/build-release.sh v1.8.29"
     exit 1
 fi
 GO_BIN="${GO:-go}"
 PY="${PYTHON:-$(command -v python3 || command -v python || true)}"
 if [ -z "$PY" ]; then
-    echo "[x] 需要 python3 用于打包 zip（或用 PYTHON=/path/to/python 指定）"
+    echo "[x] python3 is required for zip packaging (or set PYTHON=/path/to/python)"
     exit 1
 fi
 OUT="$ROOT/release/$VER"
 WORK="$OUT/.work"
 
-# 删临时目录：Git Bash 下 rm/python 删含 .exe 的目录会被安全钩子打断（进程收到 SIGTERM），
-# 改用 cmd rmdir；其他平台仍用 python，避免依赖 rm 的存在
+# Deleting the temp dir: under Git Bash, rm/python deleting a directory containing .exe files gets
+# interrupted by a security hook (the process receives SIGTERM), so use cmd rmdir there;
+# other platforms still use python to avoid depending on rm being present
 clean_dir() {
     if command -v cygpath >/dev/null 2>&1; then
         cmd //c rmdir /s /q "$(cygpath -w "$1")" >/dev/null 2>&1 || true
@@ -36,7 +37,7 @@ clean_dir() {
 clean_dir "$WORK"
 mkdir -p "$WORK" "$OUT"
 
-echo "==> 版本 $VER"
+echo "==> Version $VER"
 "$GO_BIN" version | sed 's/^/    /'
 
 cat > "$WORK/appsettings.example.json" <<'EOF'
@@ -63,7 +64,8 @@ with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
         rel = os.path.relpath(p, src).replace(os.sep, "/")
         info = zipfile.ZipInfo.from_file(p, rel)
         name = os.path.basename(p)
-        # 在 Windows 上构建时文件没有执行位，这里按用途统一给权限，Linux 解压即可运行
+        # When building on Windows, files have no executable bit; assign permissions by
+        # purpose here so archives extract ready-to-run on Linux
         mode = 0o755 if (name.endswith((".sh", ".bat", ".exe")) or name == "durlinks-server") else 0o644
         info.external_attr = (0o100000 | mode) << 16
         with open(p, "rb") as f:
@@ -76,7 +78,7 @@ build() { # platform os arch exe_suffix
     local plat=$1 os=$2 arch=$3 exe=$4
     local dir="$WORK/durlinks-$VER-$plat"
     mkdir -p "$dir"
-    echo "==> 编译 $plat"
+    echo "==> Building $plat"
     ( cd "$ROOT/src/Durlinks.GoServer" \
         && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" "$GO_BIN" build -trimpath -ldflags "-s -w" \
              -o "$dir/durlinks-server$exe" . )
@@ -86,11 +88,11 @@ build() { # platform os arch exe_suffix
         cp "$ROOT/deploy/durlinks.service" "$dir/durlinks.service"
         cat > "$dir/install.sh" <<'SH'
 #!/usr/bin/env bash
-# 一键安装到 /opt/durlinks（需要 root）
+# One-shot install to /opt/durlinks (requires root)
 set -euo pipefail
-[ "$(id -u)" = "0" ] || { echo "请用 sudo 运行：sudo ./install.sh"; exit 1; }
+[ "$(id -u)" = "0" ] || { echo "Run with sudo: sudo ./install.sh"; exit 1; }
 DIR="$(cd "$(dirname "$0")" && pwd)"
-command -v systemctl >/dev/null || { echo "没有 systemd，请改用二进制方式手动部署"; exit 1; }
+command -v systemctl >/dev/null || { echo "systemd not found; fall back to manual binary deployment"; exit 1; }
 
 useradd -r -s /usr/sbin/nologin durlinks 2>/dev/null || true
 mkdir -p /opt/durlinks/app /opt/durlinks/data
@@ -102,7 +104,7 @@ if [ ! -f /opt/durlinks/app/appsettings.json ]; then
         -e 's|"Path": "data/durlinks.db"|"Path": "/opt/durlinks/data/durlinks.db"|' \
         "$DIR/appsettings.example.json" > /opt/durlinks/app/appsettings.json
     chmod 600 /opt/durlinks/app/appsettings.json
-    echo "    已生成 /opt/durlinks/app/appsettings.json（随机 JWT 密钥）"
+    echo "    Generated /opt/durlinks/app/appsettings.json (random JWT secret)"
 fi
 
 chown -R durlinks:durlinks /opt/durlinks
@@ -112,8 +114,8 @@ systemctl enable --now durlinks
 sleep 1
 systemctl --no-pager --lines=8 status durlinks || true
 echo
-echo "用户端： http://<服务器IP>:8789"
-echo "管理端： http://<服务器IP>:8788   账号 admin，初始口令见首次启动日志"
+echo "Public site: http://<server-ip>:8789"
+echo "Admin site:  http://<server-ip>:8788   account admin; the initial password is in the first-start log"
 SH
         chmod +x "$dir/install.sh"
     else
@@ -124,7 +126,7 @@ cd /d "%~dp0"
 title Durlinks Server
 
 if not exist durlinks-server.exe (
-    echo [x] 未找到 durlinks-server.exe，请重新解压完整发布包
+    echo [x] durlinks-server.exe not found. Please re-extract the full release package.
     pause
     exit /b 1
 )
@@ -132,28 +134,29 @@ if not exist durlinks-server.exe (
 if /i "%~1"=="fg" goto foreground
 
 echo ============================================================
-echo   Durlinks 正在启动（后台运行）
-echo     用户端： http://localhost:8789
-echo     管理端： http://localhost:8788
-echo     管理员： admin（初始口令见启动日志 / data\admin-initial-password.txt）
+echo   Durlinks is starting (background mode)
+echo     Public site: http://localhost:8789
+echo     Admin site:  http://localhost:8788
+echo     Admin account: admin (initial password in the start log / data\admin-initial-password.txt)
 echo.
-echo   首次运行会自动生成 appsettings.json（内含随机 JWT 密钥）
-echo   启动后服务转入后台：关闭本窗口不影响运行
-echo   停止服务：双击 stop.bat
-echo   前台看日志：start.bat fg（关窗口即停服）
+echo   On first run, appsettings.json is generated automatically (with a random JWT secret)
+echo   After startup the service moves to the background: closing this window does not stop it
+echo   To stop the service: double-click stop.bat
+echo   To watch logs in the foreground: start.bat fg (closing the window stops the service)
 echo ============================================================
 echo.
 
-rem 稍等 3 秒再打开浏览器，避开服务启动时间
+rem Wait 3 seconds before opening the browser so the service has time to start
 start "" /min cmd /c "timeout /t 3 >nul & explorer http://localhost:8789"
 
-rem 关窗口不停服：服务在端口就绪后主动脱离控制台，日志同时写入 logs\server.log
+rem Closing the window does not stop the service: the service detaches from the console once
+rem the port is ready, and logs are also written to logs\server.log
 set "DURLINKS_DETACH=1"
 
 durlinks-server.exe
 set "CODE=%errorlevel%"
 echo.
-rem 服务进程已把控制台代码页切成 UTF-8，这段提示改用 ASCII 免得乱码
+rem The service process switches the console code page to UTF-8, so keep this hint ASCII-only to avoid garbled text
 if not "%CODE%"=="0" (
     echo [x] Server exited with code %CODE%. Port in use, or appsettings.json is invalid?
     echo     Check ports.public / ports.admin in appsettings.json, then run start.bat again.
@@ -166,11 +169,11 @@ exit /b
 set "DURLINKS_DETACH="
 set "DURLINKS_WATCH_PARENT=1"
 echo ============================================================
-echo   Durlinks 前台调试模式
-echo     用户端： http://localhost:8789
-echo     管理端： http://localhost:8788
+echo   Durlinks foreground debug mode
+echo     Public site: http://localhost:8789
+echo     Admin site:  http://localhost:8788
 echo.
-echo   日志直接打印在本窗口；关闭窗口或 Ctrl+C 即停止服务
+echo   Logs print directly in this window; closing the window or Ctrl+C stops the service
 echo ============================================================
 echo.
 durlinks-server.exe
@@ -180,11 +183,13 @@ BAT
         cat > "$dir/stop.bat" <<'BAT'
 @echo off
 taskkill /f /im durlinks-server.exe >nul 2>&1
-if errorlevel 1 (echo 服务当前未运行) else (echo 已停止 Durlinks)
+if errorlevel 1 (echo The service is not currently running) else (echo Durlinks has been stopped)
 pause
 BAT
-        # 批处理按 ANSI(GBK) + CRLF 落盘：cmd 不认 UTF-8 中文，
-        # 而 chcp 65001 写在脚本里会在多字节字符处错位解析（'按' is not recognized）
+        # Batch files are written as ANSI(GBK) + CRLF: cmd cannot handle UTF-8 Chinese,
+        # and chcp 65001 inside the script causes misaligned parsing at multibyte chars
+        # (a stray "is not recognized" error on the first line).
+        # With English-only content this conversion is a no-op but is kept for CRLF normalization.
         "$PY" - "$dir/start.bat" "$dir/stop.bat" <<'PY'
 import sys
 for p in sys.argv[1:]:
@@ -200,8 +205,8 @@ build linux-amd64   linux   amd64 ""
 build linux-arm64   linux   arm64 ""
 build windows-amd64 windows amd64 ".exe"
 
-echo "==> 校验和"
+echo "==> Checksums"
 ( cd "$OUT" && sha256sum durlinks-"$VER"-*.zip > SHA256SUMS.txt && cat SHA256SUMS.txt )
 
 clean_dir "$WORK"
-echo "==> 完成：$OUT"
+echo "==> Done: $OUT"

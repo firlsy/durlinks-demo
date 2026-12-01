@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 )
 
-// submitItem 是一次投稿里的一条链接（投稿界面一行草稿）。
+// submitItem is one link within a submission (one draft row in the submission UI).
 type submitItem struct {
 	LinkType    string   `json:"linkType"`
 	Title       string   `json:"title"`
@@ -27,8 +27,9 @@ type submitItem struct {
 	ExpireAt    string   `json:"expireAt"`
 }
 
-// submitLinkRequest 是用户端「投稿」弹窗提交的载荷。
-// 新版一次可带 1-10 条（items）；旧版单条字段仍兼容，避免缓存页面提交失败。
+// submitLinkRequest is the payload submitted by the client-side "投稿" dialog.
+// The new version can carry 1-10 items per request; legacy single-item fields remain
+// compatible so cached pages don't fail to submit.
 type submitLinkRequest struct {
 	LibraryID *int         `json:"libraryId"`
 	Items     []submitItem `json:"items"`
@@ -44,7 +45,7 @@ type submitLinkRequest struct {
 	Remark      string   `json:"remark"`
 	SubLinks    []string `json:"subLinks"`
 
-	// 蜜罐字段：CSS 隐藏，正常用户看不见；机器人无脑填满，直接静默丢弃。
+	// Honeypot field: hidden with CSS, invisible to real users; bots fill it blindly and are silently dropped.
 	Website string `json:"website"`
 }
 
@@ -60,14 +61,14 @@ const (
 	submitMaxRemark  = 500
 	submitMaxVersion = 64
 
-	// 一次投稿最多 10 条，每个 IP 每小时最多 10 次（白名单豁免次数限制）。
+	// At most 10 items per submission, and at most 10 submissions per IP per hour (whitelist is exempt from the count limit).
 	submitMaxItemsPerBatch  = 10
 	submitMaxBatchesPerHour = 10
-	// 附属链接每条最多 20 个
+	// At most 20 sub-links per item
 	submitMaxSubLinks = 20
 )
 
-// 常见网盘域名：命中就自动标成「网盘」，省得管理员每条手动改。
+// Common netdisk domains: a hit auto-labels the link as "网盘", saving admins manual edits per entry.
 var netdiskHosts = []string{
 	"pan.baidu.com", "yun.baidu.com", "eyun.baidu.com",
 	"aliyundrive.com", "alipan.com", "pan.quark.cn",
@@ -77,7 +78,7 @@ var netdiskHosts = []string{
 	"lanzoux.com", "lanzouw.com", "jianguoyun.com", "ctfile.com",
 }
 
-var linkTypeWhitelist = []string{"下载直链", "官网/普通网址", "网盘", "磁力"}
+var linkTypeWhitelist = []string{"下载直链", "普通网址", "网盘", "磁力"}
 
 func isNetdiskHost(host string) bool {
 	h := strings.ToLower(strings.TrimPrefix(host, "www."))
@@ -89,8 +90,9 @@ func isNetdiskHost(host string) bool {
 	return false
 }
 
-// trustedProxy 判断 RemoteAddr 是否是允许改写代理头的来源。
-// 默认只有 BehindProxy=true 且来源为回环才信任；其它代理需显式列在 TrustedProxies。
+// trustedProxy decides whether RemoteAddr is a source allowed to rewrite proxy headers.
+// By default only BehindProxy=true with a loopback source is trusted; other proxies
+// must be explicitly listed in TrustedProxies.
 func (a *App) trustedProxy(r *http.Request) bool {
 	if a.cfg == nil || !a.cfg.Security.BehindProxy {
 		return false
@@ -120,8 +122,9 @@ func (a *App) trustedProxy(r *http.Request) bool {
 	return false
 }
 
-// realClientIP 取真实客户端 IP。只有可信代理才会读取 X-Real-IP / X-Forwarded-For；
-// 直连或未知代理一律用 RemoteAddr，避免 LAN 客户端伪造头绕过限流与 IP 规则。
+// realClientIP resolves the real client IP. X-Real-IP / X-Forwarded-For are read only
+// from trusted proxies; direct connections or unknown proxies always use RemoteAddr,
+// so LAN clients can't forge headers to bypass rate limiting and IP rules.
 func (a *App) realClientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -149,8 +152,8 @@ func (a *App) realClientIP(r *http.Request) string {
 	return direct
 }
 
-// normalizeSubmitURL 补全协议并只放行 http/https。
-// 用户习惯直接粘 "pan.baidu.com/s/xxx"，这里补 https:// 而不是报错。
+// normalizeSubmitURL completes the protocol and allows only http/https.
+// Users habitually paste "pan.baidu.com/s/xxx"; add https:// here instead of erroring.
 func normalizeSubmitURL(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -178,8 +181,9 @@ func normalizeSubmitURL(raw string) (string, error) {
 	return u.String(), nil
 }
 
-// multiValue 把用户输入拆成逗号分隔的多个值（应用内分组/平台就是这种存储格式），
-// 去重、限个数；换行也当分隔符，方便一次粘多行。
+// multiValue splits user input into comma-separated values (groups/platforms use this
+// storage format in-app), deduplicating and capping the count; newlines also act as
+// separators so multiple lines can be pasted at once.
 func multiValue(raw string, maxItems int) string {
 	raw = strings.ReplaceAll(raw, "，", ",")
 	raw = strings.ReplaceAll(raw, "\r\n", "\n")
@@ -203,7 +207,7 @@ func multiValue(raw string, maxItems int) string {
 	return strings.Join(out, ",")
 }
 
-// cleanTags 规范化标签：去掉开头的 #，去重，限个数与长度；换行 / 逗号都算分隔。
+// cleanTags normalizes tags: strips leading #, deduplicates, caps count and length; newlines / commas both separate.
 func cleanTags(raw []string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(raw))
@@ -229,7 +233,7 @@ func cleanTags(raw []string) []string {
 	return out
 }
 
-// resolveLinkType 只接受白名单里的形式；空值或非法值时按域名自动判定。
+// resolveLinkType accepts only whitelisted types; on empty or invalid values it auto-detects by domain.
 func resolveLinkType(raw, linkURL string) string {
 	v := strings.TrimSpace(raw)
 	for _, t := range linkTypeWhitelist {
@@ -240,10 +244,10 @@ func resolveLinkType(raw, linkURL string) string {
 	if u, err := url.Parse(linkURL); err == nil && isNetdiskHost(u.Hostname()) {
 		return "网盘"
 	}
-	return "官网/普通网址"
+	return "普通网址"
 }
 
-// cleanSubLinks 附属链接去重 + 自动补协议，最多 20 条。
+// cleanSubLinks deduplicates sub-links and auto-completes protocols, at most 20 items.
 func cleanSubLinks(raw []string) []SubLinkDto {
 	seen := map[string]bool{}
 	out := make([]SubLinkDto, 0, len(raw))
@@ -272,16 +276,18 @@ func cleanSubLinks(raw []string) []SubLinkDto {
 	return out
 }
 
-// submitSkipped 被跳过的条目（重复 / 非法），返回给前端展示。
+// submitSkipped is a skipped entry (duplicate / invalid), returned to the frontend for display.
 type submitSkipped struct {
 	URL    string `json:"url"`
 	Reason string `json:"reason"`
 }
 
-// handleSubmitLink POST /api/submit —— 用户端投稿。
-// 一次提交 1-10 条，生成一个投稿ID（Submissions 批次），所有条目 IsHidden=true 进入待审核。
+// handleSubmitLink POST /api/submit —— client-side submission.
+// One submission carries 1-10 items and generates a submission ID (a Submissions batch);
+// all items enter pending review with IsHidden=true.
 func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
-	// 只吃 JSON：跨站表单发不出这个 Content-Type（会触发预检），顺带挡掉一批垃圾提交。
+	// Accept JSON only: cross-site forms can't send this Content-Type (it triggers a
+	// preflight), which also blocks a batch of junk submissions.
 	if ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))); !strings.HasPrefix(ct, "application/json") {
 		writeErr(w, http.StatusUnsupportedMediaType, "请求格式不正确")
 		return
@@ -291,7 +297,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "提交内容无法解析")
 		return
 	}
-	// 蜜罐命中：给机器人一个成功的假象，不写库。
+	// Honeypot hit: give bots the illusion of success; nothing is written.
 	if strings.TrimSpace(req.Website) != "" {
 		writeOK(w, map[string]any{"id": 0, "code": "", "pending": true, "accepted": 0})
 		return
@@ -299,7 +305,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 
 	items := req.Items
 	if len(items) == 0 && strings.TrimSpace(req.Title) != "" {
-		// 兼容旧版单条载荷
+		// Legacy single-item payload compatibility
 		items = []submitItem{{
 			Title: req.Title, URL: req.URL, GroupName: req.GroupName, Platform: req.Platform,
 			Tags: req.Tags, Remark: req.Summary, ExtractCode: req.ExtractCode,
@@ -325,9 +331,9 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "当前 IP 已被限制投稿")
 		return
 	}
-	// 次数限制放到事务内做，见下方 Begin 后的说明。
+	// Count limit is enforced inside the transaction; see the note after Begin below.
 
-	// 发布库必须是网页端可见的库，不能让投稿落进隐藏库。
+	// The target library must be visible on the web channel; submissions can't land in hidden libraries.
 	libs, err := a.publicLibraries("web")
 	if err != nil {
 		writeInternalErr(w, err)
@@ -355,7 +361,11 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 逐条校验 + 去重。重复不整批失败，跳过并在结果里说明，用户体验更好。
+	// Submissions allow user-entered new groups/platforms/tags: no category whitelist
+	// filtering here, only length/count cleanup; actual category creation happens when
+	// an admin approves (see reviewSubmission).
+	// Per-item validation + dedup. Duplicates don't fail the whole batch; they're skipped
+	// and explained in the result, which is a better user experience.
 	type prepared struct {
 		title    string
 		url      string
@@ -367,6 +377,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		extract  string
 		expire   string
 		tags     []string
+		tagsJSON string
 		subLinks []SubLinkDto
 	}
 	var ready []prepared
@@ -376,7 +387,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		title := strings.TrimSpace(raw.Title)
 		urlText := strings.TrimSpace(raw.URL)
 		if title == "" && urlText == "" {
-			continue // 空行直接忽略，前端「再加一条」常留空行
+			continue // Ignore empty rows directly; the frontend's "add one more" often leaves an empty row
 		}
 		if title == "" {
 			title = urlText
@@ -413,6 +424,8 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		if group == "" {
 			group = "未分类"
 		}
+		tags := cleanTags(raw.Tags)
+		tagsJSON, _ := json.Marshal(tags)
 		ready = append(ready, prepared{
 			title: title, url: linkURL, group: group,
 			platform: multiValue(raw.Platform, 3),
@@ -421,7 +434,8 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 			version:  strings.TrimSpace(raw.Version),
 			extract:  strings.TrimSpace(raw.ExtractCode),
 			expire:   strings.TrimSpace(raw.ExpireAt),
-			tags:     cleanTags(raw.Tags),
+			tags:     tags,
+			tagsJSON: string(tagsJSON),
 			subLinks: cleanSubLinks(raw.SubLinks),
 		})
 	}
@@ -434,7 +448,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 新投稿排在最前：管理端第一页就能看到，审核通过后也是最新在前。
+	// New submissions sort first: visible on the admin's first page, and after approval the newest are still first.
 	var minSort sql.NullInt64
 	if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT MIN("SortOrder") FROM "Links" WHERE "LibraryId" = ?`), libID).Scan(&minSort); err != nil {
 		writeInternalErr(w, err)
@@ -452,9 +466,10 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
-	// 白名单豁免每小时次数限制（信任用户），黑名单上面已拦掉。
-	// 计数与 INSERT 放在同一事务：SQLite 单连接串行化事务，Postgres 用
-	// pg_advisory_xact_lock 按 IP 串行化，避免并发请求同时通过检查后各写一批。
+	// Whitelist is exempt from the hourly count limit (trusted users); blacklist was blocked above.
+	// Counting and INSERT share one transaction: SQLite serializes transactions on a single
+	// connection; PostgreSQL serializes per-IP via pg_advisory_xact_lock, preventing concurrent
+	// requests from each passing the check and writing their own batch.
 	if kind != IPRuleWhite {
 		if a.db.pg {
 			if _, err := tx.Exec(`SELECT pg_advisory_xact_lock($1)`, advisoryLockKey(ip)); err != nil {
@@ -474,8 +489,10 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 原始内容快照，管理端看「投稿ID」时可以还原用户当时提交了什么（含已跳过的）。
-	// 截断按 rune 边界，避免把中文字符劈成半个、落库后变乱码。
+	// Raw-content snapshot: when admins view a submission ID they can see exactly what the
+	// user submitted at the time (including skipped items).
+	// Truncation respects rune boundaries, avoiding splitting Chinese characters in half
+	// and storing mojibake.
 	snapshot, _ := json.Marshal(items)
 	snapshot = truncateUTF8(snapshot, 32<<10)
 	submitID, err := a.createSubmission(tx, ip, r.UserAgent(), libID, len(ready), string(snapshot))
@@ -490,8 +507,8 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 			SortOrder: sortBase + i, LinkType: r0.linkType, GroupName: r0.group, Title: r0.title, URL: r0.url,
 			ExtractCode: nzPtr(r0.extract), ExpireAt: nzPtr(r0.expire), Platform: nzPtr(r0.platform),
 			Version: nzPtr(r0.version), Remark: nzPtr(r0.remark),
-			ImportSource: ImportManual, IsHidden: true, SubmissionState: SubmissionPending,
-			SubmissionID: &submitID, LibraryID: &libID,
+			ImportSource: ImportSubmission, IsHidden: true, SubmissionState: SubmissionPending,
+			SubmissionID: &submitID, LibraryID: &libID, PendingTags: r0.tagsJSON,
 		})
 		if err != nil {
 			writeInternalErr(w, err)
@@ -501,10 +518,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 			writeInternalErr(w, err)
 			return
 		}
-		if err := a.replaceTags(tx, newID, r0.tags); err != nil {
-			writeInternalErr(w, err)
-			return
-		}
+		// Tags stay in PendingTags for now; Tags rows and LinkTags links are created on approval (see reviewSubmission)
 		if err := a.replaceSubLinks(tx, newID, r0.subLinks); err != nil {
 			writeInternalErr(w, err)
 			return
@@ -518,7 +532,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 
 	a.logf("收到投稿 %s：%d 条（%s）", submissionCode(submitID), len(createdIDs), ip)
 
-	// 通知内容：每条一行，带分组/平台，便于手机上一眼判断要不要审。
+	// Notification content: one line per item, with group/platform, for at-a-glance triage on a phone.
 	lines := make([]string, 0, len(ready))
 	for i, r0 := range ready {
 		line := itoa(i+1) + ". " + r0.title + " " + r0.url
@@ -541,7 +555,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// nzPtr 空串转 nil，避免往库里写一堆空字符串。
+// nzPtr converts an empty string to nil, avoiding storing piles of empty strings.
 func nzPtr(s string) *string {
 	s = strings.TrimSpace(s)
 	if s == "" {

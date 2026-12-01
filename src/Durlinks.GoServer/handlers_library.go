@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// publicLibraries 返回指定渠道可见的发布库（用户端首页与服务端渲染共用）。
+// publicLibraries returns publish libraries visible to the given channel (shared by the client homepage and server-side rendering).
 func (a *App) publicLibraries(channel string) ([]LibraryDto, error) {
 	cond := `"IsDeleted" = ` + a.db.False()
 	if strings.EqualFold(channel, "client") {
@@ -51,7 +51,7 @@ func (a *App) handlePublicLibraries(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, out)
 }
 
-// handleAdminLibraries GET /api/admin/libraries（含各库链接数）
+// handleAdminLibraries GET /api/admin/libraries (includes per-library link counts)
 func (a *App) handleAdminLibraries(w http.ResponseWriter, r *http.Request) {
 	counts := map[int]int{}
 	if rows, err := a.db.sql.Query(`SELECT "LibraryId", COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "LibraryId" IS NOT NULL GROUP BY "LibraryId"`); err == nil {
@@ -202,8 +202,8 @@ func (a *App) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleSetAllLibraryChannel POST /api/admin/libraries/channel
-// 一键把「全部发布库」在某个渠道（网页端 / 客户端）的可见性改成同一个值。
-// 只动展示开关，不碰名称、排序与链接，误操作可直接再点一次恢复。
+// Toggle visibility of "all publish libraries" on a given channel (web / client) to the same value in one shot.
+// Only display switches are touched; names, ordering, and links are untouched, so a misclick can be reverted with one more click.
 func (a *App) handleSetAllLibraryChannel(w http.ResponseWriter, r *http.Request) {
 	var dto struct {
 		Channel string `json:"channel"`
@@ -241,7 +241,8 @@ func (a *App) handleSetAllLibraryChannel(w http.ResponseWriter, r *http.Request)
 }
 
 // handleReorderLibraries POST /api/admin/libraries/order
-// 按提交的 id 顺序把 SortOrder 重排成 1..n；要求 id 全部属于未删除的发布库且不重复。
+// Renumbers SortOrder as 1..n following the submitted id order; all ids must belong
+// to non-deleted publish libraries and be unique.
 func (a *App) handleReorderLibraries(w http.ResponseWriter, r *http.Request) {
 	var dto LibraryOrderRequest
 	if err := decodeJSON(r, &dto, 1<<20); err != nil {
@@ -297,7 +298,7 @@ func (a *App) handleReorderLibraries(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"message": "顺序已保存", "count": len(dto.IDs)})
 }
 
-// handleDeleteLibrary POST /api/admin/libraries/{id}/delete（密码二次确认 + 连带软删除链接）
+// handleDeleteLibrary POST /api/admin/libraries/{id}/delete (password double-confirmation + cascading soft-delete of links)
 func (a *App) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r, "id")
 	if !ok {
@@ -364,7 +365,7 @@ func (a *App) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"message": "已删除", "deletedLinks": deletedLinks})
 }
 
-// handleDeleteLibraryLegacy DELETE /api/admin/libraries/{id}（保留提示，不执行删除）
+// handleDeleteLibraryLegacy DELETE /api/admin/libraries/{id} (kept for notice only; performs no deletion)
 func (a *App) handleDeleteLibraryLegacy(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, http.StatusBadRequest, "删除发布库需密码验证，请刷新页面后重试")
 }

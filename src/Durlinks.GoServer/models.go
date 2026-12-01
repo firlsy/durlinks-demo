@@ -2,18 +2,19 @@ package main
 
 import "time"
 
-// ImportSource 与枚举一致：0=人工导入，1=AI 接入
+// ImportSource matches the enum: 0=manual import, 1=AI intake, 2=user submission
 type ImportSource int
 
 const (
-	ImportManual ImportSource = 0
-	ImportAI     ImportSource = 1
+	ImportManual     ImportSource = 0
+	ImportAI         ImportSource = 1
+	ImportSubmission ImportSource = 2
 )
 
-// UserRole 0=超级管理员（内置 admin），1=管理员
+// UserRole 0=super admin (built-in admin), 1=admin
 type UserRole int
 
-// 投稿状态（Links.SubmissionState）：普通链接为 0，只有用户端投稿才会进入 1/2/3。
+// Submission states (Links.SubmissionState): normal links are 0; only public submissions enter 1/2/3.
 const (
 	SubmissionNone     = 0
 	SubmissionPending  = 1
@@ -26,7 +27,7 @@ const (
 	RoleAdmin      UserRole = 1
 )
 
-// RoleName 返回 JWT 与前端共用的角色名
+// RoleName returns the role name shared by JWT and the frontend
 func (r UserRole) String() string {
 	if r == RoleSuperAdmin {
 		return "SuperAdmin"
@@ -34,7 +35,7 @@ func (r UserRole) String() string {
 	return "Admin"
 }
 
-// ---------- 实体（数据库行） ----------
+// ---------- Entities (database rows) ----------
 
 type User struct {
 	ID           int
@@ -64,12 +65,16 @@ type Link struct {
 	ImportSource ImportSource
 	IsHidden     bool
 	IsDeleted    bool
-	// SubmissionState：0=普通链接，1=待审核，2=已通过，3=已拒绝
+	// SubmissionState: 0=normal link, 1=pending review, 2=approved, 3=rejected
 	SubmissionState int
-	// SubmissionID：投稿批次号（一次投稿 = 一个批次，1-10 条），普通链接为 nil
+	// SubmissionID: submission batch number (one submission = one batch of 1-10 items);
+	// nil for normal links
 	SubmissionID *int
-	LibraryID    *int
-	LibraryName  *string
+	// PendingTags: tags written by the user during submission (JSON array); only converted
+	// into real tags after approval
+	PendingTags string
+	LibraryID   *int
+	LibraryName *string
 }
 
 type Tag struct {
@@ -105,7 +110,7 @@ type LlmConfig struct {
 	UpdatedAt    time.Time
 }
 
-// ---------- DTO（JSON 契约，全部 camelCase） ----------
+// ---------- DTOs (JSON contract, all camelCase) ----------
 
 type SubLinkDto struct {
 	URL   string  `json:"url"`
@@ -168,7 +173,8 @@ type DeleteLibraryRequest struct {
 	Password string `json:"password"`
 }
 
-// LibraryOrderRequest 按数组顺序重写发布库的 SortOrder（拖动排序保存时提交）。
+// LibraryOrderRequest rewrites library SortOrder following the array order
+// (submitted when saving drag-and-drop ordering).
 type LibraryOrderRequest struct {
 	IDs []int `json:"ids"`
 }
@@ -260,7 +266,7 @@ type LinkUpdateRequest struct {
 	Remark      *string  `json:"remark"`
 	Summary     *string  `json:"summary"`
 	Tags        []string `json:"tags"`
-	// 附属链接用指针：nil = 本次不改，空数组 = 清空
+	// SubLinks is a pointer: nil = leave unchanged this time, empty array = clear all
 	SubLinks *[]SubLinkDto `json:"subLinks"`
 	IsHidden *bool         `json:"isHidden"`
 }
@@ -360,7 +366,7 @@ type LlmModelsResult struct {
 	LatencyMs int64         `json:"latencyMs"`
 }
 
-// ---------- Excel 导入 ----------
+// ---------- Excel import ----------
 
 type ExcelImportStatus struct {
 	Running         bool    `json:"running"`
@@ -375,20 +381,20 @@ type ExcelImportStatus struct {
 	FinishedAt      *string `json:"finishedAt"`
 }
 
-// ---------- AI 补料 ----------
+// ---------- AI enrichment ----------
 
 type BatchEnrichRequest struct {
-	Mode        string `json:"mode"`        // missing=仅未补料（默认）/ all=全部
-	Limit       int    `json:"limit"`       // 本次最多处理条数，<=0 按 100；传了 linkIds 时忽略
-	Concurrency int    `json:"concurrency"` // 并发数 1-8，默认 3
-	LibraryID   int    `json:"libraryId"`   // 0=全部
-	LinkIDs     []int  `json:"linkIds"`     // 非空时只处理这些 ID（表格勾选）
+	Mode        string `json:"mode"`        // missing=enrich missing only (default) / all=everything
+	Limit       int    `json:"limit"`       // max items this run, <=0 treated as 100; ignored when linkIds is set
+	Concurrency int    `json:"concurrency"` // concurrency 1-8, default 3
+	LibraryID   int    `json:"libraryId"`   // 0=all
+	LinkIDs     []int  `json:"linkIds"`     // when non-empty, only process these IDs (table selections)
 }
 
 type BatchEnrichStatus struct {
 	Running         bool    `json:"running"`
 	Mode            string  `json:"mode"`
-	Selected        int     `json:"selected"` // 通过表格勾选传入的条数，0 表示按范围/条数
+	Selected        int     `json:"selected"` // items passed via table selection; 0 means by range/limit
 	Total           int     `json:"total"`
 	Processed       int     `json:"processed"`
 	Succeeded       int     `json:"succeeded"`
@@ -444,27 +450,27 @@ type LinkQuery struct {
 	PageSize      int
 }
 
-// APIError 统一错误体：{ "message": "..." }
+// APIError is the unified error body: { "message": "..." }
 type APIError struct {
 	Message string `json:"message"`
 }
 
-// ---------- 投稿批次 / IP 规则 / 通知渠道 ----------
+// ---------- Submission batches / IP rules / notification channels ----------
 
-// SubmissionBatch 一次投稿（1-10 条链接）的批次记录。
+// SubmissionBatch records one submission (1-10 links) as a batch.
 type SubmissionBatch struct {
 	ID          int
 	IP          string
 	UserAgent   string
 	LibraryID   *int
 	ItemCount   int
-	Status      int // 0 待审核，1 全部通过，2 全部拒绝，3 部分通过
+	Status      int // 0 pending, 1 fully approved, 2 fully rejected, 3 partially approved
 	Content     string
 	CreatedAt   time.Time
 	LibraryName string
 }
 
-// 批次状态
+// Batch statuses
 const (
 	BatchPending  = 0
 	BatchApproved = 1
@@ -472,14 +478,14 @@ const (
 	BatchPartial  = 3
 )
 
-// 投稿 IP 规则类型
+// Submission IP rule kinds
 const (
 	IPRuleNone  = 0
 	IPRuleWhite = 1
 	IPRuleBlack = 2
 )
 
-// SubmitIpRule IP 白 / 黑名单。
+// SubmitIpRule is an IP whitelist / blacklist entry.
 type SubmitIpRule struct {
 	ID        int
 	IP        string
@@ -488,31 +494,31 @@ type SubmitIpRule struct {
 	CreatedAt time.Time
 }
 
-// IPStat IP 提交次数排行的一行。
+// IPStat is one row of the per-IP submission leaderboard.
 type IPStat struct {
 	IP        string `json:"ip"`
 	Batches   int    `json:"batches"`
 	Items     int    `json:"items"`
 	LastAt    string `json:"lastAt"`
-	Kind      int    `json:"kind"` // 1 白名单 / 2 黑名单 / 0 无
+	Kind      int    `json:"kind"` // 1 whitelist / 2 blacklist / 0 none
 	KindLabel string `json:"kindLabel"`
 	Note      string `json:"note"`
 }
 
-// SubmissionBatchDto 管理端批次列表的一行。
+// SubmissionBatchDto is one row of the admin batch list.
 type SubmissionBatchDto struct {
 	ID          int    `json:"id"`
-	Code        string `json:"code"` // #000123，界面统一展示这个
+	Code        string `json:"code"` // #000123; the UI shows this uniformly
 	IP          string `json:"ip"`
 	ItemCount   int    `json:"itemCount"`
 	Status      int    `json:"status"`
 	StatusLabel string `json:"statusLabel"`
 	LibraryName string `json:"libraryName"`
 	CreatedAt   string `json:"createdAt"`
-	Preview     string `json:"preview"` // 首条名称，列表里给人看
+	Preview     string `json:"preview"` // title of the first item, for humans scanning the list
 }
 
-// SubmissionItemDto 批次内的一条投稿内容。
+// SubmissionItemDto is one submitted item within a batch.
 type SubmissionItemDto struct {
 	ID          int      `json:"id"`
 	LinkType    string   `json:"linkType"`
@@ -529,20 +535,20 @@ type SubmissionItemDto struct {
 	StateLabel  string   `json:"stateLabel"`
 }
 
-// SubmissionBatchDetail 批次详情：批次信息 + 该批次全部条目。
+// SubmissionBatchDetail is the batch detail: batch info plus all its items.
 type SubmissionBatchDetail struct {
 	Batch SubmissionBatchDto  `json:"batch"`
 	Items []SubmissionItemDto `json:"items"`
 }
 
-// SubmitIpRuleRequest 设置白 / 黑名单。
+// SubmitIpRuleRequest sets a whitelist / blacklist entry.
 type SubmitIpRuleRequest struct {
 	IP   string `json:"ip"`
 	Kind int    `json:"kind"`
 	Note string `json:"note"`
 }
 
-// NotifyConfig 通知渠道配置（单行）。
+// NotifyConfig is the notification channel config (single row).
 type NotifyConfig struct {
 	DingEnabled  bool
 	DingWebhook  string
@@ -559,7 +565,8 @@ type NotifyConfig struct {
 	UpdatedAt    time.Time
 }
 
-// NotifyConfigDto 给前端：密码类字段只回传掩码标记，不回传明文。
+// NotifyConfigDto is sent to the frontend: password-like fields only return a mask flag,
+// never plaintext.
 type NotifyConfigDto struct {
 	DingEnabled  bool   `json:"dingEnabled"`
 	DingWebhook  string `json:"dingWebhook"`
@@ -576,7 +583,7 @@ type NotifyConfigDto struct {
 	HasPassword  bool   `json:"hasPassword"`
 }
 
-// NotifyConfigRequest 保存通知配置；密码字段留空表示「不修改」。
+// NotifyConfigRequest saves notification config; an empty password field means "keep unchanged".
 type NotifyConfigRequest struct {
 	DingEnabled  bool   `json:"dingEnabled"`
 	DingWebhook  string `json:"dingWebhook"`

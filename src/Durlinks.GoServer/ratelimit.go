@@ -7,10 +7,11 @@ import (
 )
 
 const (
-	loginWindowSize = 10 * time.Minute // 失败计数窗口
-	loginMaxFails   = 10               // 窗口内允许的失败次数
-	loginLockFor    = 5 * time.Minute  // 超限后锁定时间
-	// 条目上限：攻击者用海量不同用户名刷失败登录时，map 不能无限涨
+	loginWindowSize = 10 * time.Minute // failure-count window
+	loginMaxFails   = 10               // failures allowed within the window
+	loginLockFor    = 5 * time.Minute  // lock duration after exceeding the limit
+	// Entry cap: the map must not grow unbounded when attackers flood failed logins with
+	// massive numbers of distinct usernames.
 	loginMaxEntries = 10000
 )
 
@@ -20,8 +21,9 @@ type loginAttempt struct {
 	lockedTo time.Time
 }
 
-// loginLimiter 按 "IP|用户名" 限制登录失败次数，防止无脑爆破。
-// 原来的实现完全没有限流，而 PBKDF2 每次要吃 100ms CPU，等于给了个廉价的 DoS 面。
+// loginLimiter caps login failures per "IP|username" to stop brute force.
+// The original implementation had no rate limiting at all, and PBKDF2 consumes ~100ms of
+// CPU per attempt — effectively a cheap DoS surface.
 type loginLimiter struct {
 	mu     sync.Mutex
 	data   map[string]*loginAttempt
@@ -49,9 +51,11 @@ func (l *loginLimiter) blocked(key string) (bool, time.Duration) {
 	return false, 0
 }
 
-// reserve 在开始校验前原子地占用一次尝试配额：返回是否已被锁定。
-// 这样并发请求不会在 fail() 之前同时通过 blocked() 检查（TOCTOU）。
-// 注意：占用后即便登录成功也调用 success() 清除计数；失败时无需再次 fail()。
+// reserve atomically consumes one attempt quota before verification starts; it returns
+// whether the key is locked. This prevents concurrent requests from all passing the
+// blocked() check before fail() runs (TOCTOU).
+// Note: on success, call success() to clear the counter; on failure, fail() again is
+// not needed because the quota was already consumed.
 func (l *loginLimiter) reserve(key string) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -61,8 +65,9 @@ func (l *loginLimiter) reserve(key string) (bool, time.Duration) {
 	if ok && a.lockedTo.After(now) {
 		return true, time.Until(a.lockedTo)
 	}
-	// 锁定到期后必须重新计数：否则 count 仍停在 10，用户等满 5 分钟再试一次
-	// 会立刻再次锁 5 分钟，提示的「5 分钟后重试」永远不成立。
+	// After the lock expires, counting must restart: otherwise count stays at 10, and a
+	// user who waits the full 5 minutes and tries once gets locked for another 5 minutes,
+	// making the promised "retry in 5 minutes" never come true.
 	lockExpired := ok && !a.lockedTo.IsZero()
 	if !ok || lockExpired || now.Sub(a.firstAt) > loginWindowSize {
 		a = &loginAttempt{count: 1, firstAt: now}
@@ -76,7 +81,8 @@ func (l *loginLimiter) reserve(key string) (bool, time.Duration) {
 	return false, 0
 }
 
-// fail 保留给 reserve 之外的兼容调用；正常登录流程用 reserve 替代。
+// fail is kept for compatibility with callers outside reserve; the normal login flow
+// uses reserve instead.
 func (l *loginLimiter) fail(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -99,8 +105,9 @@ func (l *loginLimiter) success(key string) {
 	l.mu.Unlock()
 }
 
-// queryLimiter 简单的按 key 限频器，用于匿名可访问的查询接口（如 mfa/check），
-// 防止用户枚举。窗口内超过上限即拒绝，超限后不锁定而是等窗口滑过。
+// queryLimiter is a simple per-key rate limiter for anonymously accessible query endpoints
+// (e.g. mfa/check), preventing user enumeration. Requests beyond the cap within the window
+// are rejected; there is no lock, the client just waits for the window to slide past.
 type queryLimiter struct {
 	mu      sync.Mutex
 	data    map[string]*queryWindow
@@ -118,12 +125,12 @@ func newQueryLimiter(window time.Duration, maxHits int) *queryLimiter {
 	return &queryLimiter{data: map[string]*queryWindow{}, window: window, maxHits: maxHits}
 }
 
-// allow 原子地消耗一次配额，未超限返回 true。
+// allow atomically consumes one quota unit and returns true when under the cap.
 func (q *queryLimiter) allow(key string) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	now := time.Now()
-	// 周期性清理，防止 map 被海量不同 key 撑爆
+	// Periodic cleanup keeps the map from being flooded by massive distinct keys
 	if now.Sub(q.lastGC) > time.Minute {
 		for k, w := range q.data {
 			if now.Sub(w.firstAt) > q.window {
@@ -132,8 +139,8 @@ func (q *queryLimiter) allow(key string) bool {
 		}
 		q.lastGC = now
 		if len(q.data) > 20000 {
-			// 必须删到阈值以下：只删一条的话，每分钟只回落 1 个 key，
-			// 海量不同 IP 的刷法能让 map 无限增长（内存 DoS）
+			// Must delete down to the threshold: removing a single entry per minute would let
+			// floods of distinct IPs keep the map growing forever (memory DoS)
 			for k := range q.data {
 				delete(q.data, k)
 				if len(q.data) <= 15000 {
@@ -167,7 +174,8 @@ func (l *loginLimiter) gcLocked(now time.Time) {
 	if len(l.data) <= loginMaxEntries {
 		return
 	}
-	// 仍超限：丢掉最老的一半。宁可放宽限流，也不能让内存被刷爆。
+	// Still over the cap: drop the oldest half. Loosening rate limits is preferable to
+	// letting memory be exhausted.
 	type item struct {
 		key     string
 		firstAt time.Time

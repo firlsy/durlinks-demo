@@ -22,11 +22,12 @@ var categoryKinds = map[string]categoryKind{
 	"type":     {table: "LinkTypes", linkCol: "LinkType", label: "链接形式", plural: "types"},
 }
 
-// 多值字段（分组/平台）以逗号分隔存储，与 store.go 的原子匹配口径一致。
-// 单值字段（type）与 ID 关联字段（tag）不走这些辅助函数。
+// Multi-value fields (groups/platforms) are stored comma-separated, matching the
+// atomic matching semantics in store.go.
+// Single-value fields (type) and ID-linked fields (tag) don't use these helpers.
 func isMultiValueCol(col string) bool { return col == "GroupName" || col == "Platform" }
 
-// splitMultiValue 把逗号分隔的多值字段拆成去空白的原子列表。
+// splitMultiValue splits a comma-separated multi-value field into a whitespace-trimmed atomic list.
 func splitMultiValue(v string) []string {
 	parts := strings.Split(v, ",")
 	out := make([]string, 0, len(parts))
@@ -38,17 +39,17 @@ func splitMultiValue(v string) []string {
 	return out
 }
 
-// joinMultiValue 组装回逗号分隔（不带空格，与 store.go 的 LIKE '%,x,%' 匹配口径一致）。
+// joinMultiValue reassembles into a comma-separated string (no spaces, consistent with store.go's LIKE '%,x,%' matching).
 func joinMultiValue(parts []string) string { return strings.Join(parts, ",") }
 
-// dbQuerier 同时兼容 *sql.DB 与 *sql.Tx。
+// dbQuerier works with both *sql.DB and *sql.Tx.
 type dbQuerier interface {
 	Exec(query string, args ...any) (sql.Result, error)
 	Query(query string, args ...any) (*sql.Rows, error)
 	QueryRow(query string, args ...any) *sql.Row
 }
 
-// multiValueInUse 判断多值字段中是否含有某个原子值（逗号包裹精确匹配）。
+// multiValueInUse checks whether a multi-value field contains a given atomic value (exact match wrapped in commas).
 func (a *App) multiValueInUse(q dbQuerier, col, name string) (bool, error) {
 	sql := a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE ` + a.db.concat(`','`, `"`+col+`"`, `','`) + ` ` + a.db.likeOp() + ` ? ESCAPE '\'`)
 	var n int
@@ -58,7 +59,8 @@ func (a *App) multiValueInUse(q dbQuerier, col, name string) (bool, error) {
 	return n > 0, nil
 }
 
-// renameMultiValue 在多值字段中把 old 原子替换为 new，逐行拆分重组，避免误伤同串里的其它值。
+// renameMultiValue atomically replaces old with new inside multi-value fields,
+// splitting and reassembling row by row to avoid clobbering other values in the same string.
 func (a *App) renameMultiValue(q dbQuerier, col, old, new string) error {
 	rows, err := q.Query(a.db.Rebind(`SELECT "Id", "`+col+`" FROM "Links" WHERE `+
 		a.db.concat(`','`, `"`+col+`"`, `','`)+` `+a.db.likeOp()+` ? ESCAPE '\'`), "%,"+escapeLike(old)+",%")
@@ -137,8 +139,9 @@ func normalizeCategoryName(v *string) (string, bool) {
 	if name == "" || len([]rune(name)) > 200 {
 		return "", false
 	}
-	// 分组/平台是多值字段，用英文逗号分隔；名字里带逗号会让
-	// `','||列||',' LIKE '%,名字,%'` 永远匹配不上，重命名时还会被拆成两项。
+	// Groups/platforms are multi-value fields separated by commas; a comma inside a
+	// name would make `','||col||',' LIKE '%,name,%'` never match, and renaming
+	// would split it into two items.
 	if strings.ContainsRune(name, ',') {
 		return "", false
 	}
@@ -230,13 +233,13 @@ func (a *App) handleRenameCategory(w http.ResponseWriter, r *http.Request) {
 	}
 	if k.linkCol != "" {
 		if isMultiValueCol(k.linkCol) {
-			// 多值字段：拆分后替换原子，避免 "音乐,电影" 这样的组合值被漏改
+			// Multi-value field: split and replace atomically, so combined values like "音乐,电影" aren't missed
 			if err := a.renameMultiValue(tx, k.linkCol, oldName, newName); err != nil {
 				writeInternalErr(w, err)
 				return
 			}
 		} else {
-			// 单值字段（LinkType）：精确替换
+			// Single-value field (LinkType): exact replacement
 			if _, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "`+k.linkCol+`" = ? WHERE "`+k.linkCol+`" = ?`), newName, oldName); err != nil {
 				writeInternalErr(w, err)
 				return
@@ -252,10 +255,12 @@ func (a *App) handleRenameCategory(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteCategory DELETE /api/admin/categories/{kind}?name=[&force=1]
 //
-// 分组 / 平台 / 链接形式是链接上的自由文本，字典项只是下拉候选：仍被使用时直接拒绝。
-// 标签是真正的外键关系，删除会连带摘掉链接上的标签，因此改成两步：
-//   - 不带 force 且仍在使用：返回 409 + inUse 条数，前端弹二次确认；
-//   - 带 force：先删 LinkTags 再删标签（不可撤销）。
+// Groups / platforms / link types are free text on links; dictionary entries are
+// just dropdown candidates: reject deletion while still in use.
+// Tags are a real foreign-key relationship; deleting removes tags from links, so
+// it's a two-step flow:
+//   - Without force and still in use: return 409 + inUse count; the frontend shows a confirmation;
+//   - With force: delete LinkTags first, then the tag (irreversible).
 func (a *App) handleDeleteCategory(w http.ResponseWriter, r *http.Request) {
 	kind := strings.ToLower(r.PathValue("kind"))
 	k, ok := categoryKinds[kind]
@@ -320,14 +325,15 @@ func (a *App) handleDeleteCategory(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if used > 0 && !force {
-			// 让前端带着「还剩几条」去弹二次确认，而不是一句干巴巴的 409
+			// Let the frontend show a second confirmation with the remaining count, not just a bare 409
 			writeJSON(w, http.StatusConflict, map[string]any{
 				"message": "该标签仍被 " + itoa(used) + " 条链接使用",
 				"inUse":   used,
 			})
 			return
 		}
-		// 摘关联与删标签必须同事务：中途失败不能留下「标签还在、关联全丢」。
+		// Unlinking and tag deletion must share one transaction: a mid-way failure
+		// must not leave "tag present, associations all gone".
 		if used > 0 {
 			if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "LinkTags" WHERE "TagId" = ?`), tagID); err != nil {
 				writeInternalErr(w, err)
@@ -384,8 +390,9 @@ func (a *App) handleBatchDeleteCategories(w http.ResponseWriter, r *http.Request
 
 	result := CategoryBatchDeleteResult{Deleted: []string{}, Skipped: []string{}}
 	if kind == "tag" {
-		// 批量删除同样遵守「在用则跳过」：确认框里写的就是这个语义。
-		// 需要强删就单个走两步确认（?force=1），避免一次误勾把几十条链接的标签清空。
+		// Batch deletion also follows "skip if in use": that's the semantics stated in the confirm dialog.
+		// For forced deletion, go one-by-one through the two-step flow (?force=1), so one
+		// misclick can't wipe tags from dozens of links.
 		ph := strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")
 		args := strArgs(names)
 		rows, err := a.db.sql.Query(a.db.Rebind(`SELECT t."Id", t."Name", COUNT(lt."LinkId")
@@ -421,7 +428,7 @@ func (a *App) handleBatchDeleteCategories(w http.ResponseWriter, r *http.Request
 				result.Skipped = append(result.Skipped, p.name)
 				continue
 			}
-			// 与单个删除保持同一原子性：关联和标签要么一起删，要么都不动。
+			// Same atomicity as single deletion: associations and the tag are deleted together or not at all.
 			tx, err := a.db.sql.Begin()
 			if err != nil {
 				result.Skipped = append(result.Skipped, p.name)
@@ -445,8 +452,8 @@ func (a *App) handleBatchDeleteCategories(w http.ResponseWriter, r *http.Request
 		}
 		sort.Strings(result.Deleted)
 		sort.Strings(result.Skipped)
-		// 只补齐「既没删掉、也没被记为跳过」的名字（不存在的项），
-		// 否则"在用"会被上面和这里各记一次，前端看到重复项。
+		// Fill in only names that were neither deleted nor recorded as skipped (nonexistent
+		// items); otherwise "in use" would be counted both above and here, showing duplicates in the frontend.
 		for _, n := range names {
 			if containsString(result.Deleted, n) || containsString(result.Skipped, n) {
 				continue
@@ -458,10 +465,10 @@ func (a *App) handleBatchDeleteCategories(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// group/platform/type：仍被链接引用的跳过
+	// group/platform/type: skip those still referenced by links
 	used := map[string]bool{}
 	if isMultiValueCol(k.linkCol) {
-		// 多值字段：原子匹配，避免 "音乐,电影" 中的 "音乐" 被漏检
+		// Multi-value field: atomic matching, so "音乐" inside "音乐,电影" isn't missed
 		for _, name := range names {
 			inUse, err := a.multiValueInUse(a.db.sql, k.linkCol, name)
 			if err != nil {
@@ -525,7 +532,7 @@ func strArgs(items []string) []any {
 }
 
 // handleNormalizeTags POST /api/admin/categories/tags/normalize
-// 整理历史标签：同义名收敛到一个规范名，噪声标签删除并把关联迁走。
+// Tidy historical tags: converge synonyms to one canonical name, delete noise tags and migrate their associations.
 func (a *App) handleNormalizeTags(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "仅支持 POST")

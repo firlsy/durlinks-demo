@@ -1,27 +1,27 @@
 #!/usr/bin/env bash
-# 本地构建 + 部署 Go 服务端到 <项目根>/run
-# 用法：bash deploy/go/build-local.sh
+# Build locally and deploy the Go server to <repo root>/run
+# Usage: bash deploy/go/build-local.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="$ROOT/run"
 GO_BIN="${GO:-go}"
 
-# Windows（Git Bash/MSYS）加 .exe，Linux/macOS 不加，避免把 .exe 当 Linux 二进制拷来拷去
+# On Windows (Git Bash/MSYS) add .exe; on Linux/macOS do not, so the .exe is never copied around as a Linux binary
 BIN="durlinks-server"
 case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*) BIN="durlinks-server.exe" ;;
 esac
 
-echo "==> 编译 Go 服务端（本机平台，产物 $BIN）"
+echo "==> Building the Go server (native platform, output $BIN)"
 cd "$ROOT/src/Durlinks.GoServer"
 "$GO_BIN" build -trimpath -ldflags "-s -w" -o "$OUT/$BIN" .
 
 mkdir -p "$OUT/data" "$OUT/templates" "$OUT/wwwroot-user" "$OUT/wwwroot-admin"
 
-echo "==> 导入模板已内置进二进制（如需自定义，放 templates/导入模板.xlsx 覆盖）"
+echo "==> Import templates are built into the binary (to customize, drop templates/import-template.xlsx over them)"
 
-echo "==> 生成 appsettings.json（已存在则保留）"
+echo "==> Generating appsettings.json (kept as-is if it already exists)"
 if [ ! -f "$OUT/appsettings.json" ]; then
     SECRET="$(head -c 48 /dev/urandom | base64 | tr -d '\n')"
     cat > "$OUT/appsettings.json" <<EOF
@@ -34,9 +34,9 @@ if [ ! -f "$OUT/appsettings.json" ]; then
   "Jwt": { "Secret": "$SECRET" }
 }
 EOF
-    echo "    已写入随机 JWT 密钥"
+    echo "    Random JWT secret written"
 fi
 
-echo "==> 完成：$OUT/$BIN"
-echo "    启动：cd \"$OUT\" && ./$BIN"
-echo "    Linux 服务器请改用 deploy/go/build-linux.sh 交叉编译"
+echo "==> Done: $OUT/$BIN"
+echo "    Start: cd \"$OUT\" && ./$BIN"
+echo "    For Linux servers use deploy/go/build-linux.sh to cross-compile instead"

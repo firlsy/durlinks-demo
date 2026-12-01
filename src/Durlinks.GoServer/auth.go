@@ -19,18 +19,21 @@ import (
 	"time"
 )
 
-// ======================= 口令哈希（带参数，可按强度渐进升级） =======================
+// ======================= Password hashing (parameterized, upgradeable over time) =======================
 
 const (
-	// pbkdf2Iterations 是新建哈希使用的迭代次数（OWASP 2023 建议值）。
-	// 老库里 10 万次的哈希仍可验证，登录成功时会自动按这个强度重算一次。
+	// pbkdf2Iterations is the iteration count used for new hashes (OWASP 2023 recommendation).
+	// Existing hashes with 100k iterations remain verifiable; on successful login they are
+	// automatically re-hashed at this strength.
 	pbkdf2Iterations = 600_000
 	pbkdf2KeyLen     = 32
-	// passwordAlgo 标识新格式；不带前缀的 "salt:hash" 是历史格式，按 legacyIterations 验证。
+	// passwordAlgo identifies the new format; a "salt:hash" value without prefix is a legacy
+	// format and is verified against legacyIterations.
 	passwordAlgo     = "pbkdf2-sha256"
 	legacyIterations = 100_000
-	// 存储里的迭代次数来自数据库，异常大值会让单次登录吃满 CPU；
-	// 这里设一个硬上限，超限直接判为无效哈希。
+	// The iteration count in storage comes from the database; an abnormally large value lets
+	// a single login consume the whole CPU. Enforce a hard cap: anything above it is treated
+	// as an invalid hash.
 	pbkdf2MaxIterations = 1_000_000
 	pbkdf2MaxKeyLen     = 1024
 )
@@ -38,14 +41,16 @@ const (
 func pbkdf2SHA256(password string, salt []byte, iter, keyLen int) []byte {
 	key, err := pbkdf2.Key(sha256.New, password, salt, iter, keyLen)
 	if err != nil {
-		// iter/keyLen 都是常量，正常不会失败；真失败就返回 nil，让校验必然不通过
+		// iter/keyLen are constants and should never fail; on real failure return nil so
+		// verification is guaranteed to fail.
 		return nil
 	}
 	return key
 }
 
-// HashPassword 输出 "pbkdf2-sha256$<iter>$<saltB64>$<hashB64>"。
-// 参数随哈希一起存，将来再提高强度时老口令仍能验证。
+// HashPassword produces "pbkdf2-sha256$<iter>$<saltB64>$<hashB64>".
+// Parameters are stored with the hash, so raising the strength later still keeps
+// old passwords verifiable.
 func HashPassword(password string) string {
 	salt := make([]byte, 16)
 	_, _ = rand.Read(salt)
@@ -54,15 +59,16 @@ func HashPassword(password string) string {
 		base64.StdEncoding.EncodeToString(salt), base64.StdEncoding.EncodeToString(sum))
 }
 
-// VerifyPassword 校验口令，并告知是否需要按当前强度重新哈希。
-// 调用方（登录）在成功后就地升级，用户无感知地完成迁移。
+// VerifyPassword validates a password and reports whether it needs re-hashing at the
+// current strength. The caller (login) upgrades in place on success, so the migration
+// is transparent to the user.
 func VerifyPassword(password, stored string) (ok bool, needsRehash bool) {
 	stored = strings.TrimSpace(stored)
 	if stored == "" {
 		return false, false
 	}
 
-	// 新格式：pbkdf2-sha256$iter$salt$hash
+	// New format: pbkdf2-sha256$iter$salt$hash
 	if strings.HasPrefix(stored, passwordAlgo+"$") {
 		parts := strings.Split(stored, "$")
 		if len(parts) != 4 {
@@ -84,7 +90,7 @@ func VerifyPassword(password, stored string) (ok bool, needsRehash bool) {
 		return true, iter < pbkdf2Iterations || len(expected) != pbkdf2KeyLen
 	}
 
-	// 历史格式：base64(salt):base64(hash)，固定 10 万次
+	// Legacy format: base64(salt):base64(hash), fixed 100k iterations
 	parts := strings.Split(stored, ":")
 	if len(parts) != 2 {
 		return false, false
@@ -101,9 +107,10 @@ func VerifyPassword(password, stored string) (ok bool, needsRehash bool) {
 	return true, true
 }
 
-// verifyPassword 校验口令，校验通过时把旧强度的哈希就地升级。
-// 只改 PasswordHash，不碰 TokenVersion：用户无感知，当前登录继续有效。
-// 升级失败只记日志，不能让一次本来正确的登录因为写库失败而被拒绝。
+// verifyPassword validates a password and upgrades a weaker hash in place on success.
+// Only PasswordHash is changed; TokenVersion is untouched, so the user notices nothing
+// and the current session stays valid. Upgrade failures are only logged: a login that
+// was otherwise correct must not be rejected because of a database write failure.
 func (a *App) verifyPassword(user *User, password string) bool {
 	if user == nil {
 		return false
@@ -196,7 +203,7 @@ func (a *Auth) ParseToken(token string) (*JWTClaims, error) {
 	return &claims, nil
 }
 
-// ======================= TOTP (RFC 6238, SHA1/6 位/30 秒) =======================
+// ======================= TOTP (RFC 6238, SHA1 / 6 digits / 30s) =======================
 
 func base32Encode(data []byte) string {
 	return strings.TrimRight(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(data), "=")
@@ -219,7 +226,7 @@ func BuildOtpAuthURI(username, secret string) string {
 }
 
 func urlEscape(s string) string {
-	// 与 Uri.EscapeDataString 对齐：保留 -_.!~*'() 之外的字符都转义
+	// Aligned with Uri.EscapeDataString: escape everything except -_.!~*'()
 	var b strings.Builder
 	for _, c := range []byte(s) {
 		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
@@ -250,7 +257,7 @@ func computeTOTP(secret string, counter int64) string {
 	return fmt.Sprintf("%06d", bin%1000000)
 }
 
-// VerifyTotp 允许前后 30 秒窗口。
+// VerifyTotp allows a ±30s window on both sides.
 func VerifyTotp(secret, code string) bool {
 	secret = strings.TrimSpace(secret)
 	code = strings.TrimSpace(code)
@@ -267,7 +274,7 @@ func VerifyTotp(secret, code string) bool {
 	return false
 }
 
-// ======================= 图形验证码（SVG，内存存储，一次性消费） =======================
+// ======================= Image captcha (SVG, in-memory, single use) =======================
 
 type captchaEntry struct {
 	code      string
@@ -309,7 +316,7 @@ func randomToken() string {
 	return fmt.Sprintf("%x", b)
 }
 
-// Generate 生成验证码，ticket 为空时自动生成。返回 (id, svg)。
+// Generate creates a captcha, auto-generating the ticket when empty. Returns (id, svg).
 func (c *CaptchaStore) Generate(ticket string) (string, string) {
 	c.cleanupIfNeeded()
 	id := ticket
@@ -332,9 +339,10 @@ func (c *CaptchaStore) Generate(ticket string) (string, string) {
 			randomInt(120), randomInt(38), randomInt(120), randomInt(38))
 	}
 	colors := []string{"#1e3a8a", "#3730a3", "#0f766e", "#9a3412"}
-	// 用点阵矩形画字符，不输出任何 <text> 节点。
-	// 之前的实现把字符明文写在 <text> 里（只夹了几个零宽字符），脚本去掉
-	// &#8203; 之类的实体就能直接读到答案，验证码等于不存在。
+	// Draw characters as dot-matrix rectangles; emit no <text> nodes at all.
+	// The previous implementation wrote the characters in plain text inside <text>
+	// (with only a few zero-width characters mixed in), so a script could strip entities
+	// like &#8203; and read the answer directly — the captcha was effectively useless.
 	for i, ch := range code {
 		glyph, ok := captchaGlyphs[ch]
 		if !ok {
@@ -359,8 +367,9 @@ func (c *CaptchaStore) Generate(ticket string) (string, string) {
 	return id, sb.String()
 }
 
-// captchaGlyphs 是验证码用的 5x7 点阵字库：每行 5 个位，最高位是最左边一点。
-// 只用系统自带的位图字形，不依赖服务器字体，也不用在响应里泄露明文。
+// captchaGlyphs is the 5x7 bitmap font used by the captcha: 5 bits per row, with the
+// most significant bit as the leftmost dot. Only built-in bitmap glyphs are used — no
+// server fonts, and no plain text leaked in the response.
 var captchaGlyphs = map[byte][7]uint8{
 	'A': {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11},
 	'B': {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E},
@@ -396,7 +405,7 @@ var captchaGlyphs = map[byte][7]uint8{
 	'9': {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C},
 }
 
-// Verify 校验并消费（一次性）。
+// Verify checks and consumes (single use).
 func (c *CaptchaStore) Verify(id, code string) bool {
 	if strings.TrimSpace(id) == "" || strings.TrimSpace(code) == "" {
 		return false
@@ -430,7 +439,7 @@ func (c *CaptchaStore) cleanupIfNeeded() {
 		}
 	}
 	if len(c.store) > c.maxSize {
-		// 简单粗暴：超限时清空一半（与原实现一致）
+		// Blunt approach: when over the cap, clear half the entries (same as the original).
 		i := 0
 		for k := range c.store {
 			delete(c.store, k)

@@ -14,8 +14,9 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
-// 错误验证码曾经在 reserve() 之前消耗账号的密码失败额度：
-// 脚本只要对目标用户名连发 11 次错验证码就能把账号锁死，且远低于 IP 总量限流。
+// Wrong captcha used to consume the account's password-failure quota before reserve():
+// a script could lock an account with 11 wrong-captcha requests against a username, well
+// below the IP-level overall rate limit.
 func TestBadCaptchaCannotLockAccount(t *testing.T) {
 	a := newTestApp(t)
 	a.loginGuard = newLoginLimiter()
@@ -41,9 +42,10 @@ func TestBadCaptchaCannotLockAccount(t *testing.T) {
 	}
 }
 
-// 同一批里重复 URL 要跳过；整批提交成功后 seen 才生效。
-// 修复前 seen 在入 pending 时就写入，SAVEPOINT 回滚或 Commit 失败会让后续同 URL
-// 全被当成「仓库里已有」，用户看到「导入 0 条、跳过 N 条」而数据全丢。
+// Duplicate URLs within the same batch are skipped; seen only takes effect after the whole batch commits.
+// Before the fix, seen was written when entering pending; a SAVEPOINT rollback or Commit failure
+// made later same-URL rows all look "already in the repository", showing the user
+// "0 imported, N skipped" while losing all data.
 func TestImportSeenAfterCommitAndBatchDedupe(t *testing.T) {
 	a := newTestApp(t)
 	libID, err := a.db.resolveLibraryID(nil)
@@ -52,7 +54,7 @@ func TestImportSeenAfterCommitAndBatchDedupe(t *testing.T) {
 	}
 	mk := func(u string) *parsedLink {
 		return &parsedLink{
-			SortOrder: 1, LinkType: "官网/普通网址", GroupName: "未分类",
+			SortOrder: 1, LinkType: "普通网址", GroupName: "未分类",
 			Title: "t", URL: u,
 		}
 	}
@@ -71,7 +73,7 @@ func TestImportSeenAfterCommitAndBatchDedupe(t *testing.T) {
 	}
 }
 
-// 精确 > 网段；同级黑名单优先；同级同色取最长前缀。
+// Exact match beats CIDR; at the same level, denylist wins; same level and same kind takes the longest prefix.
 func TestCIDRRulePrecedence(t *testing.T) {
 	rules := []SubmitIpRule{
 		{IP: "10.0.0.0/8", Kind: IPRuleBlack, Note: "black-net"},
@@ -96,7 +98,7 @@ func TestCIDRRulePrecedence(t *testing.T) {
 	}
 }
 
-// IP 排行以前只按精确等值 join 规则，CIDR 白名单在排行里完全看不见。
+// IP ranking used to join rules only by exact equality, making CIDR allowlist entries invisible in the ranking.
 func TestListIPStatsMarksCIDR(t *testing.T) {
 	a := newTestApp(t)
 	libID, err := a.db.resolveLibraryID(nil)
@@ -121,7 +123,8 @@ func TestListIPStatsMarksCIDR(t *testing.T) {
 	}
 }
 
-// 导出包必须与导入模板同构：14 列且带「附属链接」，否则往返一次就丢附属数据。
+// Export packages must share the import template's structure: 14 columns including "附属链接",
+// otherwise sub-link data is lost on a round trip.
 func TestBuildLinksXLSXIncludesSubLinks(t *testing.T) {
 	a := newTestApp(t)
 	items := []LinkDto{{
@@ -149,7 +152,7 @@ func TestBuildLinksXLSXIncludesSubLinks(t *testing.T) {
 		t.Fatalf("附属链接列不对: header=%q value=%q", rows[0][5], rows[1][5])
 	}
 
-	// 导出的 UTC 时间再导入不能偏 8 小时
+	// Re-importing exported UTC times must not shift by 8 hours
 	got := parseExcelTime(rows[1][13])
 	want := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	if !got.Equal(want) {
@@ -157,7 +160,7 @@ func TestBuildLinksXLSXIncludesSubLinks(t *testing.T) {
 	}
 }
 
-// 存储里的迭代次数来自数据库，异常大值会让单次登录吃满 CPU。
+// The iteration count comes from the database; an abnormally large value would max out CPU on a single login.
 func TestVerifyPasswordRejectsHugeIterations(t *testing.T) {
 	huge := fmt.Sprintf("%s$%d$YWJj$YWJj", passwordAlgo, pbkdf2MaxIterations+1)
 	if ok, _ := VerifyPassword("anything", huge); ok {
@@ -169,7 +172,7 @@ func TestVerifyPasswordRejectsHugeIterations(t *testing.T) {
 	}
 }
 
-// 管理员建号也不能给 1 位口令：门槛要与「修改密码」一致。
+// Admin-created accounts can't have 1-character passwords either: the threshold must match "change password".
 func TestCreateUserRejectsShortPassword(t *testing.T) {
 	a := newTestApp(t)
 	do := func(pwd string) int {
@@ -188,7 +191,7 @@ func TestCreateUserRejectsShortPassword(t *testing.T) {
 	}
 }
 
-// 审核与状态重算在同一事务里；列表预览由子查询一次给出，不再 N+1。
+// Review and status recalculation share one transaction; the list preview comes from a single subquery instead of N+1.
 func TestBatchDecisionSyncsStatusAndPreview(t *testing.T) {
 	a := newTestApp(t)
 	libID, err := a.db.resolveLibraryID(nil)
@@ -209,7 +212,7 @@ func TestBatchDecisionSyncsStatusAndPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := a.insertLink(tx, &Link{
-		SortOrder: 1, LinkType: "官网/普通网址", GroupName: "未分类", Title: "预览标题",
+		SortOrder: 1, LinkType: "普通网址", GroupName: "未分类", Title: "预览标题",
 		URL: "https://example.com/preview", LibraryID: libID,
 		SubmissionID: &sid, SubmissionState: SubmissionPending,
 	}); err != nil {
@@ -240,7 +243,7 @@ func TestBatchDecisionSyncsStatusAndPreview(t *testing.T) {
 	}
 }
 
-// 并发写同一 IP / 同一配置行时，check-then-insert 会撞唯一约束；upsert 不会。
+// When concurrent writes hit the same IP / same config row, check-then-insert hits the unique constraint; upsert doesn't.
 func TestUpsertIPRuleAndNotifyConfig(t *testing.T) {
 	a := newTestApp(t)
 	for i := 0; i < 2; i++ {

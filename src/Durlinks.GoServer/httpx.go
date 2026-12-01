@@ -30,7 +30,7 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 
 func writeOK(w http.ResponseWriter, v any) { writeJSON(w, http.StatusOK, v) }
 
-// decodeJSON 限制请求体大小，避免恶意超大 JSON。
+// decodeJSON caps the request body size to guard against malicious oversized JSON.
 func decodeJSON(r *http.Request, dst any, maxBytes int64) error {
 	if maxBytes <= 0 {
 		maxBytes = 8 << 20
@@ -66,7 +66,7 @@ func queryIntPtr(r *http.Request, key string) *int {
 	return nil
 }
 
-// queryStrings 支持 groups=a&groups=b 与 groups=a,b 两种写法。
+// queryStrings supports both groups=a&groups=b and groups=a,b.
 func queryStrings(r *http.Request, key string) []string {
 	raw := r.URL.Query()[key]
 	var out []string
@@ -82,6 +82,10 @@ func queryStrings(r *http.Request, key string) []string {
 
 func parseLinkQuery(r *http.Request) LinkQuery {
 	q := LinkQuery{
+		// ID fetches a single row by primary key for the edit dialog: without it, ?id=xx
+		// would be ignored and the query would return the first row of the current list,
+		// so the edit dialog would show the wrong record.
+		ID:       queryInt(r, "id", 0),
 		Q:        strings.TrimSpace(r.URL.Query().Get("q")),
 		Group:    strings.TrimSpace(r.URL.Query().Get("group")),
 		Tag:      strings.TrimSpace(r.URL.Query().Get("tag")),
@@ -123,7 +127,7 @@ func clamp(v, lo, hi int) int {
 	return v
 }
 
-// pathID 取 {id} 路径参数。
+// pathID reads the {id} path parameter.
 func pathID(r *http.Request, name string) (int, bool) {
 	v := r.PathValue(name)
 	n, err := strconv.Atoi(v)
@@ -133,8 +137,9 @@ func pathID(r *http.Request, name string) (int, bool) {
 	return n, true
 }
 
-// truncateUTF8 按字节上限截断，但不会切断多字节字符。
-// 直接 b[:max] 可能把中文/emoji 劈成两半，写进库里就是非法 UTF-8。
+// truncateUTF8 truncates by a byte limit without splitting multi-byte characters.
+// A naive b[:max] could cut a CJK character or emoji in half, producing invalid UTF-8
+// stored in the database.
 func truncateUTF8(b []byte, max int) []byte {
 	if max <= 0 || len(b) <= max {
 		return b

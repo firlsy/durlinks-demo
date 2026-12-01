@@ -55,3 +55,12 @@ appsettings.Production.json
 .tmp-win-publish/
 node_modules/
 .backup/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Link-generation working data (never commit)
+.import-links.ref/
+.常用链接导入-*.ref/
+*.tmpx

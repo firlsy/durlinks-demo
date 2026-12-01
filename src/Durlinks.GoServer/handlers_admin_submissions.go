@@ -9,10 +9,10 @@ import (
 	"time"
 )
 
-// ---------- 投稿批次（投稿ID）管理接口 ----------
+// ---------- Submission batch (submission ID) management endpoints ----------
 
 // handleAdminSubmissionBatches GET /api/admin/submissions/batches?state=0&page=1&size=20
-// state：0 待审核 / 1 已通过 / 2 已拒绝 / 3 部分通过，-1 表示全部。
+// state: 0 pending / 1 approved / 2 rejected / 3 partially approved, -1 means all.
 func (a *App) handleAdminSubmissionBatches(w http.ResponseWriter, r *http.Request) {
 	qs := r.URL.Query()
 	state := -1
@@ -58,7 +58,7 @@ func (a *App) handleAdminSubmissionBatchDetail(w http.ResponseWriter, r *http.Re
 }
 
 // handleAdminBatchDecision POST /api/admin/submissions/batches/{id}/approve|reject
-// 整批通过 / 拒绝，只处理仍在待审核状态的条目。
+// Approve/reject the whole batch; only processes entries still in pending state.
 func (a *App) handleAdminBatchDecision(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r, "id")
 	if !ok {
@@ -66,14 +66,43 @@ func (a *App) handleAdminBatchDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	approve := strings.HasSuffix(r.URL.Path, "/approve")
-	// 审核更新与批次状态重算必须在同一事务里：两步之间崩溃会留下
-	// 「条目全审完、批次仍待审」的脏状态，而且没有自愈逻辑。
+	// The review update and batch status recalculation must happen in the same
+	// transaction: a crash between the two steps would leave dirty state where
+	// "all entries reviewed but the batch still pending", with no self-healing logic.
 	tx, err := a.db.sql.Begin()
 	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
 	defer tx.Rollback()
+
+	// Batch approval must also apply user-entered categories: first fetch the
+	// original fields of pending entries, then apply categories/tags uniformly
+	// after the update and clear PendingTags (same logic as single-entry review).
+	var pendings []pendingMeta
+	if approve {
+		rows, err := tx.Query(a.db.Rebind(`SELECT "Id","GroupName",COALESCE("Platform",''),COALESCE("PendingTags",'')
+			FROM "Links" WHERE "SubmissionId" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()), id, SubmissionPending)
+		if err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		for rows.Next() {
+			var m pendingMeta
+			if err := rows.Scan(&m.id, &m.group, &m.platform, &m.tags); err != nil {
+				rows.Close()
+				writeInternalErr(w, err)
+				return
+			}
+			pendings = append(pendings, m)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+	}
+
 	var res sql.Result
 	if approve {
 		res, err = tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsHidden" = `+a.db.False()+`, "SubmissionState" = ?
@@ -89,6 +118,12 @@ func (a *App) handleAdminBatchDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n, _ := res.RowsAffected()
+	if approve && len(pendings) > 0 {
+		if err := a.applyPendingMetaQ(tx, pendings); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+	}
 	if err := a.syncBatchStatusQ(tx, id); err != nil {
 		writeInternalErr(w, err)
 		return
@@ -100,7 +135,7 @@ func (a *App) handleAdminBatchDecision(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"id": id, "affected": n, "approved": approve})
 }
 
-// ---------- IP 白 / 黑名单与投稿次数排行 ----------
+// ---------- IP allow/deny lists and submission count ranking ----------
 
 // handleAdminIPStats GET /api/admin/submissions/ips?onlyWhite=1&limit=100
 func (a *App) handleAdminIPStats(w http.ResponseWriter, r *http.Request) {
@@ -121,7 +156,7 @@ func (a *App) handleAdminIPStats(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleAdminSetIPRule POST /api/admin/submissions/ips  body: {ip, kind, note}
-// kind：1 白名单 / 2 黑名单 / 0 移除规则。
+// kind: 1 allowlist / 2 denylist / 0 remove rule.
 func (a *App) handleAdminSetIPRule(w http.ResponseWriter, r *http.Request) {
 	var req SubmitIpRuleRequest
 	if err := decodeJSON(r, &req, 8<<10); err != nil {
@@ -133,7 +168,7 @@ func (a *App) handleAdminSetIPRule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "请填写 IP")
 		return
 	}
-	// 允许填单个 IP 或 CIDR；不合法时直接拒绝，避免白名单写成一句注释。
+	// Accept a single IP or a CIDR block; reject invalid input outright to keep the allowlist from becoming a dead comment.
 	if strings.Contains(ip, "/") {
 		if _, _, err := net.ParseCIDR(ip); err != nil {
 			writeErr(w, http.StatusBadRequest, "IP 段格式不正确，应形如 192.168.1.0/24")
@@ -168,7 +203,7 @@ func (a *App) handleAdminDeleteIPRule(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"ip": ip})
 }
 
-// ---------- 通知渠道配置 ----------
+// ---------- Notification channel configuration ----------
 
 func notifyToDto(cfg *NotifyConfig) NotifyConfigDto {
 	mask := func(s string) string {
@@ -197,7 +232,8 @@ func (a *App) handleGetNotifyConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleSaveNotifyConfig PUT /api/admin/notify
-// 密码 / 加签密钥字段回传 ******** 或留空表示「保持原值」，避免编辑其他字段时被清空。
+// Returning ******** or leaving password/signing-secret fields empty means "keep
+// the original value", so they are not wiped when editing other fields.
 func (a *App) handleSaveNotifyConfig(w http.ResponseWriter, r *http.Request) {
 	var req NotifyConfigRequest
 	if err := decodeJSON(r, &req, 32<<10); err != nil {
@@ -250,7 +286,7 @@ func (a *App) handleSaveNotifyConfig(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, notifyToDto(cfg))
 }
 
-// handleTestNotify POST /api/admin/notify/test —— 用当前已保存的配置发一条测试通知。
+// handleTestNotify POST /api/admin/notify/test —— Send a test notification using the currently saved config.
 func (a *App) handleTestNotify(w http.ResponseWriter, r *http.Request) {
 	cfg, err := a.loadNotifyConfig()
 	if err != nil {
@@ -266,7 +302,7 @@ func (a *App) handleTestNotify(w http.ResponseWriter, r *http.Request) {
 		Items: []string{"1. 这是一条测试投稿 https://example.com/test"}, At: time.Now(),
 	})
 	if errs := a.dispatchNotify(text); len(errs) > 0 {
-		// 响应体可能含内网信息，只写服务端日志；对客户端返回固定文案。
+		// The response body may contain intranet info; log it server-side only and return fixed text to the client.
 		for _, e := range errs {
 			a.logf("通知测试失败：%s", e)
 		}

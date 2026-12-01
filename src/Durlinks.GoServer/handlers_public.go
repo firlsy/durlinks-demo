@@ -15,7 +15,7 @@ func (a *App) handlePublicLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := max(1, q.Page)
-	// 与 queryLinks 的 publicMaxPageSize 保持一致，否则上报的每页条数与实际返回不符。
+	// Keep consistent with queryLinks' publicMaxPageSize, otherwise the reported page size won't match what's actually returned.
 	size := clamp(q.PageSize, 1, publicMaxPageSize)
 	totalPages := 0
 	if size > 0 {
@@ -24,7 +24,7 @@ func (a *App) handlePublicLinks(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, PagedResult{Items: items, Total: total, Page: page, PageSize: size, TotalPages: totalPages})
 }
 
-// publicFilterOptions 汇总可见链接的分组/标签/平台（API 与服务端渲染共用）。
+// publicFilterOptions aggregates groups/tags/platforms of visible links (shared by API and server-side rendering).
 func (a *App) publicFilterOptions(channel string) (FilterOptionsDto, error) {
 	visCond := `l."IsHidden" = ` + a.db.False() + ` AND l."IsDeleted" = ` + a.db.False() +
 		` AND lib."Id" IS NOT NULL AND lib."IsDeleted" = ` + a.db.False()

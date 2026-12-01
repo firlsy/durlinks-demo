@@ -9,9 +9,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// restrictPrivatePath 在 Windows 上写真正的 NTFS ACL。
-// Go 的 os.Chmod 在 Windows 只切只读位，0600/0700 这类位模式不会生效；
-// 初始口令与后台日志都得靠 DACL 才能挡住同机其他账户。
+// restrictPrivatePath writes real NTFS ACLs on Windows.
+// Go's os.Chmod on Windows only toggles the read-only bit; bit patterns like 0600/0700
+// have no effect. The initial password and background logs both rely on DACLs to keep
+// other accounts on the same machine out.
 func restrictPrivatePath(path string, _ os.FileMode) error {
 	token, err := windows.OpenCurrentProcessToken()
 	if err != nil {
@@ -26,7 +27,7 @@ func restrictPrivatePath(path string, _ os.FileMode) error {
 	if sid == "" {
 		return fmt.Errorf("当前账户 SID 为空")
 	}
-	// O: owner，D:PAI = Protected + Auto Inherit；只给当前账户完全控制。
+	// O: owner, D:PAI = Protected + Auto Inherit; only the current account gets full control.
 	sddl := "O:" + sid + "D:PAI(A;OICI;FA;;;" + sid + ")"
 	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {

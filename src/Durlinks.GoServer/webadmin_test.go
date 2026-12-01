@@ -2,8 +2,8 @@ package main
 
 import "testing"
 
-// 「全库控制」的聚合状态：on = 全部可见，off = 全部隐藏，mixed = 部分可见。
-// mixed 时前端点一下会全部打开，所以这里必须和按钮语义一一对上。
+// Aggregated state of the "all libraries" toggle: on = all visible, off = all hidden, mixed = partially visible.
+// In the mixed state, one click in the frontend opens everything, so it must map one-to-one to the button semantics.
 func TestChannelState(t *testing.T) {
 	cases := []struct {
 		name  string

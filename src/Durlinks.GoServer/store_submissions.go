@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"hash/crc32"
 	"net"
@@ -9,12 +10,13 @@ import (
 	"time"
 )
 
-// ---------- 投稿批次 / IP 名单 / 通知配置的数据访问 ----------
+// ---------- Data access: submission batches / IP lists / notification config ----------
 
-// ipRuleKind 返回该 IP 的规则类型（0 无 / 1 白 / 2 黑）。
-// 裁决顺序：精确条目优先于网段；同为精确或同为网段时黑名单优先；
-// 同级同色取前缀更长（更精确）的一条。以前精确白名单直接 return，
-// 会让 CIDR 黑名单完全没机会参与，注释承诺的「黑名单优先」并不成立。
+// ipRuleKind returns the rule kind for the IP (0 none / 1 white / 2 black).
+// Decision order: exact entries beat CIDR ranges; between two exacts or two CIDRs,
+// blacklist wins; on ties, the longer (more specific) prefix wins. Previously an exact
+// whitelist match returned immediately, so CIDR blacklists never got a say and the
+// documented "blacklist first" was not actually true.
 func (a *App) ipRuleKind(ip string) (int, string, error) {
 	rules, err := a.listIPRules()
 	if err != nil {
@@ -31,7 +33,8 @@ type ipRuleMatch struct {
 	bits  int
 }
 
-// matchIPRules 在已加载的规则集上裁决，不查库：ipRuleKind 与 listIPStats 共用同一套规则。
+// matchIPRules decides on an already-loaded rule set without touching the database:
+// ipRuleKind and listIPStats share the same rules.
 func matchIPRules(ip string, rules []SubmitIpRule) (int, string) {
 	target := strings.TrimSpace(ip)
 	parsed := net.ParseIP(target)
@@ -75,8 +78,9 @@ func betterIPRule(a, b ipRuleMatch) bool {
 	return a.bits > b.bits
 }
 
-// countRecentBatchesQ 统计该 IP 在 since 之后成功提交的批次数（用于每小时 10 次限制）。
-// 传 tx 时与批次 INSERT 处于同一事务，避免并发请求同时通过检查后各写一批。
+// countRecentBatchesQ counts batches this IP submitted successfully after `since`
+// (for the 10-per-hour limit). Passing tx puts the count in the same transaction as the
+// batch INSERT, so concurrent requests cannot both pass the check and each write a batch.
 func (a *App) countRecentBatchesQ(q dbQuerier, ip string, since time.Time) (int, error) {
 	var param any = since.UTC().Format(time.RFC3339Nano)
 	if a.db.pg {
@@ -91,13 +95,13 @@ func (a *App) countRecentBatches(ip string, since time.Time) (int, error) {
 	return a.countRecentBatchesQ(a.db.sql, ip, since)
 }
 
-// advisoryLockKey 给 Postgres 的 pg_advisory_xact_lock 生成稳定的 int4 key。
-// 冲突只会让两个 IP 短暂串行，不影响正确性。
+// advisoryLockKey generates a stable int4 key for Postgres's pg_advisory_xact_lock.
+// A collision just briefly serializes two IPs and never affects correctness.
 func advisoryLockKey(ip string) int64 {
 	return int64(crc32.ChecksumIEEE([]byte(ip)))
 }
 
-// createSubmission 写入一条投稿批次记录，返回批次号（投稿ID）。
+// createSubmission writes one submission batch record and returns the batch number (submission ID).
 func (a *App) createSubmission(tx *sql.Tx, ip, ua string, libID, count int, content string) (int, error) {
 	created := a.db.now()
 	if a.db.pg {
@@ -119,7 +123,7 @@ func (a *App) createSubmission(tx *sql.Tx, ip, ua string, libID, count int, cont
 	return int(id), err
 }
 
-// submissionCode 把批次号格式化成界面展示的投稿ID：S000123。
+// submissionCode formats the batch number as the UI-displayed submission ID: S000123.
 func submissionCode(id int) string {
 	if id <= 0 {
 		return ""
@@ -162,7 +166,7 @@ func ipKindLabel(k int) string {
 	}
 }
 
-// countSubmissionBatches 返回各状态批次数，供页签数字使用。
+// countSubmissionBatches returns per-status batch counts, used for tab badges.
 func (a *App) countSubmissionBatches() (map[int]int, error) {
 	out := map[int]int{}
 	rows, err := a.db.sql.Query(`SELECT "Status", COUNT(*) FROM "Submissions" GROUP BY "Status"`)
@@ -179,7 +183,7 @@ func (a *App) countSubmissionBatches() (map[int]int, error) {
 	return out, rows.Err()
 }
 
-// querySubmissionBatches 按状态分页取批次列表。状态 0=待审核 1=已通过 2=已拒绝 3=部分通过。
+// querySubmissionBatches fetches a paginated batch list by status. Status: 0=pending, 1=approved, 2=rejected, 3=partial.
 func (a *App) querySubmissionBatches(state, page, size int) ([]SubmissionBatchDto, int, error) {
 	where := ``
 	args := []any{}
@@ -199,9 +203,9 @@ func (a *App) querySubmissionBatches(state, page, size int) ([]SubmissionBatchDt
 		page = 1
 	}
 	offset := (page - 1) * size
-	// 标题预览用相关子查询一次取回：原来对分页后的每一行再查一次 Links，
-	// 8.3 万条链接、每页 20 条就是 20 次额外查询（N+1）。
-	// IX_Links_SubmissionId 已存在，子查询只走索引取一条。
+	// The title preview uses one correlated subquery: the previous version queried Links
+	// once per paged row — 83k links and 20 rows per page meant 20 extra queries (N+1).
+	// IX_Links_SubmissionId already exists; the subquery fetches one row via the index.
 	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT s."Id",s."Ip",s."ItemCount",s."Status",COALESCE(s."LibraryId",0),s."CreatedAt",
 		COALESCE(lib."Name",''),
 		(SELECT fl."Title" FROM "Links" fl WHERE fl."SubmissionId" = s."Id" AND fl."IsDeleted" = `+a.db.False()+`
@@ -234,7 +238,7 @@ func (a *App) querySubmissionBatches(state, page, size int) ([]SubmissionBatchDt
 	return out, total, nil
 }
 
-// getSubmissionDetail 取一个批次的全部条目（含标签、附属链接）。
+// getSubmissionDetail fetches all items of a batch (including tags and sub-links).
 func (a *App) getSubmissionDetail(id int) (*SubmissionBatchDetail, error) {
 	var (
 		b       SubmissionBatchDto
@@ -256,36 +260,48 @@ func (a *App) getSubmissionDetail(id int) (*SubmissionBatchDetail, error) {
 	b.CreatedAt = shortTime(created)
 
 	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id","LinkType","Title","Url","GroupName",COALESCE("Platform",''),
-		COALESCE("Version",''),COALESCE("Remark",''),COALESCE("ExtractCode",''),"SubmissionState"
+		COALESCE("Version",''),COALESCE("Remark",''),COALESCE("ExtractCode",''),"SubmissionState",COALESCE("PendingTags",'')
 		FROM "Links" WHERE "SubmissionId" = ? ORDER BY "Id"`), id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := []SubmissionItemDto{}
+	pending := []string{}
 	for rows.Next() {
 		var it SubmissionItemDto
+		var pendingTags string
 		if err := rows.Scan(&it.ID, &it.LinkType, &it.Title, &it.URL, &it.GroupName, &it.Platform,
-			&it.Version, &it.Remark, &it.ExtractCode, &it.State); err != nil {
+			&it.Version, &it.Remark, &it.ExtractCode, &it.State, &pendingTags); err != nil {
 			return nil, err
 		}
 		it.StateLabel = itemStateLabel(it.State)
 		items = append(items, it)
+		pending = append(pending, pendingTags)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	for i := range items {
-		tagRows, err := a.db.sql.Query(a.db.Rebind(`SELECT t."Name" FROM "LinkTags" lt JOIN "Tags" t ON t."Id" = lt."TagId"
-			WHERE lt."LinkId" = ? ORDER BY t."Name"`), items[i].ID)
-		if err == nil {
-			for tagRows.Next() {
-				var name string
-				if tagRows.Scan(&name) == nil {
-					items[i].Tags = append(items[i].Tags, name)
-				}
+		// Pending/rejected: tags are still in PendingTags; approved: they became real
+		// LinkTags rows at approval time.
+		if strings.TrimSpace(pending[i]) != "" {
+			var tags []string
+			if json.Unmarshal([]byte(pending[i]), &tags) == nil {
+				items[i].Tags = tags
 			}
-			tagRows.Close()
+		} else {
+			tagRows, err := a.db.sql.Query(a.db.Rebind(`SELECT t."Name" FROM "LinkTags" lt JOIN "Tags" t ON t."Id" = lt."TagId"
+				WHERE lt."LinkId" = ? ORDER BY t."Name"`), items[i].ID)
+			if err == nil {
+				for tagRows.Next() {
+					var name string
+					if tagRows.Scan(&name) == nil {
+						items[i].Tags = append(items[i].Tags, name)
+					}
+				}
+				tagRows.Close()
+			}
 		}
 		subRows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Url" FROM "LinkSubLinks" WHERE "LinkId" = ? ORDER BY "SortOrder","Id"`), items[i].ID)
 		if err == nil {
@@ -301,10 +317,12 @@ func (a *App) getSubmissionDetail(id int) (*SubmissionBatchDetail, error) {
 	return &SubmissionBatchDetail{Batch: b, Items: items}, nil
 }
 
-// syncBatchStatusQ 重算批次状态：全通过=1，全拒绝=2，混合=3，仍有待审=0。
-// 必须传事务：
-// 审核更新与状态重算要在同一事务里，中间崩溃才不会留下「条目全审完、批次仍待审」。
-// 另外 SQLite 单连接下事务独占连接，函数内绝不能再走 a.db.sql。
+// syncBatchStatusQ recomputes the batch status: all approved=1, all rejected=2, mixed=3,
+// still pending=0. A transaction is mandatory:
+// the review update and the status recompute must be in the same transaction, or a crash
+// in between could leave "all items reviewed but the batch still pending".
+// Also, under SQLite's single connection a transaction holds it exclusively, so this
+// function must never touch a.db.sql.
 func (a *App) syncBatchStatusQ(q dbQuerier, submissionID int) error {
 	if submissionID <= 0 {
 		return nil
@@ -333,17 +351,19 @@ func (a *App) syncBatchStatusQ(q dbQuerier, submissionID int) error {
 	return err
 }
 
-// listIPStats 取 IP 提交次数排行。onlyWhite=true 只看命中白名单的 IP（含 CIDR）。
+// listIPStats returns the per-IP submission leaderboard. With onlyWhite=true, only IPs
+// matching whitelist rules (including CIDR) are shown.
 func (a *App) listIPStats(onlyWhite bool, limit int) ([]IPStat, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	// CIDR 规则没法在 SQL 里做等值 join，一次加载全部规则后在内存匹配。
+	// CIDR rules cannot be equality-joined in SQL; load all rules once and match in memory.
 	rules, err := a.listIPRules()
 	if err != nil {
 		return nil, err
 	}
-	// 只看白名单时多取一些候选再过滤，否则精确规则会把分页占满，CIDR 命中的 IP 永远排不上。
+	// When filtering to whitelisted IPs, fetch extra candidates before filtering; otherwise
+	// exact rules would fill the page and CIDR-matched IPs would never rank.
 	fetchLimit := limit
 	if onlyWhite {
 		fetchLimit = limit * 5
@@ -385,8 +405,9 @@ func (a *App) listIPStats(onlyWhite bool, limit int) ([]IPStat, error) {
 	return out, rows.Err()
 }
 
-// setIPRule 写入或更新一个 IP 规则；kind=0 表示删除。
-// 用单条 upsert 取代 check-then-insert：并发提交同一 IP 时不再撞唯一约束报 500。
+// setIPRule writes or updates one IP rule; kind=0 deletes.
+// A single upsert replaces check-then-insert: concurrent submissions for the same IP no
+// longer hit the unique constraint and return a 500.
 func (a *App) setIPRule(ip string, kind int, note string) error {
 	ip = strings.TrimSpace(ip)
 	if ip == "" {
@@ -402,7 +423,7 @@ func (a *App) setIPRule(ip string, kind int, note string) error {
 	return err
 }
 
-// listIPRules 取全部白 / 黑名单，白名单在前。
+// listIPRules returns all white/blacklist entries, whitelist first.
 func (a *App) listIPRules() ([]SubmitIpRule, error) {
 	rows, err := a.db.sql.Query(`SELECT "Id","Ip","Kind","Note","CreatedAt" FROM "SubmitIpRules" ORDER BY "Kind","Ip"`)
 	if err != nil {
@@ -424,7 +445,7 @@ func (a *App) listIPRules() ([]SubmitIpRule, error) {
 	return out, rows.Err()
 }
 
-// ---------- 通知配置 ----------
+// ---------- Notification config ----------
 
 const defaultNotifyTemplate = `【新投稿】{code}
 时间：{time}
@@ -433,12 +454,14 @@ IP：{ip}
 发布库：{library}
 {items}`
 
-// loadNotifyConfig 读取通知配置；没有记录时返回带默认模板的空配置。
+// loadNotifyConfig reads the notification config; with no record it returns an empty
+// config carrying the default template.
 func (a *App) loadNotifyConfig() (*NotifyConfig, error) {
 	cfg := &NotifyConfig{Template: defaultNotifyTemplate}
 	var (
-		// 布尔列必须按 any 接：SQLite 返回 1/0，PostgreSQL 返回 bool，
-		// 直接扫进 int 会在 PG 上报 "converting driver.Value type bool to a int"
+		// Boolean columns must be scanned into any: SQLite returns 1/0 while PostgreSQL
+		// returns bool; scanning directly into int fails on PG with
+		// "converting driver.Value type bool to a int"
 		ding, mail, tls any
 		updated         any
 	)
@@ -461,8 +484,9 @@ func (a *App) loadNotifyConfig() (*NotifyConfig, error) {
 	return cfg, nil
 }
 
-// saveNotifyConfig 覆盖写入单行配置。
-// 同样用 upsert：两个管理员同时保存配置时不会一个 UPDATE 影响 0 行、另一个 INSERT 撞主键。
+// saveNotifyConfig overwrites the single-row config.
+// Also uses upsert: two admins saving simultaneously no longer produce one UPDATE
+// hitting 0 rows and the other INSERT colliding on the primary key.
 func (a *App) saveNotifyConfig(cfg *NotifyConfig) error {
 	args := []any{
 		1, a.db.BoolValue(cfg.DingEnabled), cfg.DingWebhook, cfg.DingSecret,

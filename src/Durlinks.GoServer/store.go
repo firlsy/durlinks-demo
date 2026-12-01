@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// likeOp PostgreSQL 的 LIKE 区分大小写，用 ILIKE 保持与 SQLite 一致的宽松匹配。
+// likeOp PostgreSQL's LIKE is case-sensitive; ILIKE keeps the loose matching consistent with SQLite.
 func (d *DB) likeOp() string {
 	if d.pg {
 		return "ILIKE"
@@ -14,8 +14,8 @@ func (d *DB) likeOp() string {
 	return "LIKE"
 }
 
-// escapeLike 转义 % 和 _，否则分类名里的通配符会变成匹配模式。
-// 所有逗号包裹的原子匹配都必须加 ESCAPE '\' 并使用本函数。
+// escapeLike escapes % and _, otherwise wildcards inside category names become match patterns.
+// Every comma-wrapped atomic match must add ESCAPE '\' and use this function.
 func escapeLike(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return r.Replace(s)
@@ -25,7 +25,8 @@ func (d *DB) concat(parts ...string) string {
 	return strings.Join(parts, " || ")
 }
 
-// buildLinkWhere 生成筛选条件。public=true 时附加"库可见 + 未隐藏"约束。
+// buildLinkWhere generates filter conditions. With public=true it appends the
+// "library visible + not hidden" constraints.
 func (d *DB) buildLinkWhere(q LinkQuery, public bool) (string, []any) {
 	var conds []string
 	var args []any
@@ -60,7 +61,7 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (string, []any) {
 		args = append(args, kw, kw, kw, kw, kw)
 	}
 
-	// 分组：多值优先，回退单值；逗号包裹做原子匹配
+	// Groups: prefer multi-values, fall back to single; comma-wrapped for atomic matching
 	if len(q.Groups) > 0 {
 		var ors []string
 		for _, g := range q.Groups {
@@ -109,7 +110,7 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (string, []any) {
 		args = append(args, q.Tag)
 	}
 
-	// 链接形式（单值列，直接等值匹配）
+	// Link type (single-value column, direct equality match)
 	if q.LinkType != "" {
 		conds = append(conds, `l."LinkType" = ?`)
 		args = append(args, q.LinkType)
@@ -118,14 +119,14 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (string, []any) {
 	return " WHERE " + strings.Join(conds, " AND "), args
 }
 
-// 每页条数上限：与前端下拉选项（20/50/100/200/500/1000）保持一致，
-// 否则用户选 500 只会拿到 200 条，UI 与实际数据不符。
+// Page-size cap: aligned with the frontend dropdown options (20/50/100/200/500/1000);
+// otherwise a user picking 500 would only get 200 rows and the UI would not match the data.
 const (
 	publicMaxPageSize = 1000
 	adminMaxPageSize  = 1000
 )
 
-// countLinks 只做计数（与 queryLinks 用同一套 WHERE，口径必然一致）。
+// countLinks only counts (uses the same WHERE as queryLinks, so the numbers always agree).
 func (d *DB) countLinks(q LinkQuery, public bool) (int, error) {
 	where, args := d.buildLinkWhere(q, public)
 	base := ` FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"` + where
@@ -134,10 +135,12 @@ func (d *DB) countLinks(q LinkQuery, public bool) (int, error) {
 	return total, err
 }
 
-// queryLinksClamped 先计数、把页码夹进有效范围，再取当页数据。
+// queryLinksClamped counts first, clamps the page number into the valid range, then
+// fetches the page.
 //
-// 页面直接拿用户输入的 page 去查，查到空页之后再把页码「纠正」成有效值，
-// 会出现「第 5/5 页 · 没有匹配的链接」这种自相矛盾的画面。计数在前就没有这个窗口。
+// If the page were queried directly with the user's page value and only "corrected" to a
+// valid value after hitting an empty page, the UI would show contradictory text like
+// "Page 5/5 · no matching links". Counting first removes that window.
 func (d *DB) queryLinksClamped(q LinkQuery, public bool, maxSize int) (items []LinkDto, total, page, pageSize int, err error) {
 	q.Page = max(1, q.Page)
 	pageSize = clamp(q.PageSize, 1, maxSize)
@@ -162,7 +165,7 @@ func (d *DB) queryLinksClamped(q LinkQuery, public bool, maxSize int) (items []L
 	return items, total, page, pageSize, err
 }
 
-// queryLinks 分页查询链接并补齐 urls / subLinks / tags。
+// queryLinks queries links with pagination and fills in urls / subLinks / tags.
 func (d *DB) queryLinks(q LinkQuery, public bool) ([]LinkDto, int, error) {
 	q.Page = max(1, q.Page)
 	limit := adminMaxPageSize
@@ -170,8 +173,9 @@ func (d *DB) queryLinks(q LinkQuery, public bool) ([]LinkDto, int, error) {
 		limit = publicMaxPageSize
 	}
 	q.PageSize = clamp(q.PageSize, 1, limit)
-	// 限制页数上限，避免 (page-1)*pageSize 整数溢出导致 offset 变负：
-	// SQLite 负 offset 视为 0（错返首页），PostgreSQL 直接报错 500。
+	// Cap the page number to avoid (page-1)*pageSize integer overflow producing a negative
+	// offset: SQLite treats a negative offset as 0 (wrongly returning the first page),
+	// while PostgreSQL errors out with a 500.
 	const maxPage = 1000000
 	if q.Page > maxPage {
 		q.Page = maxPage
@@ -227,9 +231,12 @@ func (d *DB) queryLinks(q LinkQuery, public bool) ([]LinkDto, int, error) {
 		it.Summary = nullableString(summary)
 		it.CreatedAt = isoTime(scanTime(createdAt))
 		it.ImportSource = ImportSource(importSource)
-		if it.ImportSource == ImportAI {
+		switch it.ImportSource {
+		case ImportAI:
 			it.ImportSourceLabel = "AI接入"
-		} else {
+		case ImportSubmission:
+			it.ImportSourceLabel = "投稿"
+		default:
 			it.ImportSourceLabel = "人工导入"
 		}
 		it.IsHidden = scanBool(isHidden)
@@ -251,7 +258,7 @@ func (d *DB) queryLinks(q LinkQuery, public bool) ([]LinkDto, int, error) {
 	return items, total, nil
 }
 
-// attachDetails 批量补 urls / subLinks / tags（避免 N+1）。
+// attachDetails batch-loads urls / subLinks / tags (avoids N+1).
 func (d *DB) attachDetails(items []LinkDto) error {
 	if len(items) == 0 {
 		return nil
@@ -334,16 +341,18 @@ func (d *DB) attachDetails(items []LinkDto) error {
 	return nil
 }
 
-// resolveLibraryID 未指定或无效时回退第一个可用库；指定的库不存在返回 nil。
+// resolveLibraryID falls back to the first available library when unset or invalid;
+// returns nil when the specified library does not exist.
 func (d *DB) resolveLibraryID(libraryID *int) (*int, error) {
 	return d.resolveLibraryIDQ(d.sql, libraryID)
 }
 
-// resolveLibraryIDQ 与 resolveLibraryID 相同，但可以在事务内调用。
+// resolveLibraryIDQ is the same as resolveLibraryID but callable inside a transaction.
 //
-// SQLite 只开了一条连接（见 OpenDB），事务会独占它：在 tx 里再调 d.sql.*
-// 会等一条永远拿不到的空闲连接，请求和整个服务一起卡死。
-// 事务内的所有查询都必须走 tx，这个函数就是给那种场景用的。
+// SQLite opens a single connection (see OpenDB) and a transaction holds it exclusively:
+// calling d.sql.* inside tx would wait on an idle connection that can never be freed,
+// deadlocking the request and the whole service. Every query inside a transaction must
+// go through tx — this function exists for exactly that scenario.
 func (d *DB) resolveLibraryIDQ(q dbQuerier, libraryID *int) (*int, error) {
 	if libraryID != nil && *libraryID > 0 {
 		var n int
@@ -383,7 +392,8 @@ func (d *DB) maxSortOrder(libraryID int) (int, error) {
 	return 0, nil
 }
 
-// ensureTag 取同名标签，不存在则创建。调用方负责处理并发唯一索引冲突。
+// ensureTag fetches a tag by name, creating it when missing. The caller handles concurrent
+// unique-index conflicts.
 func (d *DB) ensureTag(name string) (int, error) {
 	var id int
 	err := d.sql.QueryRow(d.Rebind(`SELECT "Id" FROM "Tags" WHERE "Name" = ?`), name).Scan(&id)
@@ -404,7 +414,7 @@ func (d *DB) ensureTag(name string) (int, error) {
 			}
 		}
 	}
-	// 竞态：别人刚插入，重查
+	// Race: someone else just inserted it; re-query
 	if err := d.sql.QueryRow(d.Rebind(`SELECT "Id" FROM "Tags" WHERE "Name" = ?`), name).Scan(&id); err != nil {
 		return 0, err
 	}

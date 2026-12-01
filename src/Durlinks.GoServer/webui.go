@@ -19,7 +19,8 @@ var indexTemplate = template.Must(template.New("index.html").Funcs(template.Func
 	"head":  headStrings,
 }).ParseFS(webAssets, "web/templates/index.html"))
 
-// 用户端每页条数选项；第一个即默认值，改这里时记得同步 publicMaxPageSize。
+// Public page-size options; the first is the default. Sync with publicMaxPageSize
+// when changing this.
 var webPageSizes = []int{20, 50, 100, 200, 500, 1000}
 
 func webPageSizeAllowed(n int) bool {
@@ -31,7 +32,7 @@ func webPageSizeAllowed(n int) bool {
 	return false
 }
 
-// shortURL 显示用截断，完整地址仍在 href 里。
+// shortURL truncates for display; the full address remains in href.
 func shortURL(u string) string {
 	r := []rune(u)
 	if len(r) > 60 {
@@ -40,7 +41,8 @@ func shortURL(u string) string {
 	return u
 }
 
-// headStrings 截断候选项：分组/平台可能有上千个，全塞进 datalist 会把首屏 HTML 撑大。
+// headStrings truncates the candidate list: groups/platforms can hold thousands of
+// entries, and stuffing them all into a datalist would bloat the first-screen HTML.
 func headStrings(items []string, n int) []string {
 	if n > 0 && len(items) > n {
 		return items[:n]
@@ -48,7 +50,8 @@ func headStrings(items []string, n int) []string {
 	return items
 }
 
-// linkView 是模板用的扁平结构：LinkDto 里大量 *string，直接进模板会输出指针地址。
+// linkView is the flattened structure for templates: LinkDto contains many *string
+// fields, and feeding them into a template outputs pointer addresses.
 type linkView struct {
 	Title             string
 	LinkType          string
@@ -62,10 +65,12 @@ type linkView struct {
 	SubLinks          []SubLinkDto
 	Tags              []string
 	IsAI              bool
+	IsSub             bool
 	ImportSourceLabel string
 }
 
-// webData 是用户端首页的渲染上下文。Link() 用来在保留当前筛选的前提下生成链接。
+// webData is the rendering context of the public home page. Link() builds URLs while
+// keeping the current filters.
 type webData struct {
 	Q        string
 	Group    string
@@ -87,11 +92,15 @@ type webData struct {
 	Libraries  []LibraryDto
 	SelLibrary int
 	LibName    string
+	// Dropdown candidates for the submission dialog: same source as the admin "new link"
+	// form; users can only pick, not create.
+	Cats CategoryOptionsDto
 
 	base url.Values
 }
 
-// Link 生成带当前查询条件的 URL；传 ("libraryId", 0) 表示去掉该参数，page 默认清空后按需重设。
+// Link builds a URL with the current query conditions; ("libraryId", 0) removes that
+// parameter, and page is always cleared then reset as needed.
 func (d webData) Link(kv ...any) string {
 	v := url.Values{}
 	for k, vals := range d.base {
@@ -122,9 +131,10 @@ func toLinkView(it LinkDto) linkView {
 		Summary: ptrStr(it.Summary), ExtractCode: ptrStr(it.ExtractCode), ExpireAt: ptrStr(it.ExpireAt),
 		SubLinks: it.SubLinks, Tags: it.Tags,
 		IsAI:              it.ImportSource == ImportAI,
+		IsSub:             it.ImportSource == ImportSubmission,
 		ImportSourceLabel: it.ImportSourceLabel,
 	}
-	// 主 URL 与 LinkUrls 去重后一起展示
+	// Show the primary URL and LinkUrls together, deduplicated
 	seen := map[string]bool{}
 	if strings.TrimSpace(it.URL) != "" {
 		v.AllURLs = append(v.AllURLs, it.URL)
@@ -139,7 +149,8 @@ func toLinkView(it LinkDto) linkView {
 	return v
 }
 
-// handleWebIndex GET / —— 服务端直出搜索页，交互靠普通表单与链接，不依赖任何前端框架。
+// handleWebIndex GET / — server-renders the search page; interactions use plain forms and
+// links, with no frontend framework.
 func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 	qs := r.URL.Query()
 	page := queryInt(r, "page", 1)
@@ -148,7 +159,8 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	source := strings.TrimSpace(qs.Get("source"))
 
-	// 每页条数：只接受白名单，其余（含瞎填、负数）回落到 20
+	// Page size: only whitelist values accepted; anything else (including junk or negative)
+	// falls back to 20
 	size := queryInt(r, "size", webPageSizes[0])
 	if !webPageSizeAllowed(size) {
 		size = webPageSizes[0]
@@ -164,17 +176,19 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 		PageSize:  size,
 		LibraryID: queryIntPtr(r, "libraryId"),
 	}
-	if source == "0" || source == "1" {
+	if source == "0" || source == "1" || source == "2" {
 		if n, err := strconv.Atoi(source); err == nil {
 			s := ImportSource(n)
 			lq.ImportSource = &s
 		}
 	}
 
-	// 计数 → 夹页码 → 取数：越界页码直接落到最后一页，而不是先查空页再改显示
+	// Count → clamp page → fetch: out-of-range pages land on the last page instead of
+	// querying an empty page then fixing the display
 	items, total, page, size, err := a.db.queryLinksClamped(lq, true, publicMaxPageSize)
 	if err != nil {
-		// 对外只给固定文案：SQL 片段、表名、驱动信息不能出现在公网页面里
+		// Externally return only a fixed message: SQL fragments, table names, driver info
+		// must not appear on a public page
 		writeInternalErr(w, err)
 		return
 	}
@@ -191,13 +205,17 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 
 	libs, _ := a.publicLibraries("web")
 	filters, _ := a.publicFilterOptions("web")
+	cats, _ := a.categoryOptions()
+	// Submissions only allow link types from the backend whitelist, so a custom type shown
+	// in the dropdown is not silently reverted when saving
+	cats.LinkTypes = append([]string{}, linkTypeWhitelist...)
 
 	data := webData{
 		Q: lq.Q, Group: lq.Group, Tag: lq.Tag, Platform: lq.Platform, Source: source,
 		Page: page, Total: total, TotalPages: totalPages, MaxPage: maxPage,
 		PrevPage: page - 1, NextPage: page + 1,
 		PageSize: size, PageSizes: webPageSizes,
-		Filters: filters, Libraries: libs,
+		Filters: filters, Libraries: libs, Cats: cats,
 		base: qs,
 	}
 	if lq.LibraryID != nil {
@@ -224,7 +242,7 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
-// handleWebAssets 提供 /assets/ 下的内嵌静态资源（css / favicon）。
+// handleWebAssets serves embedded static assets under /assets/ (css / favicon).
 func (a *App) handleWebAssets(w http.ResponseWriter, r *http.Request) {
 	rel := strings.TrimPrefix(r.URL.Path, "/assets/")
 	rel = strings.TrimPrefix(rel, "/")

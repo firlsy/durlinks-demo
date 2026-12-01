@@ -11,8 +11,9 @@ import (
 )
 
 // handleExportPackage POST /api/admin/export/package
-// 需当前账号密码二次确认；导出 zip：链接 xlsx + 发布库 + 统计 + 说明。
-// 说明里刻意不包含数据库口令、JWT 密钥、LLM ApiKey、用户密码。
+// Requires double confirmation with the current account's password; exports a zip:
+// links xlsx + publish libraries + stats + readme.
+// The readme deliberately excludes database passwords, JWT secrets, LLM ApiKey, and user passwords.
 func (a *App) handleExportPackage(w http.ResponseWriter, r *http.Request) {
 	var req ExportPackageRequest
 	if err := decodeJSON(r, &req, 1<<20); err != nil {
@@ -112,7 +113,7 @@ func (a *App) handleExportPackage(w http.ResponseWriter, r *http.Request) {
 	a.logf("已导出数据包：%s，链接 %d 条", claims.UniqueName, len(items))
 }
 
-// queryLibrariesForExport 导出用的库清单（含链接数）。
+// queryLibrariesForExport library list for export (including link counts).
 func (a *App) queryLibrariesForExport() ([]LibraryDto, error) {
 	counts := map[int]int{}
 	if rows, err := a.db.sql.Query(`SELECT "LibraryId", COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "LibraryId" IS NOT NULL GROUP BY "LibraryId"`); err == nil {
@@ -150,13 +151,14 @@ func (a *App) queryLibrariesForExport() ([]LibraryDto, error) {
 	return out, nil
 }
 
-// queryStatsMap 与 /api/admin/stats 相同的统计口径。
+// queryStatsMap uses the same statistics as /api/admin/stats.
 func (a *App) queryStatsMap() (map[string]int, error) {
 	out := map[string]int{}
 	queries := map[string]string{
 		"total":    `SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False(),
 		"hidden":   `SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "IsHidden" = ` + a.db.True(),
 		"aiCount":  `SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "ImportSource" = 1`,
+		"subCount": `SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "ImportSource" = 2`,
 		"groups":   `SELECT COUNT(DISTINCT "GroupName") FROM "Links" WHERE "IsDeleted" = ` + a.db.False(),
 		"tags":     `SELECT COUNT(*) FROM "Tags"`,
 		"netdisk":  `SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "LinkType" = '网盘'`,

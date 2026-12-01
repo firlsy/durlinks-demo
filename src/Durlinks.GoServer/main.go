@@ -25,8 +25,9 @@ type App struct {
 	captcha      *CaptchaStore
 	loginGuard   *loginLimiter
 	loginIPGuard *queryLimiter
-	// captchaGuard 只统计验证码错误，独立于账号密码失败计数：
-	// 验证码填错不该把目标账号锁死，但也不能让脚本无限制试验证码。
+	// captchaGuard counts captcha failures only, independent of the password failure counter:
+	// a wrong captcha must not lock out the target account, but scripts must not be able to
+	// try captchas without limit either.
 	captchaGuard *queryLimiter
 	mfaGuard     *queryLimiter
 	submitGuard  *queryLimiter
@@ -42,15 +43,16 @@ type App struct {
 
 func (a *App) logf(format string, args ...any) { log.Printf(format, args...) }
 
-// writeInternalErr 统一处理 500：真实错误只写服务器日志，对外返回固定文案，
-// 避免把数据库引擎、表名、连接地址、文件路径等内部细节泄露给客户端。
+// writeInternalErr handles 500s uniformly: the real error goes only to the server log,
+// while clients get a fixed message, preventing leaks of database engine names, table
+// names, connection addresses, file paths and other internal details.
 func writeInternalErr(w http.ResponseWriter, err error) {
 	log.Printf("[internal] %v", err)
 	writeErr(w, http.StatusInternalServerError, "服务器内部错误")
 }
 
-// cookieSecure 判断认证 cookie 是否应带 Secure 标志。
-// 直连 TLS 或显式配置 CookieSecure 时为 true；反代场景信任 X-Forwarded-Proto。
+// cookieSecure decides whether the auth cookie should carry the Secure flag.
+// True on direct TLS or explicit CookieSecure config; behind a proxy, X-Forwarded-Proto is trusted.
 func (a *App) cookieSecure(r *http.Request) bool {
 	if a.cfg != nil && a.cfg.Security.CookieSecure {
 		return true
@@ -96,8 +98,8 @@ func main() {
 	if err == nil {
 		base = absBase
 	}
-	// 后台模式（start.bat 默认）：日志同时落一份到 logs/server.log，
-	// 窗口关掉之后还能查。
+	// Background mode (start.bat default): also write a copy of the logs to logs/server.log
+	// so they remain inspectable after the window is closed.
 	enableDetachedLogging(base)
 
 	cfgPath := *configPath
@@ -115,8 +117,9 @@ func main() {
 		log.Fatalf("配置加载失败: %v", err)
 	}
 
-	// JWT 密钥：已配置且合规则直接用；未配置或仍是占位符则自动生成并写回配置，
-	// 保证解压即用（Windows 双击 start.bat 无需手工改名/填密钥）。
+	// JWT secret: use directly when configured and valid; generate and write back when
+	// unset or still a placeholder, so the package works right after extraction
+	// (double-clicking start.bat on Windows needs no manual rename/secret entry).
 	secret, secretPath, err := EnsureJWTSecret(cfg, cfgPath, base)
 	if err != nil {
 		log.Fatalf("JWT 密钥配置无效: %v", err)
@@ -145,8 +148,9 @@ func main() {
 		auth:       NewAuth(secret),
 		captcha:    NewCaptchaStore(),
 		loginGuard: newLoginLimiter(),
-		// 全局按真实 IP 限速：只按 IP+用户名限流的话，攻击者换用户名就能绕过，
-		// 每个用户名白拿 9 次猜测机会。这里给单个 IP 一个总量上限。
+		// Global per-real-IP rate limit: limiting only by IP+username lets an attacker
+		// bypass by switching usernames, gaining 9 free guesses per name. Cap the total
+		// volume per IP instead.
 		loginIPGuard: newQueryLimiter(5*time.Minute, 60),
 		captchaGuard: newQueryLimiter(5*time.Minute, 20),
 		mfaGuard:     newQueryLimiter(10*time.Minute, 30),
@@ -174,23 +178,24 @@ func main() {
 		Addr:              fmt.Sprintf("%s:%d", bindHost, app.publicPort),
 		Handler:           app.publicHandler(),
 		ReadHeaderTimeout: 15 * time.Second,
-		ReadTimeout:       60 * time.Second,  // 防 Slowloris：卡住读请求会被掐断
-		WriteTimeout:      300 * time.Second, // 留足大文件导出/导入的时间
-		IdleTimeout:       120 * time.Second, // 空闲连接回收
+		ReadTimeout:       60 * time.Second,  // Anti-Slowloris: stalled requests are cut off
+		WriteTimeout:      300 * time.Second, // Allow ample time for large export/import
+		IdleTimeout:       120 * time.Second, // Reclaim idle connections
 		MaxHeaderBytes:    1 << 20,
 	}
 	adminSrv := &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", bindHost, app.adminPort),
 		Handler:           app.adminHandler(),
 		ReadHeaderTimeout: 15 * time.Second,
-		ReadTimeout:       120 * time.Second, // 管理端要传大 Excel
+		ReadTimeout:       120 * time.Second, // The admin side uploads large Excel files
 		WriteTimeout:      300 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}
 
-	// 先显式 bind，再交给 Serve：端口占用能立刻报错，
-	// 也不再需要"启动后拨测端口"那种会和 goroutine 抢时序的假警告。
+	// Bind explicitly first, then hand over to Serve: a port conflict errors out immediately,
+	// and the "probe the port after startup" hack — which races the goroutines and produces
+	// false warnings — is no longer needed.
 	publicLn, err := net.Listen("tcp", publicSrv.Addr)
 	if err != nil {
 		log.Fatalf("用户端监听失败(%s): %v（端口被占用时改 appsettings.json 的 ports.public）", publicSrv.Addr, err)
@@ -201,12 +206,13 @@ func main() {
 		log.Fatalf("管理端监听失败(%s): %v（端口被占用时改 appsettings.json 的 ports.admin）", adminSrv.Addr, err)
 	}
 
-	// 先把入口地址打出来，再决定是否脱离控制台：脱离之后窗口里的输出就断了。
-	logf("用户端 http://localhost:%d（只读）", app.publicPort)
-	logf("管理端 http://localhost:%d（全权限）", app.adminPort)
+	// Print the entry URLs before deciding whether to detach: after detaching, output
+	// to the window stops.
+	logf("Public site http://localhost:%d (read-only)", app.publicPort)
+	logf("Admin console http://localhost:%d (full access)", app.adminPort)
 
-	// start.bat 默认设 DURLINKS_DETACH=1：端口都绑定成功后脱离控制台，
-	// 之后关掉 cmd 窗口不会把服务一起结束。
+	// start.bat sets DURLINKS_DETACH=1 by default: after both ports bind successfully the
+	// console is detached, so closing the cmd window does not stop the service.
 	detachConsoleIfRequested(logf)
 
 	errCh := make(chan error, 2)
@@ -221,8 +227,8 @@ func main() {
 		}
 	}()
 
-	// 前台调试模式（start.bat fg）设 DURLINKS_WATCH_PARENT=1：关掉控制台窗口时
-	// cmd 先退出，服务跟着停，方便边看日志边改配置。
+	// Foreground debug mode (start.bat fg) sets DURLINKS_WATCH_PARENT=1: closing the console
+	// window exits cmd first and stops the service, handy while tweaking config with logs visible.
 	quit := make(chan struct{}, 1)
 	if os.Getenv("DURLINKS_WATCH_PARENT") != "" {
 		go watchParent(quit, logf)
@@ -244,15 +250,16 @@ func main() {
 	_ = adminSrv.Shutdown(ctx)
 }
 
-// ---------- 中间件 ----------
+// ---------- Middleware ----------
 
-// portGuard 用户端端口只读：仅 GET，且 API 仅放行公开搜索接口。
+// portGuard makes the public port read-only: GET only, with the API limited to public search endpoints.
 func (a *App) portGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		isAPI := strings.HasPrefix(strings.ToLower(path), "/api")
 		if isAPI {
-			// 投稿是用户端唯一允许的写操作，路径写死，不放宽到任何前缀。
+			// Submission is the only write operation allowed on the public port; the path is
+			// hardcoded and never widened to any prefix.
 			if r.Method == http.MethodPost && path == "/api/submit" {
 				next.ServeHTTP(w, r)
 				return
@@ -271,10 +278,11 @@ func (a *App) portGuard(next http.Handler) http.Handler {
 	})
 }
 
-// authCookieName 页面导航与下载入口用的登录 cookie（与 Bearer 共用同一个 JWT 与 TokenVersion）。
+// authCookieName is the login cookie used for page navigation and download entry points
+// (shares the same JWT and TokenVersion as Bearer).
 const authCookieName = "durlinks_token"
 
-// authMiddleware 管理端 JWT 校验（登录/验证码/静态资源放行）。
+// authMiddleware validates the admin JWT (login/captcha/static assets pass through).
 func (a *App) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := strings.ToLower(r.URL.Path)
@@ -291,9 +299,10 @@ func (a *App) authMiddleware(next http.Handler) http.Handler {
 		if strings.HasPrefix(strings.ToLower(header), "bearer ") {
 			token = strings.TrimSpace(header[7:])
 		}
-		// 下载类入口（导出 xlsx、导入模板）是 <a href> 直接导航，带不了 Authorization 头。
-		// cookie 只用于只读请求：写操作一律要求 Bearer，彻底不给跨站表单留口子
-		// （cookie 本身已 SameSite=Strict + HttpOnly，这里再加一层）。
+		// Download entry points (xlsx export, import template) are direct <a href> navigations
+		// and cannot carry an Authorization header. The cookie is used for read-only requests
+		// only: write operations always require Bearer, leaving no opening for cross-site forms
+		// (the cookie itself is already SameSite=Strict + HttpOnly; this adds one more layer).
 		if token == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 			if c, err := r.Cookie(authCookieName); err == nil {
 				token = strings.TrimSpace(c.Value)
@@ -308,8 +317,9 @@ func (a *App) authMiddleware(next http.Handler) http.Handler {
 			writeErr(w, http.StatusUnauthorized, "登录已过期，请重新登录")
 			return
 		}
-		// 实时校验：用户仍存在、令牌版本未过期（改密码会 +1），并用库里的角色覆盖 claim，
-		// 避免「账号被删/降权/改密后旧令牌继续可用」。
+		// Live checks: the user still exists and the token version is current (a password
+		// change bumps it), and the role claim is overridden from the database, so old
+		// tokens cannot survive account deletion, demotion, or password changes.
 		u, err := a.findUserByUsername(claims.UniqueName)
 		if err != nil {
 			writeInternalErr(w, err)
@@ -326,7 +336,7 @@ func (a *App) authMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// superAdminOnly 仅超管可用（用户管理）。
+// superAdminOnly restricts to the super admin (user management).
 func superAdminOnly(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		claims := claimsFrom(r)
@@ -338,13 +348,14 @@ func superAdminOnly(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// securityHeadersMW 统一安全响应头：防 MIME 嗅探、防被 iframe 嵌套（点击劫持）、
-// 限制脚本/表单只能来自本站。
+// securityHeadersMW applies uniform security headers: block MIME sniffing, prevent
+// iframe framing (clickjacking), and restrict scripts/forms to same-origin.
 //
-// 页面本身大量使用内联 onclick 与 style 属性（SSR 模板的既有写法），
-// 所以 script-src / style-src 必须保留 'unsafe-inline'；即便如此，
-// 「外域脚本、外域表单提交、被 iframe 嵌套」这三类都已被挡住。
-// 注意：web.mode=static 托管静态站产物时需要额外放行 wasm-unsafe-eval。
+// Pages heavily use inline onclick and style attributes (existing SSR template style),
+// so script-src / style-src must keep 'unsafe-inline'; even so, cross-origin scripts,
+// cross-origin form posts, and iframe embedding are all blocked.
+// Note: when web.mode=static serves a static site build, wasm-unsafe-eval needs
+// to be allowed as well.
 func (a *App) securityHeadersMW(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -381,12 +392,12 @@ func (a *App) logMW(next http.Handler) http.Handler {
 	})
 }
 
-// ---------- 路由 ----------
+// ---------- Routes ----------
 
 func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux := http.NewServeMux()
 
-	// 公共
+	// Public
 	mux.HandleFunc("GET /api/links", a.handlePublicLinks)
 	mux.HandleFunc("GET /api/filters", a.handleFilters)
 	mux.HandleFunc("GET /api/libraries", a.handlePublicLibraries)
@@ -396,16 +407,17 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/auth/login", a.handleLogin)
 
 	if !admin {
-		// 用户端投稿：POST，其余接口在只读端口一律 GET。
+		// Public submissions: POST; all other endpoints on the read-only port are GET.
 		mux.HandleFunc("POST /api/submit", a.handleSubmitLink)
 		return mux
 	}
 
-	// 登出只在管理端注册：cookie 不按端口隔离，用户端若也暴露该接口，
-	// 未认证请求也能跨平台清掉管理端的同名 cookie。
+	// Logout is registered on the admin side only: cookies are not port-isolated, so if the
+	// public port exposed this endpoint, unauthenticated requests could clear the admin
+	// side's same-named cookie across platforms.
 	mux.HandleFunc("POST /api/auth/logout", a.handleLogout)
 
-	// 账号
+	// Accounts
 	mux.HandleFunc("GET /api/auth/me", a.handleMe)
 	mux.HandleFunc("POST /api/auth/mfa/disable", a.handleMfaDisable)
 	mux.HandleFunc("POST /api/auth/password", a.handleChangePassword)
@@ -414,10 +426,10 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("GET /api/auth/users", superAdminOnly(a.handleListUsers))
 	mux.HandleFunc("POST /api/auth/users", superAdminOnly(a.handleCreateUser))
 
-	// 看板
+	// Dashboard
 	mux.HandleFunc("GET /api/admin/stats", a.handleStats)
 
-	// 链接
+	// Links
 	mux.HandleFunc("GET /api/admin/links", a.handleAdminLinks)
 	mux.HandleFunc("POST /api/admin/links", a.handleCreateLink)
 	mux.HandleFunc("PUT /api/admin/links/{id}", a.handleUpdateLink)
@@ -430,23 +442,23 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/admin/links/dedupe", a.handleDedupe)
 	mux.HandleFunc("POST /api/admin/submissions/{id}/approve", a.handleApproveSubmission)
 	mux.HandleFunc("POST /api/admin/submissions/{id}/reject", a.handleRejectSubmission)
-	// 投稿批次（投稿ID）：按批次查看与整批审核
+	// Submission batches: view and review as a whole by batch
 	mux.HandleFunc("GET /api/admin/submissions/batches", a.handleAdminSubmissionBatches)
 	mux.HandleFunc("GET /api/admin/submissions/batches/{id}", a.handleAdminSubmissionBatchDetail)
 	mux.HandleFunc("POST /api/admin/submissions/batches/{id}/approve", a.handleAdminBatchDecision)
 	mux.HandleFunc("POST /api/admin/submissions/batches/{id}/reject", a.handleAdminBatchDecision)
-	// 投稿 IP 白 / 黑名单与提交次数排行
+	// Submission IP white/blacklists and submission-count leaderboard
 	mux.HandleFunc("GET /api/admin/submissions/ips", a.handleAdminIPStats)
 	mux.HandleFunc("POST /api/admin/submissions/ips", a.handleAdminSetIPRule)
 	mux.HandleFunc("DELETE /api/admin/submissions/ips/{ip}", a.handleAdminDeleteIPRule)
-	// 通知渠道（钉钉 / 邮件）
+	// Notification channels (DingTalk / email)
 	mux.HandleFunc("GET /api/admin/notify", superAdminOnly(a.handleGetNotifyConfig))
 	mux.HandleFunc("PUT /api/admin/notify", superAdminOnly(a.handleSaveNotifyConfig))
 	mux.HandleFunc("POST /api/admin/notify/test", superAdminOnly(a.handleTestNotify))
 	mux.HandleFunc("POST /api/admin/import/links", a.handleImportLinks)
 	mux.HandleFunc("POST /api/admin/import/links/parse", a.handleParseLinks)
 
-	// 发布库
+	// Publish libraries
 	mux.HandleFunc("GET /api/admin/libraries", a.handleAdminLibraries)
 	mux.HandleFunc("POST /api/admin/libraries", a.handleCreateLibrary)
 	mux.HandleFunc("PUT /api/admin/libraries/{id}", a.handleUpdateLibrary)
@@ -455,7 +467,7 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/admin/libraries/{id}/delete", a.handleDeleteLibrary)
 	mux.HandleFunc("DELETE /api/admin/libraries/{id}", a.handleDeleteLibraryLegacy)
 
-	// 分类字典
+	// Category dictionaries
 	mux.HandleFunc("GET /api/admin/categories", a.handleCategories)
 	mux.HandleFunc("POST /api/admin/categories/{kind}", a.handleCreateCategory)
 	mux.HandleFunc("PUT /api/admin/categories/{kind}", a.handleRenameCategory)
@@ -463,7 +475,7 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/admin/categories/{kind}/batch-delete", a.handleBatchDeleteCategories)
 	mux.HandleFunc("POST /api/admin/categories/tags/normalize", a.handleNormalizeTags)
 
-	// LLM 配置
+	// LLM configs
 	mux.HandleFunc("GET /api/admin/llm/configs", a.handleListLlmConfigs)
 	mux.HandleFunc("POST /api/admin/llm/configs", a.handleSaveLlmConfig)
 	mux.HandleFunc("DELETE /api/admin/llm/configs/{id}", a.handleDeleteLlmConfig)
@@ -474,7 +486,7 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/admin/llm/test", a.handleTestLlm)
 	mux.HandleFunc("POST /api/admin/llm/models", a.handleListLlmModels)
 
-	// 导入 / 导出（Excel）
+	// Import / export (Excel)
 	mux.HandleFunc("GET /api/admin/import/template", a.handleImportTemplate)
 	mux.HandleFunc("POST /api/admin/import/excel", a.handleImportExcel)
 	mux.HandleFunc("POST /api/admin/import/excel/jobs", a.handleStartExcelImport)
@@ -482,16 +494,16 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/admin/import/excel/jobs/cancel", a.handleCancelExcelImport)
 	mux.HandleFunc("GET /api/admin/ai/enrich/export", a.handleExportEnriched)
 
-	// AI 补料
+	// AI enrichment
 	mux.HandleFunc("POST /api/admin/ai/enrich/{id}", a.handleEnrich)
 	mux.HandleFunc("POST /api/admin/ai/enrich/batch", a.handleStartBatchEnrich)
 	mux.HandleFunc("GET /api/admin/ai/enrich/batch/status", a.handleBatchEnrichStatus)
 	mux.HandleFunc("POST /api/admin/ai/enrich/batch/cancel", a.handleCancelBatchEnrich)
 
-	// 导出数据包（zip）
+	// Export data package (zip)
 	mux.HandleFunc("POST /api/admin/export/package", a.handleExportPackage)
 
-	// 其余未实现接口统一返回 501 + 明确 JSON，避免前端拿到 HTML
+	// Unimplemented endpoints uniformly return 501 + explicit JSON, so the frontend never gets HTML
 	mux.HandleFunc("/api/admin/", a.notImplemented)
 
 	return mux
@@ -501,7 +513,7 @@ func (a *App) notImplemented(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, http.StatusNotImplemented, "该接口在 Go 版服务端尚未实现："+r.Method+" "+r.URL.Path)
 }
 
-// staticHandler 非 /api 请求走静态站。
+// staticHandler serves the static site for non-/api requests.
 func (a *App) staticHandler(root string, isPublic bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(strings.ToLower(r.URL.Path), "/api") {
@@ -522,7 +534,7 @@ func (a *App) publicHandler() http.Handler {
 			mux.ServeHTTP(w, r)
 			return
 		}
-		// go 模式：用户端由 Go 直接渲染，不依赖任何前端产物
+		// go mode: the public site is rendered directly by Go, with no frontend build artifacts
 		if a.webMode == "go" {
 			switch {
 			case path == "/" || path == "/index.html":
@@ -546,7 +558,7 @@ func (a *App) adminHandler() http.Handler {
 			mux.ServeHTTP(w, r)
 			return
 		}
-		// go 模式：管理控制台由服务端渲染（模板 + embed）
+		// go mode: the admin console is server-rendered (templates + embed)
 		if a.adminWebMode == "go" {
 			switch {
 			case path == "/" || path == "/login" || path == "/login.html":

@@ -11,7 +11,8 @@ import (
 	"strings"
 )
 
-// Config 对齐原 appsettings.json：键名大小写不敏感（Go 的 json 解码本就忽略大小写）。
+// Config mirrors the original appsettings.json: keys are case-insensitive (Go's JSON
+// decoding ignores case anyway).
 type Config struct {
 	Database struct {
 		Provider string `json:"provider"`
@@ -35,8 +36,9 @@ type Config struct {
 	Jwt struct {
 		Secret string `json:"secret"`
 	} `json:"jwt"`
-	// Web.Mode: go=服务端直接渲染用户端（默认）；static=托管 wwwroot-user 静态站
-	// Web.AdminMode: 同上，作用于管理端（/console）
+	// Web.Mode: go=server renders the user site directly (default); static=serve the
+	// wwwroot-user static site.
+	// Web.AdminMode: same, but for the admin site (/console)
 	Web struct {
 		Mode      string `json:"mode"`
 		AdminMode string `json:"adminMode"`
@@ -46,20 +48,21 @@ type Config struct {
 		MinIntervalMs int `json:"minIntervalMs"`
 	} `json:"batchEnrich"`
 	Security struct {
-		// CookieSecure 强制下发 Secure cookie（HTTPS 反代场景设为 true）。
-		// 缺省时按 r.TLS 判断；BehindProxy 开启后信任 X-Forwarded-Proto。
+		// CookieSecure forces Secure cookies (set true behind an HTTPS reverse proxy).
+		// When unset, it is decided from r.TLS; with BehindProxy enabled, X-Forwarded-Proto is trusted.
 		CookieSecure bool `json:"cookieSecure"`
 		BehindProxy  bool `json:"behindProxy"`
-		// TrustedProxies 是允许改写 X-Real-IP / X-Forwarded-For 的代理 IP 或 CIDR。
-		// 为空时只信任回环地址；BehindProxy=false 时一律不信任代理头。
+		// TrustedProxies lists proxy IPs or CIDRs allowed to rewrite X-Real-IP / X-Forwarded-For.
+		// When empty, only loopback is trusted; with BehindProxy=false, proxy headers are never trusted.
 		TrustedProxies []string `json:"trustedProxies"`
 	} `json:"security"`
 }
 
-// LoadConfig 读取 config.json（可选），环境变量优先覆盖，缺省值与 appsettings.json 一致。
+// LoadConfig reads config.json (optional); environment variables override, and defaults
+// match appsettings.json.
 func LoadConfig(path string) (*Config, error) {
 	c := &Config{}
-	// 默认值
+	// Defaults
 	c.Database.Provider = "sqlite"
 	c.Database.Path = "data/durlinks.db"
 	c.Kestrel.Host = "localhost"
@@ -82,7 +85,7 @@ func LoadConfig(path string) (*Config, error) {
 		}
 	}
 
-	// 环境变量覆盖：只认 DURLINKS_* 前缀
+	// Environment overrides: only the DURLINKS_* prefix is recognized
 	env := func(keys ...string) (string, bool) {
 		for _, k := range keys {
 			if v, ok := os.LookupEnv(k); ok && v != "" {
@@ -144,8 +147,8 @@ func LoadConfig(path string) (*Config, error) {
 		c.Database.Provider = "sqlite"
 	}
 
-	// 用户端 / 管理端渲染模式各自独立：默认 go（服务端直出）；
-	// 显式写 static 才回退到托管 wwwroot-user / wwwroot-admin
+	// User/admin render modes are independent: default go (server-rendered);
+	// fall back to serving wwwroot-user / wwwroot-admin only when explicitly set to static
 	c.Web.Mode = strings.ToLower(strings.TrimSpace(c.Web.Mode))
 	c.Web.AdminMode = strings.ToLower(strings.TrimSpace(c.Web.AdminMode))
 	if c.Web.Mode != "static" {
@@ -157,7 +160,7 @@ func LoadConfig(path string) (*Config, error) {
 	return c, nil
 }
 
-// IsPlaceholderSecret 判断密钥是否为空或仍是示例占位符。
+// IsPlaceholderSecret reports whether the secret is empty or still a sample placeholder.
 func IsPlaceholderSecret(s string) bool {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -167,13 +170,16 @@ func IsPlaceholderSecret(s string) bool {
 	return strings.Contains(up, "CHANGE_ME") || strings.HasPrefix(strings.ToLower(s), "dev-")
 }
 
-// EnsureJWTSecret 校验并补齐 JWT 密钥，让发布包解压即可运行。
+// EnsureJWTSecret validates and completes the JWT secret so a release package runs
+// right after extraction.
 //
-// 规则：
-//   - 已配置且 >=32 位、不含占位符：原样使用；
-//   - 未配置 / 仍是 CHANGE_ME、dev- 占位符：生成 48 位随机密钥，并尽力写回配置文件
-//     （首次运行会就地创建 appsettings.json），返回实际落盘路径；
-//   - 已配置但不足 32 位且不是占位符：报错，不悄悄替换用户写下的弱密钥。
+// Rules:
+//   - Configured, >=32 chars and no placeholder: used as-is;
+//   - Unset / still CHANGE_ME or dev- placeholder: generate a 48-char random secret and
+//     best-effort write it back to the config file (appsettings.json is created on first
+//     run), returning the actual path written;
+//   - Configured but <32 chars and not a placeholder: return an error; never silently
+//     replace a weak secret written by the user.
 func EnsureJWTSecret(cfg *Config, cfgPath, baseDir string) (secret string, writtenTo string, err error) {
 	secret = strings.TrimSpace(cfg.Jwt.Secret)
 	if !IsPlaceholderSecret(secret) {
@@ -186,8 +192,9 @@ func EnsureJWTSecret(cfg *Config, cfgPath, baseDir string) (secret string, writt
 	secret = randomSecret(48)
 	p, perr := persistJWTSecret(cfgPath, baseDir, secret)
 	if perr != nil {
-		// 目录只读（如装在 Program Files）时退化为仅本次运行有效。
-		// 这里绝不能把错误往上抛：上层会 log.Fatalf，等于"装到只读目录就起不来"。
+		// If the directory is read-only (e.g. installed under Program Files), degrade to
+		// a secret valid only for this run. Never propagate the error upward: the caller
+		// would log.Fatalf, meaning "cannot start at all when installed to a read-only dir".
 		log.Printf("警告：JWT 密钥无法写入配置文件（%v）；本次运行使用临时密钥，重启后登录态会失效", perr)
 		cfg.Jwt.Secret = secret
 		return secret, "", nil
@@ -196,7 +203,8 @@ func EnsureJWTSecret(cfg *Config, cfgPath, baseDir string) (secret string, writt
 	return secret, p, nil
 }
 
-// persistJWTSecret 把密钥写入配置文件；文件不存在时按发布包默认值新建一份。
+// persistJWTSecret writes the secret to the config file; when the file does not exist,
+// a new one is created with release-package defaults.
 func persistJWTSecret(cfgPath, baseDir, secret string) (string, error) {
 	target := cfgPath
 	if target == "" {
@@ -211,7 +219,8 @@ func persistJWTSecret(cfgPath, baseDir, secret string) (string, error) {
 			return "", fmt.Errorf("配置文件 %s 不是合法 JSON: %w", target, err)
 		}
 	case os.IsNotExist(rerr):
-		// 首次运行：按发布包 appsettings.example.json 的默认值落一份，便于用户对照修改
+		// First run: write a copy with appsettings.example.json defaults so the user
+		// has a reference to edit
 		conf["database"] = map[string]any{"provider": "sqlite", "path": "data/durlinks.db"}
 		conf["kestrel"] = map[string]any{"host": "0.0.0.0"}
 		conf["ports"] = map[string]any{"public": 8789, "admin": 8788}
@@ -231,7 +240,8 @@ func persistJWTSecret(cfgPath, baseDir, secret string) (string, error) {
 			key = "jwt"
 		}
 	}
-	// 键名大小写不敏感：原文件的 "Secret" 必须就地改，否则会多出一个同名小写键
+	// Key names are case-insensitive: an existing "Secret" key must be edited in place,
+	// otherwise a duplicate lowercase key would be introduced.
 	secretKey := findKeyFold(jwt, "secret")
 	if secretKey == "" {
 		secretKey = "secret"
@@ -245,12 +255,14 @@ func persistJWTSecret(cfgPath, baseDir, secret string) (string, error) {
 	}
 	out = append(out, '\n')
 
-	// 原子写：先写临时文件再替换，避免中断时留下半截配置
+	// Atomic write: write a temp file first, then rename, to avoid leaving a half-written
+	// config after an interruption.
 	tmp := target + ".tmp"
 	if err := os.WriteFile(tmp, out, 0o600); err != nil {
 		return "", err
 	}
-	// Windows 上 os.Chmod 不写 ACL；JWT 密钥必须和初始口令同一收紧口径。
+	// On Windows os.Chmod does not write ACLs; the JWT secret must be hardened the same
+	// way as the initial admin password.
 	if err := restrictPrivatePath(tmp, 0o600); err != nil {
 		_ = os.Remove(tmp)
 		return "", err
@@ -265,8 +277,10 @@ func persistJWTSecret(cfgPath, baseDir, secret string) (string, error) {
 	return target, nil
 }
 
-// findKeyFold 在 JSON 对象里按大小写不敏感查键，返回原始键名（找不到返回空）。
-// 配置文件既可能写成 "Jwt" 也可能写成 "jwt"，改写时必须沿用原键，避免出现重复键。
+// findKeyFold looks up a key case-insensitively in a JSON object and returns the original
+// key name (empty if not found).
+// The config file may spell the key either "Jwt" or "jwt"; edits must reuse the original
+// key to avoid duplicate keys.
 func findKeyFold(m map[string]any, name string) string {
 	if _, ok := m[name]; ok {
 		return name
@@ -279,12 +293,13 @@ func findKeyFold(m map[string]any, name string) string {
 	return ""
 }
 
-// stripBOM 去掉 Notepad 保存 UTF-8 时可能写入的 BOM，否则 json 解码会失败。
+// stripBOM removes the BOM Notepad may write when saving UTF-8; otherwise JSON decoding fails.
 func stripBOM(b []byte) []byte {
 	return bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
 }
 
-// ResolvePath 相对路径按基准目录解析（原实现以 ContentRoot 为基准）。
+// ResolvePath resolves relative paths against the base directory (the original used
+// ContentRoot as the base).
 func ResolvePath(base, p string) string {
 	if p == "" {
 		return p

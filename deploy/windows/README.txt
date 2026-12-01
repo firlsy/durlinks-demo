@@ -1,42 +1,48 @@
-Durlinks Windows 部署脚本
+Durlinks Windows deployment scripts
 ================================================
 
-文件编码说明（重要）
-  本目录所有 .bat 均为 GBK / ANSI 编码，不是 UTF-8。
-  用编辑器改完记得存成 ANSI/GBK，否则中文提示会变乱码；
-  如果存成 UTF-8，cmd 还会把开头的 @echo off 解析失败并打印 "锘緻cho"。
-  在 VS Code 里打开显示乱码是正常的（它默认按 UTF-8 解码），改完用记事本另存为 ANSI 即可。
+File encoding notes (important)
+  Every .bat in this directory is GBK / ANSI encoded, NOT UTF-8.
+  After editing in an editor, remember to save as ANSI/GBK, otherwise the
+  prompts become garbled. If saved as UTF-8, cmd also fails to parse the
+  leading @echo off and prints mojibake.
+  Seeing garbled text when opening these files in VS Code is normal (it
+  decodes as UTF-8 by default); after editing, use Notepad's "Save As" with
+  ANSI encoding.
 
-脚本一览
-  start.bat              前台启动，能看到实时日志，Ctrl+C 停止（推荐日常调试）
-  start-background.bat   后台启动（最小化窗口），日志写 run\logs\server.log
-  stop.bat               停止服务
-  install-service.bat    注册为 Windows 服务（开机自启 + 崩溃自动重启），需管理员
-  uninstall-service.bat  卸载服务，需管理员
+Script overview
+  start.bat              Foreground start with live logs; Ctrl+C stops (recommended for daily debugging)
+  start-background.bat   Background start (minimized window); logs to run\logs\server.log
+  stop.bat               Stop the service
+  install-service.bat    Register as a Windows service (auto-start on boot + auto-restart on crash); requires admin
+  uninstall-service.bat  Uninstall the service; requires admin
 
-端口占用处理
-  两个启动脚本都会先检查 8788/8789：
-    - 已经是本项目 durlinks-server.exe 在跑：提示“服务已在运行”并直接退出，不再重复启动；
-    - 被其他程序占用：打印占用进程 PID 并拒绝启动；
-    - 需要强制重启：加 -force，例如 start.bat -force 或 start-background.bat -force，
-      会先结束本项目的 durlinks-server.exe，再重新启动（不会误杀其他程序）。
+Port conflict handling
+  Both start scripts check 8788/8789 first:
+    - Already this project's durlinks-server.exe running: prints "service already
+      running" and exits without starting a second copy;
+    - Occupied by another program: prints the PID of the occupying process and refuses to start;
+    - To force a restart: add -force, e.g. start.bat -force or start-background.bat -force,
+      which first kills this project's durlinks-server.exe and then starts again
+      (never kills other programs).
 
-目录前提
-  脚本按 deploy\windows\ 位置定位到 <项目根>\run\ 目录，需要里面有：
-    durlinks-server.exe     Go 编译产物（deploy/go/build-local.sh 生成）
-    appsettings.json        配置（端口、数据库、JWT 密钥）
-    data\                   数据库目录
-    wwwroot-user\           用户端静态站
-    wwwroot-admin\          管理端静态站
+Directory prerequisites
+  The scripts locate <repo root>\run\ relative to deploy\windows\; it must contain:
+    durlinks-server.exe     Go build output (produced by deploy/go/build-local.sh)
+    appsettings.json        Configuration (ports, database, JWT secret)
+    data\                   Database directory
+    wwwroot-user\           Public static site
+    wwwroot-admin\          Admin static site
 
-端口
-  8789  用户端（只读）
-  8788  管理端（全权限）
+Ports
+  8789  Public site (read-only)
+  8788  Admin site (full permissions)
 
-静默模式
-  所有脚本支持 -y 参数跳过结尾的 pause，例如：start-background.bat -y
-  便于写进计划任务或其它自动化流程。
+Silent mode
+  All scripts accept a -y argument to skip the final pause, e.g.: start-background.bat -y
+  Useful for scheduled tasks and other automation flows.
 
-服务安装注意
-  binPath 里带了 -base 参数指向 run 目录：Windows 服务的默认工作目录是
-  C:/Windows/System32，不显式指定会读不到 appsettings.json 而在 System32 下新建空库。
+Service installation notes
+  binPath carries a -base argument pointing to the run directory: the default working
+  directory of a Windows service is C:/Windows/System32, and without an explicit base
+  the service would fail to read appsettings.json and create an empty database under System32.
