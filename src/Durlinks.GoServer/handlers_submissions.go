@@ -270,7 +270,8 @@ func (a *App) applyPendingMetaQ(tx *sql.Tx, items []pendingMeta) error {
 }
 
 // splitCategoryNames splits multi-value categories (groups/platforms), matching the in-app comma storage format.
-func splitCategoryNames(raw string) []string {	raw = strings.ReplaceAll(raw, "，", ",")
+func splitCategoryNames(raw string) []string {
+	raw = strings.ReplaceAll(raw, "，", ",")
 	raw = strings.ReplaceAll(raw, "\r\n", "\n")
 	raw = strings.ReplaceAll(raw, "\n", ",")
 	seen := map[string]bool{}

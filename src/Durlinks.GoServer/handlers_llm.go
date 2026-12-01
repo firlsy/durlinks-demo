@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -234,10 +236,20 @@ func (a *App) handleSaveLlmConfig(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(dto.Name) != "" {
 		cur.Name = strings.TrimSpace(dto.Name)
 	}
+	oldEndpoint := cur.ApiEndpoint
 	cur.Protocol = normalizeProtocol(dto.Protocol)
 	cur.ApiEndpoint = strings.TrimSpace(dto.ApiEndpoint)
-	if strings.TrimSpace(dto.ApiKey) != "" && !strings.HasPrefix(dto.ApiKey, "****") {
+	keyProvided := strings.TrimSpace(dto.ApiKey) != "" && !strings.HasPrefix(dto.ApiKey, "****")
+	if keyProvided {
 		cur.ApiKey = strings.TrimSpace(dto.ApiKey)
+	}
+	// Repointing a saved config must not carry the existing key along: otherwise an
+	// admin could save endpoint=https://attacker.example with an empty/masked key and
+	// then call test/models to receive the stored production key.
+	if !isNew && !keyProvided && strings.TrimSpace(cur.ApiEndpoint) != "" &&
+		endpointHostKey(oldEndpoint) != endpointHostKey(cur.ApiEndpoint) {
+		writeErr(w, http.StatusBadRequest, "更换接口地址时必须重新填写 API Key")
+		return
 	}
 
 	models := normalizeModels(dto.Models)
@@ -458,21 +470,68 @@ func (a *App) handleLegacySetLlmConfig(w http.ResponseWriter, r *http.Request) {
 
 // ---------- Connectivity test & model list ----------
 
-func (a *App) resolveKey(dto LlmConfigDto) string {
-	key := strings.TrimSpace(dto.ApiKey)
-	if key != "" && !strings.HasPrefix(key, "****") {
-		return key
+// endpointHostKey normalizes scheme + host + port so two endpoints can be compared
+// before a stored credential is allowed to travel to them.
+func endpointHostKey(raw string) string {
+	e := strings.TrimSpace(raw)
+	if e == "" {
+		return ""
 	}
-	if dto.ID > 0 {
-		if c, _ := a.getLlmConfig(dto.ID); c != nil {
-			return c.ApiKey
+	// Legacy configs may omit the scheme; compare them the same way validateEndpointURL
+	// treats them (http by default) instead of rejecting every save.
+	if !strings.Contains(e, "://") {
+		e = "http://" + e
+	}
+	u, err := url.Parse(e)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
 		}
 	}
-	list, _ := a.queryLlmConfigs(` WHERE "IsConfigured" = ` + a.db.True() + ` ORDER BY "IsDefault" DESC, "Id"`)
-	if len(list) > 0 {
-		return list[0].ApiKey
+	return scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
+}
+
+// resolveProbeKey decides which API key a connectivity probe may use.
+// A caller-supplied key is always fine (the admin typed it for this request). A stored
+// key is only sent back to the scheme+host it was saved for; otherwise any admin could
+// point the endpoint at their own server and receive the saved key through
+// /api/admin/llm/test or /api/admin/llm/models.
+func (a *App) resolveProbeKey(dto LlmConfigDto) (string, error) {
+	key := strings.TrimSpace(dto.ApiKey)
+	if key != "" && !strings.HasPrefix(key, "****") {
+		return key, nil
 	}
-	return ""
+	var stored *LlmConfig
+	if dto.ID > 0 {
+		c, err := a.getLlmConfig(dto.ID)
+		if err != nil {
+			return "", err
+		}
+		stored = c
+	} else {
+		list, err := a.queryLlmConfigs(` WHERE "IsConfigured" = ` + a.db.True() + ` ORDER BY "IsDefault" DESC, "Id" LIMIT 1`)
+		if err != nil {
+			return "", err
+		}
+		if len(list) > 0 {
+			stored = &list[0]
+		}
+	}
+	if stored == nil || strings.TrimSpace(stored.ApiKey) == "" {
+		return "", nil
+	}
+	if endpointHostKey(stored.ApiEndpoint) != endpointHostKey(dto.ApiEndpoint) {
+		return "", fmt.Errorf("已保存的密钥只能发往原接口地址；更换地址时请重新填写 API Key")
+	}
+	return stored.ApiKey, nil
 }
 
 func baseEndpoint(endpoint string) string {
@@ -528,13 +587,7 @@ func modelsURLForProtocol(endpoint, protocol string) string {
 var llmClient = &http.Client{
 	Timeout:       35 * time.Second,
 	CheckRedirect: safeLLMRedirect,
-	Transport: &http.Transport{
-		// Local models (Ollama/LM Studio) run on loopback and must bypass the system proxy
-		Proxy:               nil,
-		MaxIdleConns:        16,
-		MaxIdleConnsPerHost: 4,
-		IdleConnTimeout:     90 * time.Second,
-	},
+	Transport:     newLLMTransport(),
 }
 
 func llmHTTPClient() *http.Client { return llmClient }
@@ -576,7 +629,9 @@ func (a *App) probeLLM(ctx context.Context, endpoint, apiKey, protocol string) l
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return llmProbeResult{Message: "HTTP " + itoa(resp.StatusCode) + ": " + truncate(string(body), 300), LatencyMs: latency}
+		// Do not echo the upstream body back to the admin: it may contain request
+		// details, and the probe is one of the few paths that carries a stored key.
+		return llmProbeResult{Message: llmStatusMessage(resp.StatusCode), LatencyMs: latency}
 	}
 
 	var parsed struct {
@@ -631,7 +686,11 @@ func (a *App) handleTestLlm(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	key := a.resolveKey(dto)
+	key, err := a.resolveProbeKey(dto)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	res := a.probeLLM(r.Context(), dto.ApiEndpoint, key, dto.Protocol)
 	writeOK(w, map[string]any{"ok": res.Ok, "message": res.Message, "latencyMs": res.LatencyMs})
 }
@@ -655,7 +714,11 @@ func (a *App) handleListLlmModels(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	key := a.resolveKey(dto)
+	key, err := a.resolveProbeKey(dto)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	res := a.probeLLM(r.Context(), dto.ApiEndpoint, key, dto.Protocol)
 	models := make([]LlmModelDto, 0, len(res.Models))
 	for _, id := range res.Models {

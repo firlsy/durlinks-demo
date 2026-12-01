@@ -69,11 +69,70 @@ func isForbiddenIP(ip net.IP) bool {
 	return false
 }
 
+// newLLMTransport re-validates resolved addresses at connection time and dials the
+// validated IP directly. validateEndpointURL resolves once for a fast failure message;
+// without this, DNS could answer "public" during validation and "link-local" at dial
+// time (DNS rebinding). Loopback / private ranges stay allowed for local and intranet
+// models, matching validateEndpointURL.
+func newLLMTransport() *http.Transport {
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	return &http.Transport{
+		// Local models (Ollama/LM Studio) run on loopback and must bypass the system proxy
+		Proxy:               nil,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     90 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.LookupIP(host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("接口域名无解析结果")
+			}
+			for _, ip := range ips {
+				if isForbiddenIP(ip) {
+					return nil, fmt.Errorf("连接目标被拒绝：%s", ip.String())
+				}
+			}
+			// Dial the addresses that were just validated instead of letting the dialer
+			// resolve the hostname again; try each one so a multi-A-record host still
+			// connects when the first address is unreachable.
+			var lastErr error
+			for _, ip := range ips {
+				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+			}
+			if lastErr == nil {
+				lastErr = fmt.Errorf("接口域名无可用地址")
+			}
+			return nil, lastErr
+		},
+	}
+}
+
 // safeLLMRedirect reuses the SSRF-hardened redirect policy, forbidding redirects to
 // restricted addresses.
 func safeLLMRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 5 {
 		return fmt.Errorf("重定向次数过多")
+	}
+	// Stay on the configured scheme + host: a provider that redirects to another host
+	// would otherwise receive the stored key (Go strips Authorization cross-host but
+	// not custom headers such as x-api-key / x-goog-api-key), and an https→http
+	// redirect would put it on the wire in plaintext.
+	if len(via) > 0 {
+		first := via[0].URL
+		if !strings.EqualFold(first.Scheme, req.URL.Scheme) || !strings.EqualFold(first.Host, req.URL.Host) {
+			return fmt.Errorf("拒绝跨主机或降级的重定向")
+		}
 	}
 	host := req.URL.Hostname()
 	if host == "" {

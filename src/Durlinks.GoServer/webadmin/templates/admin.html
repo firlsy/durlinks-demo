@@ -53,7 +53,7 @@
       <div class="side-logo">DL</div>
       <div class="side-id">
         <div class="side-name">durlinks-demo</div>
-        <div class="side-sub">管理控制台 <span class="ver">v1.8.28</span></div>
+        <div class="side-sub">管理控制台 <span class="ver">v1.8.29</span></div>
       </div>
     </div>
     <div class="side-label-row">
@@ -579,9 +579,11 @@
           </div>
         </div>
         {{ else }}
-        <label>输入当前动态码以关闭</label>
+        <p class="hint">关闭 MFA 需要同时校验动态码与当前密码，防止密码泄露后被单独关闭第二因子。</p>
+        <label>当前动态码</label>
         <div class="toolbar" style="margin:0">
           <input id="mfaCodeOff" placeholder="000000" maxlength="6" style="width:130px">
+          <input id="mfaPwdOff" type="password" placeholder="当前密码" autocomplete="new-password" style="width:180px">
           <button class="danger" onclick="mfaDisable()">关闭 MFA</button>
         </div>
         {{ end }}
@@ -689,7 +691,14 @@
           <!-- Edit mode: single-item form -->
           <div id="linkFormSingle">
             <div class="form-2col">
-              <div><label>链接形式</label><select id="lfLinkType" onchange="toggleNetdiskRow()"><option value="">选择形式</option>{{ range .Cats.LinkTypes }}<option value="{{ . }}">{{ . }}</option>{{ end }}</select></div>
+              <div><label>链接形式</label>
+                <div class="multi" id="msType">
+                  <div class="multi-chips" id="msTypeChips"></div>
+                  <input class="multi-input" id="msTypeInput" placeholder="点击选择，或输入后回车" autocomplete="off" spellcheck="false">
+                  <div class="multi-menu" id="msTypeMenu"></div>
+                </div>
+                <input type="hidden" id="lfLinkType">
+              </div>
               <div><label>分组（可多选）</label>
                 <div class="multi" id="msGroup">
                   <div class="multi-chips" id="msGroupChips"></div>

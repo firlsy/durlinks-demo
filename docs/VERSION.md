@@ -1,20 +1,20 @@
 # Versioning Policy
 
-## Current version: v1.8.28
+## Current version: v1.8.29
 
-> v1.8.28: the full afternoon batch (previously split across v1.8.29–v1.8.51) squashed into one formal release.
-> ① AI import accepts only real links (http/https/ftp/magnet/ed2k/thunder) - plain text lines are skipped before the model sees them; the preview result is reused on import so each line costs one call, and Import is disabled while recognition runs.
-> ② Paste import no longer hangs: a scope bug left the button stuck on "Importing", and the URL kept `libnew`/`libedit` so forms reopened after save - both fixed, with the sidebar scrolling to the form / affected card.
-> ③ Publish libraries: new "Publish library" column in the link table; under the "All libraries" view imports target the default library by name; "Manage libraries" modal hosts ordering, inline rename, web/client switches, delete and a create button; the sidebar is a single compact row per library; collapsed panels hide content via CSS.
-> ④ Category management rebuilt: categories become a horizontal chip row, two-column layout (options left, links right), the option column collapses to a 34px strip, and search / create sit in the panel title instead of the top-right.
-> ⑤ The links table is extracted into shared template definitions (`linksTableHead` / `linkRows`) so publish management and the category page render the same code.
-> ⑥ Link type "官网/普通网址" renamed to "普通网址" with an idempotent startup migration (links moved, legacy row merged).
-> ⑦ Cache busting is automatic: admin.css / admin.js URLs carry content hashes, so a stale cache can never mask an edit again.
-> ⑧ All fold toggles share one implementation (`toggleFold()` + `data-fold`) and flip in place via `replaceState` - no reload.
+> v1.8.29:
+> ① GitHub links are recognized reliably: the repository About is fetched before recognition (`api.github.com`, HTML `meta description` fallback when the API is rate-limited, 30-minute cache, failure backoff and a 10-minute gate after a 403), injected into the recognition / enrichment prompts, and used verbatim as the summary whenever the model fails, returns nothing or answers "cannot confirm". GitHub enrichment now works even with no LLM configured.
+> ② `DURLINKS_GITHUB_TOKEN` optionally raises the GitHub API limit from 60 to 5000 requests/hour.
+> ③ Failed recognition states the cause instead of a bare "识别失败": each row carries a reason — model timeout, unreachable host, bad key (401/403), rate limit (429), insufficient quota, upstream 5xx, empty output, or output that is not valid JSON. Gateway errors no longer vanish: a proxy answering 502/504 with an HTML page used to be parsed into `{}` and shown as a bare failure; the status line is now surfaced ("HTTP 504 网关超时…").
+> ④ A GitHub row keeps the repository name and About even when the model fails, and each line's recognition is bounded to 25 s (below the front proxy's ~30 s read timeout) so the reason reaches the browser instead of the proxy cutting the answer first. The reason is also logged server-side with the row context.
+> ⑤ The edit dialog's "link type" is an editable dropdown again (it was a native `<select>` that silently rewrote unknown values to 普通网址): choose an existing form or type a new one, same as group / platform / tags. Draft rows in new-link and import preview use the same control.
+> ⑥ Link type / group / platform values typed in the form are written into the option dictionaries in the same transaction, so new options appear in every dropdown immediately instead of after a restart; legacy comma-joined rows such as "音乐,歌单" are split on startup.
+> ⑦ Multi-select fields keep a visible "继续添加…" hint after the first chip and always reopen their menu on click, so the control no longer looks like read-only text.
+> ⑧ Post-v1.8.28 review fixes folded in: saved LLM keys are bound to their original scheme+host, disabling MFA requires both password and TOTP, the saved retry policy is actually applied with backoff and `Retry-After`, SQLite database/WAL files are owner-only, LLM dials are pinned to the validated IP against DNS rebinding, and soft-deleted pending submissions no longer freeze their batch.
 
 | Version | Content |
 |---|---|
-| v1.8.28 | Afternoon batch squashed into one release: link-only AI import + preview reuse; publish-library column, explicit import target and manage-libraries modal; category page redesign (chip row, two columns, collapsible options, shared links table); 官网/普通网址 → 普通网址 with auto migration; content-hash cache busting; unified reload-free fold toggles |
+| v1.8.29 | GitHub About drives AI summaries and works without an LLM; recognition failures report the real cause (timeout / DNS / auth / 429 / quota / 5xx / bad JSON / HTTP 502-504) with a 25 s per-line budget; editable link-type dropdown; typed categories backfilled into dictionaries on save; multi-select keeps an add hint |
 | v1.8.27 | 19 local commits merged into one release: multi-row entry + category management / library redesign / batch submissions & IP rules / DingTalk & email notifications / public-network hardening / three review rounds & Major fixes closed |
 | v1.8.26 | Public & admin sites moved to Go server rendering; binary/Docker/Windows/fnOS FPK deployment docs & build scripts completed; repository cleaned and history rebuilt |
 | v1.8.25 | Import dialog no longer replays the last completion notice (only running jobs continue); removed the "e.g. 80k rows" example |
@@ -69,12 +69,12 @@ Principle: **only major changes bump the minor version**; day-to-day fixes incre
 - `docs/VERSION.md` — this document's "current version" and version history
 - Docker image tag (e.g. `durlinks-demo:v1.8.26`)
 
-The Go server embeds frontend assets via `go:embed`; the cache fingerprints for templates / CSS / JS live in `webadmin/templates/admin.html` (`admin.css?v=N`, `admin.js?v=N`).
+The Go server embeds frontend assets via `go:embed`. Asset URLs carry a content hash computed at startup (`admin.css?v={{ .AssetCSS }}`, `admin.js?v={{ .AssetJS }}`), so rebuilding is enough to bust caches; there is no manual version number to bump.
 
 ## Version-bump checklist
 
 1. Update `README.md` title and version notes
-2. If the frontend changed, bump `admin.css?v=N` / `admin.js?v=N` in `admin.html` to break caches
+2. If the frontend changed, just rebuild: the embedded asset hash changes automatically
 3. Update this document's "current version" and version history
 4. `go vet ./...` + `bash deploy/go/build-local.sh` to rebuild (frontend assets rely on embed; without recompiling they don't take effect)
 5. Restart the service; for Docker, build a new-tag image and recreate the container

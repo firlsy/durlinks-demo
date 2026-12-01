@@ -5,12 +5,15 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -103,13 +106,20 @@ type chatResponse struct {
 	} `json:"candidates"`
 }
 
+// Sentinel errors let the retry loop classify empty / malformed output without
+// matching message strings.
+var (
+	errLLMEmpty  = errors.New("模型没有返回内容")
+	errLLMFormat = errors.New("响应不是合法 JSON")
+)
+
 // extractChatText parses model output according to the protocol; the probe sends
 // different auth headers per protocol, and real calls must parse by protocol too,
 // otherwise Anthropic/Gemini end up "passing the probe test but failing actual use".
 func extractChatText(payload []byte, protocol string) (string, error) {
 	var parsed chatResponse
 	if err := json.Unmarshal(payload, &parsed); err != nil {
-		return "", fmt.Errorf("响应不是合法 JSON: %w", err)
+		return "", fmt.Errorf("%w: %v", errLLMFormat, err)
 	}
 	if parsed.Error != nil && parsed.Error.Message != "" {
 		return "", fmt.Errorf("模型返回错误: %s", parsed.Error.Message)
@@ -134,13 +144,17 @@ func extractChatText(payload []byte, protocol string) (string, error) {
 		}
 	default:
 		if len(parsed.Choices) > 0 {
-			return parsed.Choices[0].Message.Content, nil
+			// An empty content string is a failure, not success: returning it early
+			// skipped the "empty" retry category and broke downstream JSON parsing.
+			if s := strings.TrimSpace(parsed.Choices[0].Message.Content); s != "" {
+				return s, nil
+			}
 		}
 	}
 	if s := strings.TrimSpace(b.String()); s != "" {
 		return s, nil
 	}
-	return "", fmt.Errorf("模型没有返回内容")
+	return "", errLLMEmpty
 }
 
 // llmThrottle enforces the global minimum request interval, preventing batch
@@ -186,16 +200,171 @@ func (a *App) throttleLLM(ctx context.Context) error {
 	return nil
 }
 
-// callChat sends a single chat request and returns the raw model output.
+// llmCallError carries a retry category plus an optional server-provided delay, so the
+// retry loop can honor the configured policy without inspecting error strings.
+type llmCallError struct {
+	category   string
+	retryAfter time.Duration
+	err        error
+}
+
+func (e *llmCallError) Error() string { return e.err.Error() }
+func (e *llmCallError) Unwrap() error { return e.err }
+
+// llmRecognizeTimeout bounds one line's recognition (GitHub lookup + model call).
+// It must stay below the front reverse proxy's read timeout (~30s in the test
+// deployment): otherwise the proxy cuts the response first and the admin only
+// sees a bare "recognition failed", with the real cause buried in the log.
+const llmRecognizeTimeout = 25 * time.Second
+
+// shortDuration renders a duration for admin-facing messages ("25 秒").
+func shortDuration(d time.Duration) string {
+	if d >= time.Second && d%time.Second == 0 {
+		return strconv.Itoa(int(d/time.Second)) + " 秒"
+	}
+	return d.String()
+}
+
+// describeLLMError turns a model failure into a sentence the admin can act on:
+// timeout, unreachable host, wrong key, rate limit, quota, empty or malformed
+// output. Recognition used to report every one of these as "识别失败".
+func describeLLMError(err error, timeout time.Duration) string {
+	if err == nil {
+		return ""
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "模型接口超时（" + shortDuration(timeout) + "内没有返回）"
+	case errors.Is(err, context.Canceled):
+		return "请求被中断（页面关闭或前置反向代理提前断开）"
+	case errors.Is(err, errLLMEmpty):
+		return "模型返回空内容"
+	case errors.Is(err, errLLMFormat):
+		return "模型返回的不是合法 JSON"
+	}
+	var cerr *llmCallError
+	if errors.As(err, &cerr) {
+		switch cerr.category {
+		case "timeout":
+			return "模型接口超时（连接或读取超时）"
+		case "network":
+			return "无法连接模型接口（域名解析失败、网络不通或被防火墙拦截）"
+		case "rate_limit":
+			return "上游限流（HTTP 429），请稍后重试或提高配额"
+		case "quota":
+			return "上游额度不足或计费异常，请检查账户余额"
+		case "empty":
+			return "模型返回空内容"
+		case "server":
+			return cerr.Error()
+		}
+		return cerr.Error()
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return "模型接口超时（连接或读取超时）"
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		return "无法连接模型接口：" + ue.Err.Error()
+	}
+	return err.Error()
+}
+
+// defaultRetryOn is the built-in transient set used by the "default" policy.
+var defaultRetryOn = map[string]bool{
+	"empty": true, "rate_limit": true, "server": true, "timeout": true, "network": true,
+}
+
+// shouldRetryLLM applies the saved policy: "all" retries every classified failure,
+// "transient" follows the admin's checked error types, "default" uses the built-in set.
+func shouldRetryLLM(policy, retryOn, category string) bool {
+	if category == "" {
+		return false
+	}
+	switch normalizeRetryPolicy(policy) {
+	case "all":
+		return true
+	case "transient":
+		for _, part := range strings.Split(retryOn, ",") {
+			if strings.TrimSpace(part) == category {
+				return true
+			}
+		}
+		return false
+	default:
+		return defaultRetryOn[category]
+	}
+}
+
+// llmRetryBaseDelay is a variable so tests can shorten backoff; production starts at 500 ms.
+var llmRetryBaseDelay = 500 * time.Millisecond
+
+// llmRetryDelay is exponential backoff starting at llmRetryBaseDelay, capped at 8 s.
+func llmRetryDelay(attempt int) time.Duration {
+	if attempt < 0 {
+		attempt = 0
+	}
+	if attempt > 4 {
+		attempt = 4
+	}
+	d := llmRetryBaseDelay << attempt
+	if d <= 0 || d > 8*time.Second {
+		return 8 * time.Second
+	}
+	return d
+}
+
+// classifyLLMStatus maps an HTTP failure onto a retry category. Quota exhaustion is
+// separated from ordinary rate limiting: retrying a dead quota just burns attempts.
+func classifyLLMStatus(code int, body []byte, h http.Header) (string, time.Duration) {
+	var retryAfter time.Duration
+	if v := strings.TrimSpace(h.Get("Retry-After")); v != "" {
+		if secs, err := strconv.Atoi(v); err == nil && secs > 0 && secs <= 60 {
+			retryAfter = time.Duration(secs) * time.Second
+		}
+	}
+	low := strings.ToLower(string(body))
+	switch {
+	case code == 429:
+		if strings.Contains(low, "quota") || strings.Contains(low, "billing") || strings.Contains(low, "insufficient") {
+			return "quota", retryAfter
+		}
+		return "rate_limit", retryAfter
+	case code == 402:
+		return "quota", retryAfter
+	case code >= 500:
+		return "server", retryAfter
+	default:
+		return "", retryAfter
+	}
+}
+
+// llmStatusMessage keeps the upstream response body out of error messages (it can echo
+// request details); the body is logged server-side instead.
+func llmStatusMessage(code int) string {
+	switch {
+	case code == 401 || code == 403:
+		return "认证失败（HTTP " + itoa(code) + "），请检查 API Key"
+	case code == 404:
+		return "接口不存在（HTTP 404），请检查接口地址与协议"
+	case code == 429:
+		return "上游限流或额度不足（HTTP 429）"
+	case code >= 500:
+		return "上游服务异常（HTTP " + itoa(code) + "）"
+	default:
+		return "上游返回 HTTP " + itoa(code)
+	}
+}
+
+// callChat sends a chat request and returns the raw model output, retrying transient
+// failures according to the saved RetryPolicy / MaxRetries / RetryOn settings.
 // The probe (probeLLM) uses different auth headers per protocol, so the request
 // here must be built in the same protocol format, otherwise Anthropic / Gemini /
 // OpenAI Responses end up "passing the test but failing the actual call".
 func (a *App) callChat(ctx context.Context, cfg *LlmConfig, systemPrompt, userPrompt string, maxTokens int) (string, error) {
 	if cfg == nil {
 		return "", fmt.Errorf("未配置 LLM")
-	}
-	if err := a.throttleLLM(ctx); err != nil {
-		return "", err
 	}
 	if !cfg.IsConfigured || strings.TrimSpace(cfg.ApiEndpoint) == "" || strings.TrimSpace(cfg.Model) == "" {
 		return "", fmt.Errorf("LLM 尚未配置完成（需要接口地址、密钥与模型）")
@@ -255,24 +424,89 @@ func (a *App) callChat(ctx context.Context, cfg *LlmConfig, systemPrompt, userPr
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	maxRetries := cfg.MaxRetries
+	if maxRetries < 0 {
+		maxRetries = 0
+	}
+	if maxRetries > 10 {
+		maxRetries = 10
+	}
+	for attempt := 0; ; attempt++ {
+		// Throttle every attempt: a retry must not bypass the global minimum interval.
+		if err := a.throttleLLM(ctx); err != nil {
+			return "", err
+		}
+		text, err := a.callChatOnce(ctx, endpoint, headers, raw, protocol)
+		if err == nil {
+			return text, nil
+		}
+		var cerr *llmCallError
+		if !errors.As(err, &cerr) || attempt >= maxRetries ||
+			!shouldRetryLLM(cfg.RetryPolicy, cfg.RetryOn, cerr.category) {
+			return "", err
+		}
+		delay := llmRetryDelay(attempt)
+		if cerr.retryAfter > delay {
+			delay = cerr.retryAfter
+		}
+		if delay > 30*time.Second {
+			delay = 30 * time.Second
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		}
+	}
+}
+
+// callChatOnce performs one HTTP attempt and classifies its failure for the retry loop.
+func (a *App) callChatOnce(ctx context.Context, endpoint string, headers map[string]string, body []byte, protocol string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-
 	resp, err := llmHTTPClient().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("请求失败: %w", err)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		category := "network"
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			category = "timeout"
+		}
+		return "", &llmCallError{category: category, err: fmt.Errorf("请求失败: %w", err)}
 	}
 	defer resp.Body.Close()
 	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(payload), 300))
+		a.logf("LLM 上游返回 HTTP %d: %s", resp.StatusCode, truncate(string(payload), 300))
+		category, retryAfter := classifyLLMStatus(resp.StatusCode, payload, resp.Header)
+		return "", &llmCallError{
+			category: category, retryAfter: retryAfter,
+			err: fmt.Errorf("%s", llmStatusMessage(resp.StatusCode)),
+		}
 	}
-	return extractChatText(payload, protocol)
+	text, err := extractChatText(payload, protocol)
+	if err != nil {
+		// A model-level error returned with HTTP 200 is usually an upstream hiccup;
+		// treating it as "server" keeps it eligible for the default retry set.
+		category := "server"
+		switch {
+		case errors.Is(err, errLLMFormat):
+			category = "format"
+		case errors.Is(err, errLLMEmpty):
+			category = "empty"
+		}
+		return "", &llmCallError{category: category, err: err}
+	}
+	return text, nil
 }
 
 // extractJSONBlock handles ```json wrapping as well as surrounding explanatory text.
@@ -439,20 +673,32 @@ func normalizeTags(raw []string, max int) []string {
 
 // enrichOne generates tags and a summary for a single link.
 func (a *App) enrichOne(ctx context.Context, cfg *LlmConfig, title, linkURL, remark string) (enrichResult, error) {
+	// GitHub repos carry an author-written About; fetch it before prompting so the
+	// summary describes what the project does instead of guessing from the title.
+	about := a.githubAboutFor(ctx, linkURL)
 	schema := `{"tags":["标签1","标签2","标签3"],"summary":"一句话摘要"}`
 	prompt := "请依据【名称】和【链接指向的实际内容】为这条下载链接生成标签与摘要。\n" +
 		"标签规则：\n" +
-		"1. 最多4个短标签，只描述资源本身：项目/发行版名（AlmaLinux、Debian、Windows、Chrome）、大版本（AlmaLinux 10，禁止单独写 10）、架构（x86_64、aarch64）、镜像或安装包类型（DVD ISO、Netinst ISO、Minimal ISO、QCOW2、VHD）。\n" +
+		"1. 最多4个短标签，只描述资源本身：项目/发行版名（yt-dlp、AlmaLinux、Windows、Chrome）、大版本（AlmaLinux 10，禁止单独写 10）、架构（x86_64、aarch64）、语言或资源类型（GitHub 项目、开源项目、DVD ISO、QCOW2）。\n" +
 		"2. 不要输出公司名、基金会、社区、项目组、域名、镜像站名、状态词（稳定/最新/待验证/有效/归档）、孤立数字或泛词（下载、镜像、官网、Linux发行版）。\n" +
 		"3. 名称优先，链接只用于补充确认版本、架构和镜像形态；两者不一致时以名称为准。\n" +
-		"4. 你无法访问互联网，也拿不到链接的网页内容；请只依据名称、备注与域名本身推断，宁可概括也不要臆造细节。\n" +
-		"5. 摘要禁止出现「无法确认」「无法识别」「未知」等推辞措辞；确实信息不足时，就说明这是名称所述项目的官方站点或资源页。\n" +
+		"4. 提供 GitHub 仓库信息时，摘要必须优先采用其中的 About：用一句话说明这个项目是做什么的（英文 About 可译成中文），可以补充主要语言或主题；绝对不能写「无法确认」「无法识别」「未知」这类推辞。\n" +
+		"5. 除 GitHub 仓库信息外你无法访问互联网；信息不足时按名称与域名概括，宁可笼统也不要臆造细节。\n" +
 		"6. 标签之间不要互相包含，同类只保留最具体的一个。\n" +
+		"7. GitHub 仓库的主题（topics）与主要语言可作为标签候选，但仍受上面两条标签规则约束。\n" +
 		"摘要：不超过40字，说明这是什么资源，尽量包含项目名、版本、架构或镜像类型中可确认的信息。\n" +
-		"只输出 JSON：" + schema + "\n\n名称：" + title + "\n链接：" + linkURL + "\n备注：" + remark
+		"只输出 JSON：" + schema + "\n" +
+		githubAboutContext(about) +
+		"\n名称：" + title + "\n链接：" + linkURL + "\n备注：" + remark
 
 	text, err := a.callChat(ctx, cfg, "你是软件发行版与下载资源整理助手，只输出合法 JSON，不要解释。", prompt, 600)
 	if err != nil {
+		// The About is already a usable answer: don't fail the whole enrichment
+		// just because the model timed out or the key ran out of quota.
+		if about != nil {
+			a.logf("AI 补料失败，改用 GitHub About 生成摘要（%s）：%v", about.FullName, err)
+			return githubFallbackResult(about), nil
+		}
 		return enrichResult{}, err
 	}
 	var parsed struct {
@@ -460,12 +706,38 @@ func (a *App) enrichOne(ctx context.Context, cfg *LlmConfig, title, linkURL, rem
 		Summary string   `json:"summary"`
 	}
 	if err := json.Unmarshal([]byte(extractJSONBlock(text)), &parsed); err != nil {
+		if about != nil {
+			a.logf("AI 补料输出无法解析，改用 GitHub About 生成摘要（%s）：%v", about.FullName, err)
+			return githubFallbackResult(about), nil
+		}
 		return enrichResult{}, fmt.Errorf("解析模型输出失败: %w", err)
 	}
-	return enrichResult{
+	result := enrichResult{
 		Tags:    normalizeTags(parsed.Tags, 4),
 		Summary: strings.TrimSpace(parsed.Summary),
-	}, nil
+	}
+	// "优先把 About 写进摘要": reject refusals / empty output and fall back to
+	// the repository description verbatim.
+	if about != nil && about.Description != "" && (result.Summary == "" || weakSummary(result.Summary)) {
+		result.Summary = githubAboutSummary(about)
+	}
+	return result, nil
+}
+
+// githubFallbackResult builds tags and a summary purely from repository metadata.
+func githubFallbackResult(about *githubAbout) enrichResult {
+	if about == nil {
+		return enrichResult{}
+	}
+	tags := []string{"GitHub"}
+	if about.Language != "" {
+		tags = append(tags, about.Language)
+	}
+	tags = append(tags, about.Topics...)
+	return enrichResult{
+		Tags:    normalizeTags(tags, 4),
+		Summary: githubRepoBlurb(about),
+	}
 }
 
 // defaultLLMConfig returns the default usable config: prefer IsDefault, then earliest created.
@@ -566,6 +838,16 @@ func (a *App) handleEnrich(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cfg == nil {
+		// GitHub links still have a usable source without any LLM: the repo About.
+		if about := a.githubAboutFor(r.Context(), linkURL); about != nil {
+			result := githubFallbackResult(about)
+			if err := a.applyEnrich(id, result, true); err != nil {
+				writeInternalErr(w, err)
+				return
+			}
+			writeOK(w, map[string]any{"tags": result.Tags, "summary": result.Summary})
+			return
+		}
 		writeErr(w, http.StatusBadRequest, "尚未配置可用的 LLM，请先到「LLM 设置」填写接口与密钥")
 		return
 	}

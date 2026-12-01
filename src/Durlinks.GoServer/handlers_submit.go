@@ -380,7 +380,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		tagsJSON string
 		subLinks []SubLinkDto
 	}
-	var ready []prepared
+	var candidates []prepared
 	var skipped []submitSkipped
 	inBatch := map[string]bool{}
 	for i, raw := range items {
@@ -405,16 +405,6 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 			skipped = append(skipped, submitSkipped{URL: linkURL, Reason: "本次提交里重复"})
 			continue
 		}
-		var dup int
-		if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+`
-			AND ("Url" = ? OR "Id" IN (SELECT "LinkId" FROM "LinkUrls" WHERE "Url" = ?))`), linkURL, linkURL).Scan(&dup); err != nil {
-			writeInternalErr(w, err)
-			return
-		}
-		if dup > 0 {
-			skipped = append(skipped, submitSkipped{URL: linkURL, Reason: "仓库里已经有了"})
-			continue
-		}
 		inBatch[linkURL] = true
 		remark := strings.TrimSpace(raw.Remark)
 		if utf8.RuneCountInString(remark) > submitMaxSummary {
@@ -426,7 +416,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		}
 		tags := cleanTags(raw.Tags)
 		tagsJSON, _ := json.Marshal(tags)
-		ready = append(ready, prepared{
+		candidates = append(candidates, prepared{
 			title: title, url: linkURL, group: group,
 			platform: multiValue(raw.Platform, 3),
 			linkType: resolveLinkType(raw.LinkType, linkURL),
@@ -439,24 +429,13 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 			subLinks: cleanSubLinks(raw.SubLinks),
 		})
 	}
-	if len(ready) == 0 {
+	if len(candidates) == 0 {
 		if len(skipped) > 0 {
 			writeErr(w, http.StatusConflict, "这些链接都已经在仓库里了")
 		} else {
 			writeErr(w, http.StatusBadRequest, "请至少填写一条链接")
 		}
 		return
-	}
-
-	// New submissions sort first: visible on the admin's first page, and after approval the newest are still first.
-	var minSort sql.NullInt64
-	if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT MIN("SortOrder") FROM "Links" WHERE "LibraryId" = ?`), libID).Scan(&minSort); err != nil {
-		writeInternalErr(w, err)
-		return
-	}
-	sortBase := 0
-	if minSort.Valid {
-		sortBase = int(minSort.Int64) - len(ready)
 	}
 
 	tx, err := a.db.sql.Begin()
@@ -487,6 +466,40 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusTooManyRequests, "同一个 IP 每小时最多提交 10 次，请稍后再试")
 			return
 		}
+	}
+
+	// Deduplicate inside the transaction: the previous check ran before Begin, so two
+	// concurrent requests could both see "not present" and insert the same URL twice.
+	// SQLite serializes on its single connection; PostgreSQL takes the per-IP advisory
+	// lock above, so same-IP concurrent submissions cannot interleave here.
+	ready := make([]prepared, 0, len(candidates))
+	for _, c0 := range candidates {
+		var dup int
+		if err := tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+`
+			AND ("Url" = ? OR "Id" IN (SELECT "LinkId" FROM "LinkUrls" WHERE "Url" = ?))`), c0.url, c0.url).Scan(&dup); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		if dup > 0 {
+			skipped = append(skipped, submitSkipped{URL: c0.url, Reason: "仓库里已经有了"})
+			continue
+		}
+		ready = append(ready, c0)
+	}
+	if len(ready) == 0 {
+		writeErr(w, http.StatusConflict, "这些链接都已经在仓库里了")
+		return
+	}
+
+	// New submissions sort first: visible on the admin's first page, and after approval the newest are still first.
+	var minSort sql.NullInt64
+	if err := tx.QueryRow(a.db.Rebind(`SELECT MIN("SortOrder") FROM "Links" WHERE "LibraryId" = ?`), libID).Scan(&minSort); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	sortBase := 0
+	if minSort.Valid {
+		sortBase = int(minSort.Int64) - len(ready)
 	}
 
 	// Raw-content snapshot: when admins view a submission ID they can see exactly what the

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -98,6 +99,17 @@ func TestInitialPasswordWrittenToFile(t *testing.T) {
 	}
 	if !strings.Contains(string(body), pwd) {
 		t.Fatal("初始口令文件里没有口令")
+	}
+	// On Unix mode bits are the actual protection; on Windows restrictPrivatePath writes
+	// an NTFS DACL instead, so 0600 would be meaningless there.
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("初始口令文件权限为 %o，期望 600", perm)
+		}
 	}
 }
 

@@ -9,9 +9,9 @@
 - 部署：**无运行时依赖**，编译出一个二进制丢到 Linux / Windows 机器上就能跑
 - 默认管理员：**`admin`**；初始口令首次启动时随机生成，见启动日志或 `data/admin-initial-password.txt`
 
-> 版本 v1.8.28 · 用户端与管理端均由 Go 服务端直接渲染（`Web.Mode=go`、`Web.AdminMode=go`），不依赖静态站产物。
+> 版本 v1.8.29 · 用户端与管理端均由 Go 服务端直接渲染（`Web.Mode=go`、`Web.AdminMode=go`），不依赖静态站产物。
 >
-> v1.8.28 更新：AI 导入只识别真实链接（http/https/ftp/magnet/ed2k/thunder）并复用预览结果；链接表新增「发布库」列与「管理发布库」弹窗（排序、改名、渠道开关、删除、新建）；分组管理重构为分类芯片行 + 可折叠选项栏 + 与发布管理一致的表格；链接形式「官网/普通网址」更名为「普通网址」（启动时自动迁移）；静态资源自动按内容哈希破缓存，折叠按钮不再刷新页面。
+> v1.8.29 更新：GitHub 链接先读取仓库 About 再识别，About 直接作为摘要写入 —— 模型失败、返回空、甚至完全没配 LLM 时同样可用。识别失败会给出真实原因：逐行标注模型超时、无法连接、密钥错误、限流、额度不足、上游 5xx、空输出、非法 JSON，以及反向代理的 `HTTP 502/504`（以前会被吞成一句「识别失败」）；每行识别限时 25 秒，避免前置反代先把响应切断。链接形式恢复为可输入的下拉框，新输入的形式 / 分组 / 平台会在保存时补进下拉选项。v1.8.28 的审查修复已并入本版本，完整清单见 `docs/VERSION.md`。
 
 ---
 
@@ -101,9 +101,13 @@ Windows 发布包更省事：解压后**双击 `start.bat`**，服务启动约 1
 | `Ports:Public` / `Ports:Admin` | `DURLINKS_PORT_PUBLIC` / `DURLINKS_PORT_ADMIN` | `8789` / `8788` | 用户端 / 管理端端口 |
 | `Jwt:Secret` | `DURLINKS_JWT_SECRET` | 自动生成 48 位随机串 | 生产建议自行指定 ≥32 位随机串 |
 | `Web:Mode` / `Web:AdminMode` | — | `go` | `go`=服务端渲染；`static`=托管旧静态站 |
-| `Security:BehindProxy` | — | `false` | 反代后信任 `X-Forwarded-Proto` |
-| `Security:CookieSecure` | — | 自动 | 强制下发 Secure cookie（HTTPS 场景） |
+| `Security:BehindProxy` | `DURLINKS_BEHIND_PROXY` | `false` | 反代后信任可信来源的 `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto` |
+| `Security:TrustedProxies` | `DURLINKS_TRUSTED_PROXIES` | 空（仅回环地址） | 允许改写客户端 IP 头的代理 IP / CIDR，逗号分隔 |
+| `Security:CookieSecure` | `DURLINKS_COOKIE_SECURE` | 自动 | 强制下发 Secure cookie（HTTPS 场景） |
+| `StaticFiles:UserDir` / `StaticFiles:AdminDir` | `DURLINKS_STATIC_USER` / `DURLINKS_STATIC_ADMIN` | `wwwroot-user` / `wwwroot-admin` | `Web.Mode=static` 时的旧静态站目录 |
+| `Database:SeedXlsx` | `DURLINKS_SEED_XLSX` | — | 首次启动可选的 xlsx 种子文件 |
 | `DURLINKS_ADMIN_PASSWORD` | 同左 | 首次启动随机生成 | 仅首次建库生效；不设时写入 `data/admin-initial-password.txt` |
+| `DURLINKS_GITHUB_TOKEN` | 同左 | — | 可选：读取 GitHub 仓库 About 用的令牌，把 API 限额从 60 次/小时提升到 5000 次/小时 |
 
 ---
 

@@ -67,6 +67,23 @@
     flashTimer = setTimeout(function () { bar.hidden = true; }, isErr ? 4200 : 2400);
   };
 
+  // A reverse proxy answers with an HTML error page (502/504) instead of JSON.
+  // The old code did r.json().catch(function () { return {}; }) and threw the body
+  // away, so a gateway timeout surfaced as a bare "识别失败" with no cause at all.
+  function httpFailureMessage(status, raw) {
+    var known = {
+      400: '请求参数不正确', 401: '登录已失效', 403: '没有权限', 404: '接口不存在',
+      408: '请求超时', 413: '内容过大', 429: '请求过于频繁',
+      500: '服务端内部错误', 502: '网关错误（上游服务不可达）',
+      503: '服务暂不可用', 504: '网关超时（上游未在规定时间内返回）'
+    };
+    var head = 'HTTP ' + status + (known[status] ? ' ' + known[status] : '');
+    var text = (raw || '').replace(/\s+/g, ' ').trim();
+    // An HTML page is the proxy's own error document, not a message meant for the admin
+    if (!text || text.charAt(0) === '<') return head;
+    return head + '：' + text.slice(0, 160);
+  }
+
   function api(path, method, body) {
     return fetch(path, {
       method: method,
@@ -79,7 +96,14 @@
         logout();
         throw err;
       }
-      return r.json().catch(function () { return {}; }).then(function (data) {
+      return r.text().then(function (raw) {
+        var data = {};
+        if (raw) {
+          try { data = JSON.parse(raw); }
+          catch (e) { data = { message: httpFailureMessage(r.status, raw) }; }
+        } else if (!r.ok) {
+          data = { message: httpFailureMessage(r.status, '') };
+        }
         return { ok: r.ok, status: r.status, data: data };
       });
     }).catch(function (e) {
@@ -87,7 +111,7 @@
       // (offline, DNS, timeout) are turned into a "failure result" instead of a rejection — otherwise the
       // button-restoration code in the caller's .then never runs and the UI stays stuck on "Saving...".
       if (e && e.authFailed) throw e;
-      return { ok: false, status: 0, data: { message: '网络异常，请检查网络后重试' } };
+      return { ok: false, status: 0, data: { message: '网络异常，未能连上服务端（' + (e && e.message ? e.message : '请求被中断') + '）' } };
     });
   }
 
@@ -674,12 +698,19 @@
   // ---------- Multi-select chips (group / platform / tags) ----------
   // Values are written back to a hidden input (comma-separated); saveLink still reads the original fields, so the API contract is unchanged.
   // Instantiated per element: the edit modal uses fixed ids, each new draft row gets its own set.
-  function createMulti(root, listId, hidden) {
+  // opts.max = 1 turns it into a single-value picker (link type): same menu, but a new
+  // choice replaces the old one instead of appending.
+  function createMulti(root, listId, hidden, opts) {
     if (!root || !hidden) return null;
+    opts = opts || {};
+    var max = Number(opts.max) > 0 ? Number(opts.max) : 0;
     var input = root.querySelector('.multi-input');
     var menu = root.querySelector('.multi-menu');
     var chips = root.querySelector('.multi-chips');
     var ph = input ? input.placeholder : '';
+    // Narrow cells (draft rows) override the "click to change" hint with a short
+    // symbol, otherwise the text is clipped to an unreadable two characters.
+    var filledHint = root.getAttribute('data-hint') || (max === 1 ? '点击更换' : '继续添加…');
     var values = [];
 
     function options() {
@@ -695,6 +726,7 @@
     }
     function split(s) { return (s || '').split(/[,;，；\n]/).map(function (x) { return x.trim(); }).filter(Boolean); }
     function commit(vals) {
+      if (max > 0 && vals.length > max) vals = vals.slice(vals.length - max);
       values = vals;
       hidden.value = vals.join(',');
       chips.innerHTML = '';
@@ -705,8 +737,13 @@
         x.onclick = function (e) { e.stopPropagation(); commit(values.filter(function (w) { return w !== v; })); renderMenu(); };
         c.appendChild(t); c.appendChild(x); chips.appendChild(c);
       });
-      // Hide the input placeholder while chips exist so the word "Group" doesn't repeat on the second line
-      if (input) input.placeholder = vals.length ? '' : ph;
+      // Keep an explicit hint inside the box: an empty transparent input next to
+      // chips looked like plain text and users thought the field was read-only.
+      if (input) input.placeholder = vals.length ? filledHint : ph;
+      // Hidden inputs do not emit events; draft rows rely on change to reveal the
+      // netdisk fields, and the edit dialog reuses the same listener contract.
+      hidden.dispatchEvent(new Event('change', { bubbles: true }));
+      if (opts.onCommit) opts.onCommit(vals.slice());
     }
     function placeMenu() {
       // Draft lists/modals are all overflow:auto and would clip an absolute menu; use fixed positioning throughout.
@@ -756,7 +793,13 @@
       if (values.indexOf(v) < 0) commit(values.concat([v]));
       input.value = ''; renderMenu();
     }
-    root.addEventListener('click', function (e) { if (e.target !== input) input.focus(); });
+    // Clicking the box must always reopen the menu. focus() alone is not enough:
+    // after Esc (or any close that keeps focus) the input is already focused, so
+    // no focus event fires and the dropdown looked dead.
+    root.addEventListener('click', function (e) {
+      if (e.target !== input) input.focus();
+      if (!menu.classList.contains('open')) renderMenu();
+    });
     input.addEventListener('focus', renderMenu);
     input.addEventListener('input', renderMenu);
     input.addEventListener('keydown', function (e) {
@@ -789,6 +832,10 @@
   }
 
   var multis = {
+    // Link type used to be a native <select>: it could not accept a new value, so
+    // an unknown type was silently rewritten to 普通网址 on save. The picker keeps
+    // the dropdown but allows typing a new form.
+    type: createMulti(document.getElementById('msType'), 'cat-linktype-list', document.getElementById('lfLinkType'), { max: 1, onCommit: toggleNetdiskRow }),
     group: createMulti(document.getElementById('msGroup'), 'cat-group-list', document.getElementById('lfGroup')),
     platform: createMulti(document.getElementById('msPlatform'), 'cat-platform-list', document.getElementById('lfPlatform')),
     tags: createMulti(document.getElementById('msTags'), 'cat-tag-list', document.getElementById('lfTags'))
@@ -800,7 +847,8 @@
     for (var i = 0; i < list.length; i++) {
       var m = list[i];
       var hidden = m.querySelector('input[type=hidden]');
-      var api = createMulti(m, m.getAttribute('data-list'), hidden);
+      var max = Number(m.getAttribute('data-max') || 0);
+      var api = createMulti(m, m.getAttribute('data-list'), hidden, { max: max });
       if (api) api.set(hidden.value || '');
     }
   }
@@ -838,24 +886,11 @@
       return '<textarea class="' + cls + ' d-auto" rows="1" placeholder="' + ph + '" title="' + title + '"' +
         ' autocomplete="off" spellcheck="false">' + esc(val || '') + '</textarea>';
     }
-    // Link type must be a dropdown: a textarea can't be selected from and gets old values autofilled by the browser,
-    // wrapping into two lines in a narrow column (this is exactly the mess the "Type" column used to be).
-    function typeSelect(val) {
-      var dl = document.getElementById('cat-linktype-list');
-      var html = '<select class="draft-type" title="链接形式（导入模板第 2 列）"><option value="">选择形式</option>';
-      if (dl) {
-        var os = dl.querySelectorAll('option');
-        for (var i = 0; i < os.length; i++) {
-          var v = (os[i].value || '').trim();
-          if (!v) continue;
-          html += '<option value="' + esc(v) + '"' + (v === val ? ' selected' : '') + '>' + esc(v) + '</option>';
-        }
-      }
-      return html + '</select>';
-    }
-    // Group/platform/tags: dropdown multi-select chip controls whose values go back to the in-row hidden input (saveLink still reads by class name)
-    function multiCell(cls, listId, ph, val) {
-      return '<div class="multi draft-multi" data-list="' + listId + '">' +
+    // Group/platform/tags/link type: dropdown chip controls whose values go back to
+    // the in-row hidden input (saveLink still reads by class name). Link form is
+    // capped at one value but stays typable, so a new form can be created inline.
+    function multiCell(cls, listId, ph, val, max) {
+      return '<div class="multi draft-multi" data-list="' + listId + '"' + (max === 1 ? ' data-max="1" data-hint="＋"' : '') + '>' +
         '<div class="multi-chips"></div>' +
         '<input class="multi-input" placeholder="' + ph + '" autocomplete="off" spellcheck="false">' +
         '<div class="multi-menu"></div>' +
@@ -865,7 +900,7 @@
     return '<div class="link-draft" data-seq="' + (++draftSeq) + '">' +
       '<div class="draft-row">' +
         '<span class="draft-no"></span>' +
-        typeSelect(opt.linkType) +
+        multiCell('draft-type', 'cat-linktype-list', '形式', opt.linkType, 1) +
         ta('d-title', '名称', '名称（导入模板第 4 列）', opt.title) +
         ta('d-url', 'URL', '链接（导入模板第 5 列）', opt.url) +
         multiCell('d-group', 'cat-group-list', '分组', opt.groupName) +
@@ -967,7 +1002,7 @@
         document.getElementById('linkFormDrafts').style.display = 'none';
         document.getElementById('linkFormSingle').style.display = '';
         document.getElementById('lfId').value = l.id;
-        document.getElementById('lfLinkType').value = l.linkType || '';
+        if (multis.type) multis.type.set(l.linkType || ''); else document.getElementById('lfLinkType').value = l.linkType || '';
         if (multis.group) multis.group.set(l.groupName || ''); else document.getElementById('lfGroup').value = l.groupName || '';
         document.getElementById('lfTitle').value = l.title || '';
         document.getElementById('lfUrl').value = l.url || '';
@@ -1124,22 +1159,39 @@
     var t0 = btn.textContent; btn.textContent = '识别中…';
     api('/api/admin/import/links/parse', 'POST', { text: text }).then(function (r) {
       btn.disabled = false; impBtn.disabled = false; btn.textContent = t0;
-      if (!r.ok) { importMsg(r.data.message || '识别失败', true); return; }
+      if (!r.ok) { importMsg('识别失败：' + (r.data.message || '未知原因（HTTP ' + r.status + '）'), true); return; }
       var arr = r.data || [];
       lastParse = { text: text, data: arr };
       var recognized = arr.filter(function (x) { return x.recognized; }).length;
+      var failed = arr.filter(function (x) { return !x.recognized; });
       var out = document.getElementById('parseOut');
       out.style.display = '';
       out.textContent = arr.map(function (x) {
-        return (x.recognized ? '✓ ' : '· ') + (x.title || '') + '\n   ' + (x.url || x.rawText || '') +
+        // A failed line says why (timeout / auth / rate limit / unreachable host)
+        // instead of a silent "·" that left the admin guessing.
+        var mark = x.recognized ? '✓ ' : (x.reason ? '✗ ' : '· ');
+        var block = mark + (x.title || '') + '\n   ' + (x.url || x.rawText || '') +
           '\n   [' + (x.linkType || '') + '] [' + (x.groupName || '') + ']' +
           (x.platform ? ' [' + x.platform + ']' : '') +
-          (x.tags && x.tags.length ? ' #' + x.tags.join(' #') : '') +
-          (x.summary ? '\n   ' + x.summary : '');
+          (x.tags && x.tags.length ? ' #' + x.tags.join(' #') : '');
+        if (x.summary) {
+          block += '\n   ' + x.summary + (x.summaryFrom === 'github' ? '（来自仓库 About）' : '');
+        }
+        if (x.reason) block += '\n   ⚠ ' + x.reason;
+        return block;
       }).join('\n\n');
       var totalLines = text.split(/\r?\n/).filter(function (x) { return x.trim(); }).length;
       var skipped = totalLines > arr.length ? '，跳过 ' + (totalLines - arr.length) + ' 行非链接内容' : '';
-      importMsg('识别完成：' + arr.length + ' 行，其中 ' + recognized + ' 行由模型识别' + skipped);
+      var msg = '识别完成：' + arr.length + ' 行，其中 ' + recognized + ' 行由模型识别' + skipped;
+      if (failed.length) {
+        var reasons = [];
+        failed.forEach(function (x) {
+          if (x.reason && reasons.indexOf(x.reason) < 0) reasons.push(x.reason);
+        });
+        msg += '；' + failed.length + ' 行失败';
+        if (reasons.length) msg += '：' + reasons.slice(0, 2).join('；') + (reasons.length > 2 ? ' 等' : '');
+      }
+      importMsg(msg, failed.length > 0);
     }).catch(function () {
       btn.disabled = false; impBtn.disabled = false; btn.textContent = t0;
       importMsg('识别失败', true);
@@ -1159,7 +1211,11 @@
       return;
     }
     api('/api/admin/import/links/parse', 'POST', { text: text }).then(function (r) {
-      if (!r.ok) throw new Error(r.data.message || '识别失败');
+      if (!r.ok) {
+        btn.disabled = false; btn.textContent = t0;
+        importMsg('识别失败：' + (r.data.message || '未知原因（HTTP ' + r.status + '）'), true);
+        return;
+      }
       lastParse = { text: text, data: r.data };
       finishPasteImport(url, r.data);
     }).catch(function (e) {
@@ -1692,8 +1748,10 @@
   };
   window.mfaDisable = function () {
     var code = (document.getElementById('mfaCodeOff').value || '').trim();
+    var pwd = document.getElementById('mfaPwdOff').value || '';
     if (!code) { show('mfaMsg', '请输入当前动态码'); return; }
-    api('/api/auth/mfa/disable', 'POST', { code: code }).then(function (r) {
+    if (!pwd) { show('mfaMsg', '请输入当前密码'); return; }
+    api('/api/auth/mfa/disable', 'POST', { code: code, password: pwd }).then(function (r) {
       if (r.ok) reloadSoon('MFA 已关闭', 700);
       else show('mfaMsg', r.data.message || '关闭失败');
     });

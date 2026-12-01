@@ -227,10 +227,13 @@ func (a *App) handleMfaDisable(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "MFA 未开启")
 		return
 	}
+	// Disabling MFA must require BOTH factors. Accepting either one let anyone with a
+	// stolen password turn MFA off and then log in unimpeded, making the second factor
+	// pointless.
 	codeOK := dto.Code != nil && user.MfaSecret != nil && VerifyTotp(*user.MfaSecret, *dto.Code)
 	pwdOK := dto.Password != nil && a.verifyPassword(user, *dto.Password)
-	if !codeOK && !pwdOK {
-		writeErr(w, http.StatusBadRequest, "动态码或密码错误")
+	if !codeOK || !pwdOK {
+		writeErr(w, http.StatusBadRequest, "需要同时提供正确的动态码与密码")
 		return
 	}
 	// TokenVersion+1 after MFA state changes: tokens issued before enabling become

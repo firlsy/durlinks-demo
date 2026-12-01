@@ -42,10 +42,10 @@ func TestBadCaptchaCannotLockAccount(t *testing.T) {
 	}
 }
 
-// Duplicate URLs within the same batch are skipped; seen only takes effect after the whole batch commits.
-// Before the fix, seen was written when entering pending; a SAVEPOINT rollback or Commit failure
-// made later same-URL rows all look "already in the repository", showing the user
-// "0 imported, N skipped" while losing all data.
+// Duplicate URLs within one batch are skipped, and re-importing the same rows is fully
+// skipped, so the persistent dedupe snapshot works. The commit-failure half of the
+// original regression needs an injected failure and is covered by
+// TestImportCommitFailureDoesNotPoisonSeen.
 func TestImportSeenAfterCommitAndBatchDedupe(t *testing.T) {
 	a := newTestApp(t)
 	libID, err := a.db.resolveLibraryID(nil)

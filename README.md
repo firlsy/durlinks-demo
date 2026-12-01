@@ -9,9 +9,9 @@ Durlinks collects links scattered across browser bookmarks, chat history, and Ex
 - Deployment: no runtime dependency; build one binary and run it on Linux or Windows
 - Default admin account: `admin`; the initial password is generated on first start and written to `data/admin-initial-password.txt`
 
-> Version v1.8.28 · Both ports are rendered directly by the Go server (`Web.Mode=go`, `Web.AdminMode=go`); no separate static site is required.
+> Version v1.8.29 · Both ports are rendered directly by the Go server (`Web.Mode=go`, `Web.AdminMode=go`); no separate static site is required.
 >
-> New in v1.8.28: AI import only accepts real links (http/https/ftp/magnet/ed2k/thunder) and reuses the preview result; the links table gained a *Publish library* column and a *Manage libraries* dialog (ordering, rename, channel switches, delete, create); category management was rebuilt with a chip row, a collapsible option column and the same table UI as publish management; the link type *官网/普通网址* is now *普通网址* (auto-migrated on startup); asset cache busting is automatic and fold toggles no longer reload the page.
+> New in v1.8.29: a GitHub link's repository About is fetched before recognition and becomes the summary — also when the model fails, returns nothing, or no LLM is configured at all. A failed recognition now says why, per row (model timeout, unreachable host, bad key, rate limit, quota, upstream 5xx, empty output, invalid JSON, or a proxy's `HTTP 502/504`), each line bounded to 25 s so the proxy cannot cut the answer first. The link-type field is an editable dropdown again, and new link types / groups / platforms are written into the option dictionaries on save. See `docs/VERSION.md` for the full list, including the v1.8.28 review fixes folded into this release.
 
 ---
 
@@ -101,9 +101,13 @@ Configuration file: `appsettings.json` next to the binary. Environment variables
 | `Ports:Public` / `Ports:Admin` | `DURLINKS_PORT_PUBLIC` / `DURLINKS_PORT_ADMIN` | `8789` / `8788` | Public and admin ports |
 | `Jwt:Secret` | `DURLINKS_JWT_SECRET` | random 48 chars | Use at least 32 random characters in production |
 | `Web:Mode` / `Web:AdminMode` | — | `go` | `go` = server-rendered; `static` = legacy static site |
-| `Security:BehindProxy` | — | `false` | Trust `X-Forwarded-Proto` behind a reverse proxy |
-| `Security:CookieSecure` | — | auto | Force Secure cookie over HTTPS |
+| `Security:BehindProxy` | `DURLINKS_BEHIND_PROXY` | `false` | Trust `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto` from trusted proxies |
+| `Security:TrustedProxies` | `DURLINKS_TRUSTED_PROXIES` | empty (loopback only) | Comma-separated proxy IPs / CIDRs allowed to rewrite client IP headers |
+| `Security:CookieSecure` | `DURLINKS_COOKIE_SECURE` | auto | Force Secure cookie over HTTPS |
+| `StaticFiles:UserDir` / `StaticFiles:AdminDir` | `DURLINKS_STATIC_USER` / `DURLINKS_STATIC_ADMIN` | `wwwroot-user` / `wwwroot-admin` | Legacy static-site directories for `Web.Mode=static` |
+| `Database:SeedXlsx` | `DURLINKS_SEED_XLSX` | — | Optional xlsx seed file imported on first start |
 | `DURLINKS_ADMIN_PASSWORD` | same | random on first start | Only used when the database is first created |
+| `DURLINKS_GITHUB_TOKEN` | same | — | Optional GitHub token used when reading repository About pages; raises the API limit from 60 to 5000 requests/hour |
 
 ---
 

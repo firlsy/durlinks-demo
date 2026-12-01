@@ -40,7 +40,6 @@ button { cursor: pointer; font-family: inherit; }
 .draft-row { display:grid; grid-template-columns:26px minmax(98px,.85fr) minmax(100px,1.4fr) minmax(130px,1.8fr) minmax(80px,.9fr) minmax(80px,.9fr) minmax(80px,.9fr) minmax(60px,.65fr) minmax(90px,1fr) 88px;
   gap:5px; align-items:start; }
 .draft-row > input, .draft-row > select, .draft-row > textarea { width:100%; padding:6px 7px; border:1px solid #e5e7eb; border-radius:6px; font-size:12px; box-sizing:border-box; font-family:inherit; }
-.draft-row > select.draft-type { padding:5px 4px; font-size:11.5px; color:#374151; text-overflow:ellipsis; }
 .draft-row > input:focus, .draft-row > select:focus, .draft-row > textarea:focus { outline:none; border-color:#94a3b8; }
 /* Auto-grow: the input expands as content wraps, no horizontal scrollbar */
 textarea.d-auto { resize:none; overflow:hidden; line-height:1.55; min-height:30px; max-height:132px; display:block; }
@@ -670,7 +669,6 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; -webkit-
 .modal-body .link-draft .draft-row > select,
 .modal-body .link-draft .draft-row > textarea { padding: 6px 7px; font-size: 12px; line-height: 1.55; border-radius: 6px; resize: none; }
 .modal-body .link-draft .draft-row > select { height: 30px; }
-.modal-body .link-draft .draft-row > select.draft-type { padding: 5px 4px; font-size: 11.5px; }
 .modal-body .link-draft .draft-extra input,
 .modal-body .link-draft .draft-extra textarea,
 .modal-body .link-draft .draft-netdisk input { padding: 5px 7px; font-size: 12px; line-height: 1.55; border-radius: 6px; }

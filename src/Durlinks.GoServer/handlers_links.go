@@ -115,6 +115,71 @@ func (a *App) handleSetHidden(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"id": id, "isHidden": dto.Hidden})
 }
 
+// softDeleteLinks marks links deleted. Pending submission items are moved to rejected
+// and their batch status is recomputed in the same transaction: otherwise a deleted
+// pending item stays invisible to review while still counting as "pending", so the
+// batch can never reach a final state.
+func (a *App) softDeleteLinks(ids []int) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if len(ids) > maxBatchIDs {
+		ids = ids[:maxBatchIDs]
+	}
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	idArgs := intsToArgs(ids)
+
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(a.db.Rebind(`SELECT DISTINCT "SubmissionId" FROM "Links"
+		WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionId" IS NOT NULL AND "Id" IN (`+ph+`)`), idArgs...)
+	if err != nil {
+		return 0, err
+	}
+	var submissionIDs []int
+	for rows.Next() {
+		var sid int
+		if err := rows.Scan(&sid); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		submissionIDs = append(submissionIDs, sid)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+
+	res, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsDeleted" = ? WHERE "IsDeleted" = `+a.db.False()+` AND "Id" IN (`+ph+`)`),
+		append([]any{a.db.BoolValue(true)}, idArgs...)...)
+	if err != nil {
+		return 0, err
+	}
+	affected, _ := res.RowsAffected()
+
+	// A deleted item that was still awaiting review is effectively a rejection.
+	stateArgs := append([]any{SubmissionRejected, SubmissionPending}, intsToArgs(ids)...)
+	if _, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "SubmissionState" = ?
+		WHERE "IsDeleted" = `+a.db.True()+` AND "SubmissionState" = ? AND "Id" IN (`+ph+`)`),
+		stateArgs...); err != nil {
+		return 0, err
+	}
+	for _, sid := range submissionIDs {
+		if err := a.syncBatchStatusQ(tx, sid); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int(affected), nil
+}
+
 // handleSoftDelete DELETE /api/admin/links/{id}
 func (a *App) handleSoftDelete(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r, "id")
@@ -122,12 +187,12 @@ func (a *App) handleSoftDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "链接不存在")
 		return
 	}
-	res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Links" SET "IsDeleted" = ? WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()), a.db.BoolValue(true), id)
+	n, err := a.softDeleteLinks([]int{id})
 	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n == 0 {
 		writeErr(w, http.StatusNotFound, "链接不存在")
 		return
 	}
@@ -154,7 +219,7 @@ func (a *App) handleBatchDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	affected, err := a.execOnIDs(dto.IDs, `UPDATE "Links" SET "IsDeleted" = ? WHERE "IsDeleted" = `+a.db.False()+` AND "Id" IN (%s)`, a.db.BoolValue(true))
+	affected, err := a.softDeleteLinks(dto.IDs)
 	if err != nil {
 		writeInternalErr(w, err)
 		return
@@ -260,6 +325,10 @@ func (a *App) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := a.replaceTags(tx, newID, dto.Tags); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	if err := a.ensureLinkCategories(tx, linkType, groupName, ptrStr(dto.Platform)); err != nil {
 		writeInternalErr(w, err)
 		return
 	}
@@ -378,6 +447,36 @@ func (a *App) replaceTags(tx *sql.Tx, linkID int, tags []string) error {
 			return err
 		}
 		if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "LinkTags" ("LinkId","TagId") VALUES (?,?)`), linkID, tagID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ensureLinkCategories adds values typed into the link form to the option
+// dictionaries (link type / group / platform). Those fields are free text, but
+// the dropdowns read only the dictionaries: without this, a newly typed group
+// exists on the link yet never shows up as a candidate until the next restart
+// backfill.
+func (a *App) ensureLinkCategories(tx *sql.Tx, linkType, groupName, platform string) error {
+	add := func(table, name string) error {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return nil
+		}
+		_, err := tx.Exec(a.db.Rebind(`INSERT INTO "`+table+`" ("Name") VALUES (?) ON CONFLICT ("Name") DO NOTHING`), name)
+		return err
+	}
+	if err := add("LinkTypes", linkType); err != nil {
+		return err
+	}
+	for _, g := range splitMultiValue(groupName) {
+		if err := add("Groups", g); err != nil {
+			return err
+		}
+	}
+	for _, p := range splitMultiValue(platform) {
+		if err := add("Platforms", p); err != nil {
 			return err
 		}
 	}
@@ -504,6 +603,10 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 			writeInternalErr(w, err)
 			return
 		}
+	}
+	if err := a.ensureLinkCategories(tx, ptrStr(dto.LinkType), ptrStr(dto.GroupName), ptrStr(dto.Platform)); err != nil {
+		writeInternalErr(w, err)
+		return
 	}
 	if err := tx.Commit(); err != nil {
 		writeInternalErr(w, err)

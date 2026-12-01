@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	_ "embed"
 	"fmt"
 	"io"
@@ -15,6 +16,9 @@ import (
 
 	"github.com/xuri/excelize/v2"
 )
+
+// importCommit is a seam for tests to simulate a failed COMMIT; production commits directly.
+var importCommit = func(tx *sql.Tx) error { return tx.Commit() }
 
 // The import template is embedded in the binary: single-file deployment no longer needs to carry the xlsx.
 //
@@ -406,7 +410,7 @@ func (a *App) importParsedLinks(links []*parsedLink, libraryID int, source Impor
 				failed++
 			}
 		}
-		if err := tx.Commit(); err != nil {
+		if err := importCommit(tx); err != nil {
 			// This batch's committed rows were never counted in imported; don't subtract from earlier batches' successes
 			failed += committed
 		} else {

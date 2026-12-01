@@ -16,26 +16,49 @@ var importLinkPattern = regexp.MustCompile(`(?i)(?:https?|ftp|thunder)://[^\s"'<
 
 // linkInfo is the LLM's recognition result for one line of text.
 type linkInfo struct {
-	Title      string
-	LinkType   string
-	GroupName  string
-	Platform   string
-	Summary    string
-	Tags       []string
-	Recognized bool
+	Title       string
+	LinkType    string
+	GroupName   string
+	Platform    string
+	Summary     string
+	Tags        []string
+	Recognized  bool
+	SummaryFrom string // "github" when the summary came from the repo About, not the model
+	Reason      string // why the model call failed, shown to the admin instead of a bare "识别失败"
 }
 
 // recognizeLink asks the model to extract a block of text into structured fields.
 func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string) linkInfo {
+	// A pasted GitHub link is often just a URL: without the repo About the model
+	// cannot tell what the project does and the summary comes back empty or generic.
+	about := a.githubAboutFor(ctx, extractURL(rawText))
+	blurbFromGitHub := func() (string, string) {
+		if about == nil {
+			return "", ""
+		}
+		return githubRepoBlurb(about), "github"
+	}
+	// A failed model call still knows the repository name and About; returning them
+	// turns "github.com" with no summary into a usable row.
+	failed := func(reason string) linkInfo {
+		summary, from := blurbFromGitHub()
+		title := ""
+		if about != nil {
+			title = about.RepoName()
+		}
+		return linkInfo{Title: title, Summary: summary, SummaryFrom: from, Reason: reason}
+	}
 	schema := `{"title":"标题","linkType":"下载直链|普通网址|网盘|磁力","groupName":"分类","platform":"平台(Windows/Android/iOS/Mac/Linux/Web/跨平台等,不确定留空)","tags":["标签1","标签2"],"summary":"一句话摘要"}`
 	prompt := "你是链接信息整理助手。根据下面的文本，输出 JSON（只输出 JSON，不要解释）：\n" +
-		schema + "\n文本：\n" + rawText +
-		"\n规则：无法确定的字段留空字符串，tags 最多 5 个。若文本里没有任何可判断信息，title 用 URL 域名。"
+		schema + "\n" + githubAboutContext(about) + "\n文本：\n" + rawText +
+		"\n规则：无法确定的字段留空字符串，tags 最多 5 个。若文本里没有任何可判断信息，title 用 URL 域名。" +
+		"提供了 GitHub 仓库信息时，summary 必须优先采用其中的 About（可译成中文），不得写「无法确认」「未知」。"
 
 	text, err := a.callChat(ctx, cfg, "你是信息抽取助手，只输出合法 JSON。", prompt, 700)
 	if err != nil {
-		a.logf("链接识别失败：%v", err)
-		return linkInfo{}
+		reason := describeLLMError(err, llmRecognizeTimeout)
+		a.logf("链接识别失败（%s）：%v", reason, err)
+		return failed(reason)
 	}
 	var parsed struct {
 		Title     string   `json:"title"`
@@ -46,8 +69,9 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 		Tags      []string `json:"tags"`
 	}
 	if err := json.Unmarshal([]byte(extractJSONBlock(text)), &parsed); err != nil {
-		a.logf("识别结果解析失败：%v", err)
-		return linkInfo{}
+		reason := "模型输出不是合法 JSON（可能被截断，或接口不支持 JSON 模式）"
+		a.logf("识别结果解析失败（%s）：%v；原始输出：%s", reason, err, truncate(text, 200))
+		return failed(reason)
 	}
 
 	out := linkInfo{
@@ -57,6 +81,10 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 		Platform:   strings.TrimSpace(parsed.Platform),
 		Summary:    strings.TrimSpace(parsed.Summary),
 		Recognized: true,
+	}
+	if about != nil && (out.Summary == "" || weakSummary(out.Summary)) {
+		out.Summary = githubRepoBlurb(about)
+		out.SummaryFrom = "github"
 	}
 	seen := map[string]bool{}
 	for _, t := range parsed.Tags {
@@ -159,7 +187,12 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			results[i] = a.recognizeLink(r.Context(), cfg, cleaned[i])
+			// Bound each line: the reverse proxy in front drops the connection at
+			// ~30s, so an unbounded call would surface as a bare proxy error with
+			// no reason at all. Timing out here still lets the reason travel back.
+			ctx, cancel := context.WithTimeout(r.Context(), llmRecognizeTimeout)
+			defer cancel()
+			results[i] = a.recognizeLink(ctx, cfg, cleaned[i])
 		}(i)
 	}
 	wg.Wait()
@@ -167,11 +200,13 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 	for i := range cleaned {
 		info := results[i]
 		item := fallback(i)
+		// The repository name is known even when the model failed, so apply the title
+		// outside the recognized block (it beats the bare domain fallback).
+		if info.Title != "" {
+			item["title"] = info.Title
+		}
 		if info.Recognized {
 			item["recognized"] = true
-			if info.Title != "" {
-				item["title"] = info.Title
-			}
 			if info.LinkType != "" {
 				item["linkType"] = info.LinkType
 			}
@@ -184,6 +219,16 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 			if item["tags"] == nil {
 				item["tags"] = []string{}
 			}
+		}
+		// The GitHub About is valid even when the model failed, so keep it either way.
+		if s, _ := item["summary"].(string); s == "" && info.Summary != "" {
+			item["summary"] = info.Summary
+		}
+		if info.SummaryFrom != "" {
+			item["summaryFrom"] = info.SummaryFrom
+		}
+		if info.Reason != "" {
+			item["reason"] = info.Reason
 		}
 		out[i] = item
 	}

@@ -215,7 +215,29 @@ func (d *DB) Init(logf func(string, ...any)) error {
 	if err := d.migrate(); err != nil {
 		return err
 	}
-	return d.seed(logf)
+	if err := d.seed(logf); err != nil {
+		return err
+	}
+	d.restrictFiles(logf)
+	return nil
+}
+
+// restrictFiles tightens the SQLite database file and its WAL / SHM companions.
+// The database stores MFA seeds, LLM / SMTP credentials and every link, so other
+// accounts on the same machine must not be able to read it. WAL/SHM appear lazily;
+// missing files are skipped and picked up on the next startup.
+func (d *DB) restrictFiles(logf func(string, ...any)) {
+	if d.pg || d.path == "" {
+		return
+	}
+	for _, p := range []string{d.path, d.path + "-wal", d.path + "-shm"} {
+		if _, err := os.Stat(p); err != nil {
+			continue
+		}
+		if err := restrictPrivatePath(p, 0o600); err != nil {
+			logf("数据库文件权限收紧失败（%s）：%v", p, err)
+		}
+	}
 }
 
 func (d *DB) schemaStatements() []string {
@@ -469,6 +491,16 @@ func (d *DB) migrate() error {
 		d.execIgnore(`ALTER TABLE "Links" ADD COLUMN "SubmissionId" INTEGER NULL`)
 	}
 	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_Links_SubmissionId" ON "Links" ("SubmissionId")`)
+	// Repair batches frozen in "pending" by previously soft-deleted pending items (they
+	// were invisible to review but still counted as pending). A deleted pending item is
+	// treated as rejected, then pending batches are recomputed once; idempotent.
+	d.execIgnore(`UPDATE "Links" SET "SubmissionState" = 3 WHERE "IsDeleted" = 1 AND "SubmissionState" = 1`)
+	d.execIgnore(`UPDATE "Submissions" SET "Status" = CASE
+		WHEN EXISTS (SELECT 1 FROM "Links" l WHERE l."SubmissionId" = "Submissions"."Id" AND l."SubmissionState" = 1) THEN 0
+		WHEN NOT EXISTS (SELECT 1 FROM "Links" l WHERE l."SubmissionId" = "Submissions"."Id" AND l."SubmissionState" <> 3) THEN 2
+		WHEN NOT EXISTS (SELECT 1 FROM "Links" l WHERE l."SubmissionId" = "Submissions"."Id" AND l."SubmissionState" <> 2) THEN 1
+		ELSE 3 END
+		WHERE "Status" = 0`)
 	// Mark existing submission links with source "submission" (ImportSource=2): older
 	// versions created them with manual import (0); correct idempotently by batch number
 	// so the source badge in the list displays properly.
@@ -678,6 +710,82 @@ func (d *DB) migrateLinkTypeRename() error {
 	return err
 }
 
+// backfillMultiValueDict inserts every atomic value of a comma-separated link
+// column into its dictionary table (Groups / Platforms).
+func (d *DB) backfillMultiValueDict(table, col string) error {
+	rows, err := d.sql.Query(`SELECT DISTINCT "` + col + `" FROM "Links" WHERE "` + col + `" IS NOT NULL AND "` + col + `" <> ''`)
+	if err != nil {
+		return err
+	}
+	var values []string
+	for rows.Next() {
+		var v sql.NullString
+		if err := rows.Scan(&v); err == nil && v.Valid {
+			values = append(values, v.String)
+		}
+	}
+	qerr := rows.Err()
+	rows.Close()
+	if qerr != nil {
+		return qerr
+	}
+	seen := map[string]bool{}
+	for _, raw := range values {
+		for _, name := range splitMultiValue(raw) {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			var exists int
+			if err := d.sql.QueryRow(d.Rebind(`SELECT COUNT(*) FROM "`+table+`" WHERE "Name" = ?`), name).Scan(&exists); err != nil {
+				return err
+			}
+			if exists == 0 {
+				if _, err := d.sql.Exec(d.Rebind(`INSERT INTO "`+table+`" ("Name") VALUES (?) ON CONFLICT ("Name") DO NOTHING`), name); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// splitCombinedDictRows replaces dictionary rows that hold a comma-joined value
+// ("音乐,歌单") with their atomic parts.
+func (d *DB) splitCombinedDictRows(table string) error {
+	rows, err := d.sql.Query(`SELECT "Name" FROM "` + table + `" WHERE "Name" LIKE '%,%'`)
+	if err != nil {
+		return err
+	}
+	var combined []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err == nil {
+			combined = append(combined, n)
+		}
+	}
+	qerr := rows.Err()
+	rows.Close()
+	if qerr != nil {
+		return qerr
+	}
+	for _, name := range combined {
+		parts := splitMultiValue(name)
+		if len(parts) < 2 {
+			continue
+		}
+		for _, p := range parts {
+			if _, err := d.sql.Exec(d.Rebind(`INSERT INTO "`+table+`" ("Name") VALUES (?) ON CONFLICT ("Name") DO NOTHING`), p); err != nil {
+				return err
+			}
+		}
+		if _, err := d.sql.Exec(d.Rebind(`DELETE FROM "`+table+`" WHERE "Name" = ?`), name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (d *DB) backfillCategories() error {
 	// Rename migration (idempotent): the "普通网址" link type replaced the older
 	// "官网/普通网址" label - move stored links across and merge the type entry so
@@ -685,36 +793,23 @@ func (d *DB) backfillCategories() error {
 	if err := d.migrateLinkTypeRename(); err != nil {
 		return err
 	}
-	// Groups
-	d.execIgnore(`INSERT INTO "Groups" ("Name") SELECT DISTINCT TRIM("GroupName") FROM "Links"
-		WHERE TRIM("GroupName") <> '' AND TRIM("GroupName") NOT IN (SELECT "Name" FROM "Groups")`)
-
-	// Platforms: split comma-separated values into atomic items
-	rows, err := d.sql.Query(`SELECT DISTINCT "Platform" FROM "Links" WHERE "Platform" IS NOT NULL AND "Platform" <> ''`)
-	if err != nil {
-		return err
-	}
-	var platforms []string
-	for rows.Next() {
-		var p sql.NullString
-		if err := rows.Scan(&p); err == nil && p.Valid {
-			platforms = append(platforms, p.String)
+	// Groups / platforms are multi-value columns: split comma-joined values into
+	// atomic dictionary entries, otherwise the dropdown ends up with combined
+	// options like "音乐,歌单" instead of the two groups the links actually use.
+	for _, c := range []struct{ table, col string }{
+		{"Groups", "GroupName"},
+		{"Platforms", "Platform"},
+	} {
+		if err := d.backfillMultiValueDict(c.table, c.col); err != nil {
+			return err
 		}
 	}
-	rows.Close()
-	seen := map[string]bool{}
-	for _, raw := range platforms {
-		for _, part := range strings.Split(raw, ",") {
-			name := strings.TrimSpace(part)
-			if name == "" || seen[name] {
-				continue
-			}
-			seen[name] = true
-			var exists int
-			_ = d.sql.QueryRow(d.Rebind(`SELECT COUNT(*) FROM "Platforms" WHERE "Name" = ?`), name).Scan(&exists)
-			if exists == 0 {
-				d.execArgs(`INSERT INTO "Platforms" ("Name") VALUES (?)`, name)
-			}
+	// A comma in an option name can only be a legacy combined value: the API
+	// rejects commas and the UI treats them as separators. Split those rows into
+	// their atomic parts instead of leaving unusable options in the dropdown.
+	for _, table := range []string{"Groups", "Platforms"} {
+		if err := d.splitCombinedDictRows(table); err != nil {
+			return err
 		}
 	}
 

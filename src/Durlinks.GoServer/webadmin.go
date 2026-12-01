@@ -32,11 +32,11 @@ func shortHash(name string) string {
 }
 
 var adminTemplate = template.Must(template.New("admin.html").Funcs(template.FuncMap{
-	"ptr":  func(p *string) string { return ptrStr(p) },
+	"ptr":   func(p *string) string { return ptrStr(p) },
 	"isAI":  func(s ImportSource) bool { return s == ImportAI },
 	"isSub": func(s ImportSource) bool { return s == ImportSubmission },
-	"join": strings.Join,
-	"sub":  func(a, b int) int { return a - b },
+	"join":  strings.Join,
+	"sub":   func(a, b int) int { return a - b },
 	// yyyy-MM-dd
 	"date": func(v string) string {
 		if len(v) >= 10 {
@@ -67,7 +67,7 @@ type adminData struct {
 	Initial   string
 	NavFolded bool
 
-	Stats                                     map[string]int
+	Stats                                             map[string]int
 	BarManual, BarAI, BarSub, BarNetdisk, BarDownload int
 	// Dashboard "AI providers": usable=fully configured (endpoint+key+model), failed=incomplete
 	LlmTotal  int
@@ -98,14 +98,14 @@ type adminData struct {
 	SubRejected int
 	SubAll      int
 	SubRate     int
-	Submissions  []SubmissionRow
-	SubTotal     int
-	SubPage      int
-	SubMax       int
-	SubPrev      int
-	SubNext      int
-	SubSize      int
-	SubPageNums  []int
+	Submissions []SubmissionRow
+	SubTotal    int
+	SubPage     int
+	SubMax      int
+	SubPrev     int
+	SubNext     int
+	SubSize     int
+	SubPageNums []int
 
 	Q         string
 	Src       string
@@ -141,10 +141,10 @@ type adminData struct {
 	CatLinkNext  int
 	CatLinkSize  int
 
-	LibFolded    bool
+	LibFolded bool
 	// Cache-busting versions for the embedded assets (content hashes)
-	AssetCSS string
-	AssetJS  string
+	AssetCSS     string
+	AssetJS      string
 	FoldNext     string
 	PageNums     []int
 	Users        []UserDto
