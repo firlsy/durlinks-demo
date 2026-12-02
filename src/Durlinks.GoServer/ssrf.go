@@ -257,3 +257,64 @@ func safePublicHTTPRedirect(req *http.Request, via []*http.Request) error {
 	}
 	return nil
 }
+
+// ---------- Public web page egress (link recognition reads site source) ----------
+
+// pageFetchClient is the read-only twin of publicHTTPClient used by link
+// recognition: it must also reach plain http sites (many download sites still
+// have no TLS), but the dial-time check still refuses loopback / private /
+// link-local targets, so a pasted intranet URL cannot be probed.
+func pageFetchClient() *http.Client {
+	dialer := &net.Dialer{Timeout: 8 * time.Second}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.LookupIP(host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("目标域名无解析结果")
+			}
+			for _, ip := range ips {
+				if !isPublicHTTPIP(ip) {
+					return nil, fmt.Errorf("连接目标被拒绝：%s", ip.String())
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+		},
+		TLSHandshakeTimeout: 8 * time.Second,
+		ForceAttemptHTTP2:   true,
+	}
+	return &http.Client{
+		Timeout:       12 * time.Second,
+		Transport:     transport,
+		CheckRedirect: safePageRedirect,
+	}
+}
+
+func safePageRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return fmt.Errorf("重定向次数过多")
+	}
+	if s := strings.ToLower(req.URL.Scheme); s != "http" && s != "https" {
+		return fmt.Errorf("重定向目标协议不支持")
+	}
+	host := req.URL.Hostname()
+	if host == "" {
+		return fmt.Errorf("重定向地址缺少主机名")
+	}
+	ips, err := net.LookupIP(host)
+	if err != nil {
+		return err
+	}
+	for _, ip := range ips {
+		if !isPublicHTTPIP(ip) {
+			return fmt.Errorf("重定向目标被拒绝：%s", ip.String())
+		}
+	}
+	return nil
+}

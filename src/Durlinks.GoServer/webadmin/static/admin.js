@@ -943,15 +943,17 @@
     el.addEventListener('input', h);
     el.addEventListener('change', h);
   }
-  window.addLinkDraft = function () {
+  // opt is optional: the task preview reuses this to prefill recognized rows.
+  window.addLinkDraft = function (opt) {
     var body = document.getElementById('linkDraftsBody');
-    body.insertAdjacentHTML('beforeend', draftRowHTML());
+    body.insertAdjacentHTML('beforeend', draftRowHTML(opt || {}));
     renumberDrafts();
     var rows = body.querySelectorAll('.link-draft');
     var last = rows[rows.length - 1];
     bindDraftType(last);
     bindAutoGrow(last);
     initRowMultis(last);
+    syncDraftNetdisk(last);
   };
   window.duplicateLinkDraft = function (btn) {
     var row = btn.closest('.link-draft');
@@ -984,6 +986,8 @@
     document.getElementById('linkModalBox').className = 'modal wide';
     document.getElementById('linkFormSingle').style.display = 'none';
     document.getElementById('linkFormDrafts').style.display = '';
+    // Leave task-preview mode: the footer belongs to the normal save flow again
+    if (typeof resetTaskPreviewState === 'function') resetTaskPreviewState();
     var body = document.getElementById('linkDraftsBody');
     body.innerHTML = '';
     window.addLinkDraft();
@@ -997,6 +1001,7 @@
       .then(function (paged) {
         var l = (paged.items || [])[0];
         if (!l) { flash('链接不存在', true); return; }
+        if (typeof resetTaskPreviewState === 'function') resetTaskPreviewState();
         document.getElementById('linkModalTitle').textContent = '编辑链接';
         document.getElementById('linkModalBox').className = 'modal';
         document.getElementById('linkFormDrafts').style.display = 'none';
@@ -1136,9 +1141,11 @@
       })
       .catch(function () {});
   }
-  // Preview result cache: importing reuses it so the model runs once per line,
-  // not twice (preview + import used to re-recognize everything).
-  var lastParse = { text: null, data: null };
+  // Recognition runs as a background task now: submitting writes the text to the
+  // server and closes the modal. The task center polls it, previews the rows with
+  // the same draft editor as 新建链接, and imports into the chosen library.
+  var currentTask = null;
+  var taskPollTimer = null;
   // Clears the search box; when a query was active, also reloads the unfiltered list.
   window.clearSearch = function () {
     var input = document.getElementById('searchInput');
@@ -1148,90 +1155,47 @@
     if (had) applySearch('');
     input.focus();
   };
-  window.parsePaste = function () {
-    var text = (document.getElementById('pasteText') || {}).value || '';
-    if (!text.trim()) { importMsg('请先粘贴链接', true); return; }
-    var btn = document.getElementById('parseBtn');
-    var impBtn = document.getElementById('pasteImportBtn');
-    // Disable Import too: clicking it mid-recognition re-ran the whole
-    // recognition (double model cost) and looked like a hang.
-    btn.disabled = true; impBtn.disabled = true;
-    var t0 = btn.textContent; btn.textContent = '识别中…';
-    api('/api/admin/import/links/parse', 'POST', { text: text }).then(function (r) {
-      btn.disabled = false; impBtn.disabled = false; btn.textContent = t0;
-      if (!r.ok) { importMsg('识别失败：' + (r.data.message || '未知原因（HTTP ' + r.status + '）'), true); return; }
-      var arr = r.data || [];
-      lastParse = { text: text, data: arr };
-      var recognized = arr.filter(function (x) { return x.recognized; }).length;
-      var failed = arr.filter(function (x) { return !x.recognized; });
-      var out = document.getElementById('parseOut');
-      out.style.display = '';
-      out.textContent = arr.map(function (x) {
-        // A failed line says why (timeout / auth / rate limit / unreachable host)
-        // instead of a silent "·" that left the admin guessing.
-        var mark = x.recognized ? '✓ ' : (x.reason ? '✗ ' : '· ');
-        var block = mark + (x.title || '') + '\n   ' + (x.url || x.rawText || '') +
-          '\n   [' + (x.linkType || '') + '] [' + (x.groupName || '') + ']' +
-          (x.platform ? ' [' + x.platform + ']' : '') +
-          (x.tags && x.tags.length ? ' #' + x.tags.join(' #') : '');
-        if (x.summary) {
-          block += '\n   ' + x.summary + (x.summaryFrom === 'github' ? '（来自仓库 About）' : '');
-        }
-        if (x.reason) block += '\n   ⚠ ' + x.reason;
-        return block;
-      }).join('\n\n');
-      var totalLines = text.split(/\r?\n/).filter(function (x) { return x.trim(); }).length;
-      var skipped = totalLines > arr.length ? '，跳过 ' + (totalLines - arr.length) + ' 行非链接内容' : '';
-      var msg = '识别完成：' + arr.length + ' 行，其中 ' + recognized + ' 行由模型识别' + skipped;
-      if (failed.length) {
-        var reasons = [];
-        failed.forEach(function (x) {
-          if (x.reason && reasons.indexOf(x.reason) < 0) reasons.push(x.reason);
-        });
-        msg += '；' + failed.length + ' 行失败';
-        if (reasons.length) msg += '：' + reasons.slice(0, 2).join('；') + (reasons.length > 2 ? ' 等' : '');
-      }
-      importMsg(msg, failed.length > 0);
-    }).catch(function () {
-      btn.disabled = false; impBtn.disabled = false; btn.textContent = t0;
-      importMsg('识别失败', true);
-    });
-  };
-  window.importPaste = function () {
-    var text = (document.getElementById('pasteText') || {}).value || '';
-    if (!text.trim()) { importMsg('请先粘贴链接', true); return; }
-    var btn = document.getElementById('pasteImportBtn');
-    btn.disabled = true; var t0 = btn.textContent; btn.textContent = '导入中…';
-    var lib = new URL(location.href).searchParams.get('lib');
-    var url = '/api/admin/import/links' + (lib ? '?libraryId=' + lib : '');
-    // Reuse the preview result when the text has not changed since parsing;
-    // only re-run recognition if the user edited the textarea afterwards.
-    if (lastParse.text === text && lastParse.data) {
-      finishPasteImport(url, lastParse.data);
-      return;
+  // Keeps the sidebar badge honest right after submitting, without a page reload
+  // (the badge only exists in the HTML when the server saw an open task).
+  function bumpTaskBadge(n) {
+    var btn = document.getElementById('navTasks');
+    if (!btn) return;
+    var span = document.getElementById('navTaskCount');
+    if (!span) {
+      span = document.createElement('span');
+      span.className = 'nav-count';
+      span.id = 'navTaskCount';
+      span.textContent = '0';
+      btn.appendChild(span);
     }
-    api('/api/admin/import/links/parse', 'POST', { text: text }).then(function (r) {
-      if (!r.ok) {
-        btn.disabled = false; btn.textContent = t0;
-        importMsg('识别失败：' + (r.data.message || '未知原因（HTTP ' + r.status + '）'), true);
-        return;
-      }
-      lastParse = { text: text, data: r.data };
-      finishPasteImport(url, r.data);
-    }).catch(function (e) {
+    var cur = Number(span.textContent || 0) + n;
+    span.textContent = String(cur);
+    span.title = cur + ' 个识别任务待处理';
+    span.style.display = cur > 0 ? '' : 'none';
+  }
+  // POST the pasted text as a recognition task, then let the admin walk away.
+  window.submitRecognizeTask = function () {
+    var text = (document.getElementById('pasteText') || {}).value || '';
+    if (!text.trim()) { importMsg('请先粘贴链接', true); return; }
+    var btn = document.getElementById('taskSubmitBtn');
+    var t0 = btn.textContent;
+    btn.disabled = true; btn.textContent = '提交中…';
+    var modal = document.getElementById('importModal');
+    var lib = Number((modal && modal.getAttribute('data-lib')) || 0);
+    api('/api/admin/import/tasks', 'POST', { text: text, libraryId: lib || null }).then(function (r) {
       btn.disabled = false; btn.textContent = t0;
-      importMsg(e.message || '导入失败', true);
-    });
-  };
-  window.finishPasteImport = function (url, parsed) {
-    var btn = document.getElementById('pasteImportBtn');
-    api(url, 'POST', parsed).then(function (r2) {
-      btn.disabled = false; btn.textContent = '确认导入';
-      if (r2.ok) { importMsg('已导入 ' + (r2.data.imported || 0) + ' 条'); setTimeout(function () { location.reload(); }, 800); }
-      else importMsg(r2.data.message || '导入失败', true);
+      if (!r.ok) { importMsg(r.data.message || '提交失败', true); return; }
+      document.getElementById('pasteText').value = '';
+      importMsg('已提交识别任务 #' + r.data.id + '（' + (r.data.itemCount || 0) + ' 行），可在「任务中心」预览、修改或导入。');
+      flash('已提交识别任务，可关闭本窗口');
+      bumpTaskBadge(1);
+      setTimeout(function () {
+        closeModal('importModal');
+        importMsg('');
+      }, 900);
     }).catch(function () {
-      btn.disabled = false; btn.textContent = '确认导入';
-      importMsg('导入失败', true);
+      btn.disabled = false; btn.textContent = t0;
+      importMsg('提交失败', true);
     });
   };
   window.showExcelFile = function (input) {
@@ -1271,6 +1235,333 @@
   if (new URL(location.href).searchParams.get('import') === '1') {
     var im = document.getElementById('importModal');
     if (im) { im.style.display = 'flex'; refreshImportStatus(); }
+  }
+
+  // ---------- Recognition task center ----------
+  function taskLibOptions() {
+    var src = document.getElementById('taskLibSource');
+    var out = [];
+    if (!src) return out;
+    for (var i = 0; i < src.options.length; i++) {
+      out.push({ id: Number(src.options[i].value), name: src.options[i].text });
+    }
+    return out;
+  }
+  function taskLibSelect(id, current) {
+    var libs = taskLibOptions(), html = '';
+    for (var i = 0; i < libs.length; i++) {
+      html += '<option value="' + libs[i].id + '"' + (libs[i].id === current ? ' selected' : '') + '>' + esc(libs[i].name) + '</option>';
+    }
+    return '<select class="task-lib" onchange="changeTaskLibrary(this,' + id + ')" title="导入到哪个发布库">' + html + '</select>';
+  }
+  function taskStatus(t) {
+    if (t.status === 'running') return { cls: 'sub', text: '识别中 ' + (t.doneCount || 0) + '/' + (t.itemCount || 0) };
+    if (t.status === 'imported') return { cls: 'ai', text: '已导入' };
+    if (t.status === 'failed') return { cls: 'manual', text: '失败' };
+    return { cls: 'manual', text: '待导入' };
+  }
+  function taskWhen(t) {
+    var d = new Date(t.createdAt || t.updatedAt || '');
+    if (isNaN(d.getTime())) return '';
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return (d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  // Row selection survives the 2.5s poll: ids are kept here and re-applied on render.
+  var taskSel = {};
+  function taskSelectedIds() {
+    var out = [], boxes = document.querySelectorAll('#taskList .task-check');
+    for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) out.push(Number(boxes[i].value));
+    return out;
+  }
+  window.refreshTaskSel = function () {
+    var ids = taskSelectedIds();
+    var bar = document.getElementById('taskBulkBar');
+    var cnt = document.getElementById('taskSelCount');
+    if (cnt) cnt.textContent = String(ids.length);
+    if (bar) bar.style.display = ids.length ? '' : 'none';
+    var all = document.getElementById('taskCheckAll');
+    if (!all) return;
+    var boxes = document.querySelectorAll('#taskList .task-check:not(:disabled)');
+    var on = 0;
+    for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) on++;
+    all.checked = boxes.length > 0 && on === boxes.length;
+    all.indeterminate = on > 0 && on < boxes.length;
+    all.disabled = boxes.length === 0;
+  };
+  window.clearTaskSel = function () {
+    taskSel = {};
+    var boxes = document.querySelectorAll('#taskList .task-check');
+    for (var i = 0; i < boxes.length; i++) boxes[i].checked = false;
+    window.refreshTaskSel();
+  };
+  window.toggleTaskAll = function (el) {
+    var boxes = document.querySelectorAll('#taskList .task-check:not(:disabled)');
+    for (var i = 0; i < boxes.length; i++) {
+      boxes[i].checked = el.checked;
+      taskSel[boxes[i].value] = el.checked;
+    }
+    window.refreshTaskSel();
+  };
+  window.renderTasks = function (list) {
+    var box = document.getElementById('taskList');
+    if (!box) return;
+    if (!list || !list.length) {
+      box.innerHTML = '<div class="sub-empty">还没有识别任务。点上方「下发导入任务」或到「发布管理 → 导入 → AI 接入」粘贴链接并提交即可创建。</div>';
+      window.refreshTaskSel();
+      return;
+    }
+    var rows = list.map(function (t) {
+      var st = taskStatus(t);
+      // The list endpoint only sends a short preview; the full rows come with the detail call
+      var preview = t.preview || (t.items || []).slice(0, 2).map(function (x) { return x.title || x.url || ''; }).join(' / ');
+      var importable = t.status === 'ready' || t.status === 'failed';
+      return '<tr>' +
+        '<td class="task-check-cell"><input type="checkbox" class="task-check" value="' + t.id + '"' +
+          (importable ? '' : ' disabled') + (taskSel[t.id] ? ' checked' : '') +
+          ' title="' + (importable ? '勾选后可批量导入' : '识别中或已导入的任务不能勾选') + '"></td>' +
+        '<td style="white-space:nowrap">' + esc(taskWhen(t)) + '<br><span class="hint">#' + t.id + '</span></td>' +
+        '<td><div class="task-preview-title">' + esc(preview || '（暂无内容）') + '</div>' +
+          '<div class="hint task-preview-msg">' + esc(t.message || '') + '</div></td>' +
+        '<td><span class="badge ' + st.cls + '">' + esc(st.text) + '</span></td>' +
+        '<td style="white-space:nowrap">' + (t.itemCount || 0) + ' 条</td>' +
+        '<td>' + taskLibSelect(t.id, t.libraryId || 0) + '</td>' +
+        '<td class="row-actions">' +
+          '<button onclick="openTaskPreview(' + t.id + ')" title="预览识别结果，可修改后导入">预览</button>' +
+          '<button class="primary" onclick="importTaskRow(' + t.id + ')"' + (importable ? '' : ' disabled') +
+            ' title="' + (importable ? '直接导入到所选发布库' : (t.status === 'imported' ? '该任务已导入' : '识别完成后再导入')) + '">导入</button>' +
+          (t.status === 'running' ? '' : '<button onclick="retryTask(' + t.id + ')" title="按原文重新识别">重新识别</button>') +
+          '<button class="danger" onclick="deleteTask(' + t.id + ')" title="删除任务">×</button>' +
+        '</td>' +
+      '</tr>';
+    }).join('');
+    box.innerHTML = '<div class="table-scroll"><table class="grid task-grid">' +
+      '<colgroup><col style="width:30px"><col style="width:104px"><col><col style="width:104px"><col style="width:66px"><col style="width:150px"><col style="width:236px"></colgroup>' +
+      '<thead><tr><th><input type="checkbox" id="taskCheckAll" onchange="toggleTaskAll(this)" title="全选可导入的任务"></th>' +
+      '<th>创建时间</th><th>内容</th><th>状态</th><th>条数</th><th>导入到</th><th>操作</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table></div>';
+    window.refreshTaskSel();
+  };
+  // Delegated: rows are re-rendered on every poll, per-row listeners would leak.
+  document.addEventListener('change', function (e) {
+    if (e.target && e.target.classList && e.target.classList.contains('task-check')) {
+      taskSel[e.target.value] = e.target.checked;
+      window.refreshTaskSel();
+    }
+  });
+
+  // Direct import from the list: no preview round-trip (preview stays for editing).
+  window.importTaskRow = function (id) {
+    api('/api/admin/import/tasks/' + id + '/import', 'POST', {}).then(function (r) {
+      if (!r.ok) { flash(r.data.message || '导入失败', true); return; }
+      flash(r.data.message || '导入完成');
+      loadTasks();
+    });
+  };
+  window.batchImportTasks = function () {
+    var ids = taskSelectedIds();
+    if (!ids.length) { flash('请先勾选要导入的任务', true); return; }
+    var btn = document.getElementById('taskBatchBtn');
+    var t0 = btn.textContent;
+    btn.disabled = true; btn.textContent = '导入中…';
+    api('/api/admin/import/tasks/batch-import', 'POST', { ids: ids }).then(function (r) {
+      btn.disabled = false; btn.textContent = t0;
+      if (!r.ok) { flash(r.data.message || '批量导入失败', true); return; }
+      taskSel = {};
+      flash(r.data.message || ('已导入 ' + ids.length + ' 个任务'));
+      loadTasks();
+    });
+  };
+  window.loadTasks = function () {
+    if (!document.getElementById('taskList')) return;
+    if (taskPollTimer) { clearTimeout(taskPollTimer); taskPollTimer = null; }
+    api('/api/admin/import/tasks', 'GET').then(function (r) {
+      if (!r.ok) {
+        document.getElementById('taskList').innerHTML = '<div class="sub-empty">加载失败：' + esc(r.data.message || '未知错误') + '</div>';
+        return;
+      }
+      var list = r.data || [];
+      window.renderTasks(list);
+      var total = document.getElementById('taskTotal');
+      if (total) total.textContent = String(list.length);
+      var running = list.some(function (t) { return t.status === 'running'; });
+      if (running) taskPollTimer = setTimeout(window.loadTasks, 2500);
+    }).catch(function (e) {
+      var box = document.getElementById('taskList');
+      if (box) box.innerHTML = '<div class="sub-empty">加载失败：' + esc(e.message || '网络异常') + '</div>';
+    });
+  };
+  // Dispatch a task straight from the task center: same API as the AI-接入 tab,
+  // but the library is chosen here (defaults to the default publish library).
+  window.openTaskNew = function () {
+    var m = document.getElementById('taskNewModal');
+    if (!m) return;
+    document.getElementById('taskNewText').value = '';
+    var msg = document.getElementById('taskNewMsg');
+    msg.style.display = 'none'; msg.textContent = '';
+    var lib = Number(m.getAttribute('data-default-lib') || 0);
+    var sel = document.getElementById('taskNewLib');
+    if (sel && lib) sel.value = String(lib);
+    m.style.display = 'flex';
+    setTimeout(function () { document.getElementById('taskNewText').focus(); }, 30);
+  };
+  window.submitTaskFromCenter = function () {
+    var text = (document.getElementById('taskNewText') || {}).value || '';
+    var msg = document.getElementById('taskNewMsg');
+    if (!text.trim()) {
+      msg.textContent = '请先粘贴链接'; msg.className = 'msg err'; msg.style.display = ''; return;
+    }
+    var sel = document.getElementById('taskNewLib');
+    var lib = sel ? Number(sel.value || 0) : 0;
+    var btn = document.getElementById('taskNewBtn');
+    var t0 = btn.textContent;
+    btn.disabled = true; btn.textContent = '提交中…';
+    api('/api/admin/import/tasks', 'POST', { text: text, libraryId: lib || null }).then(function (r) {
+      btn.disabled = false; btn.textContent = t0;
+      if (!r.ok) {
+        msg.textContent = r.data.message || '提交失败'; msg.className = 'msg err'; msg.style.display = ''; return;
+      }
+      closeModal('taskNewModal');
+      flash('已下发识别任务 #' + r.data.id + '（' + (r.data.itemCount || 0) + ' 行）');
+      bumpTaskBadge(1);
+      loadTasks();
+    });
+  };
+
+  window.changeTaskLibrary = function (sel, id) {
+    var lib = Number(sel.value || 0);
+    api('/api/admin/import/tasks/' + id, 'PUT', { libraryId: lib }).then(function (r) {
+      if (!r.ok) { flash(r.data.message || '修改失败', true); loadTasks(); return; }
+      flash('已改为导入「' + sel.options[sel.selectedIndex].text + '」');
+      if (currentTask && currentTask.id === id) currentTask.libraryId = lib;
+    }).catch(function () { flash('网络异常，请重试', true); });
+  };
+  window.deleteTask = function (id) {
+    ask('删除识别任务', '任务 #' + id + ' 会被删除，已导入的链接不受影响。', 'delete', '', function () {
+      api('/api/admin/import/tasks/' + id, 'DELETE').then(function (r) {
+        if (!r.ok) { flash(r.data.message || '删除失败', true); return; }
+        flash('任务已删除');
+        loadTasks();
+      });
+    });
+  };
+  window.retryTask = function (id) {
+    api('/api/admin/import/tasks/' + id + '/retry', 'POST').then(function (r) {
+      if (!r.ok) { flash(r.data.message || '重新识别失败', true); return; }
+      flash('已重新提交识别');
+      loadTasks();
+    });
+  };
+
+  // Task preview reuses the 新建链接 draft editor instead of a read-only view:
+  // the admin can fix titles/summaries right here and import the edits.
+  function resetTaskPreviewState() {
+    currentTask = null;
+    var def = document.getElementById('linkFootDefault'), task = document.getElementById('linkFootTask');
+    if (def) def.style.display = '';
+    if (task) task.style.display = 'none';
+  }
+  window.resetTaskPreviewState = resetTaskPreviewState;
+
+  function fillDraftRows(items) {
+    var body = document.getElementById('linkDraftsBody');
+    body.innerHTML = '';
+    (items || []).forEach(function (it) {
+      window.addLinkDraft({
+        linkType: it.linkType, title: it.title, url: it.url || it.rawText,
+        groupName: it.groupName, platform: it.platform, tags: it.tags || [],
+        version: it.version, remark: it.remark, summary: it.summary,
+        extractCode: it.extractCode, expireAt: it.expireAt,
+        subLinks: (it.subLinks || []).join(',')
+      });
+    });
+    if (!items || !items.length) window.addLinkDraft();
+  }
+  window.openTaskPreview = function (id) {
+    api('/api/admin/import/tasks/' + id, 'GET').then(function (r) {
+      if (!r.ok) { flash(r.data.message || '任务不存在', true); return; }
+      var t = r.data;
+      currentTask = t;
+      document.getElementById('linkModalTitle').textContent = '识别任务预览 · #' + t.id + '（' + (t.itemCount || 0) + ' 条）';
+      document.getElementById('linkModalBox').className = 'modal wide';
+      document.getElementById('linkFormSingle').style.display = 'none';
+      document.getElementById('linkFormDrafts').style.display = '';
+      fillDraftRows(t.items || []);
+      document.getElementById('lfMsg').style.display = 'none';
+      document.getElementById('linkFootDefault').style.display = 'none';
+      document.getElementById('linkFootTask').style.display = '';
+      var hint = document.getElementById('taskFootHint');
+      if (hint) hint.textContent = t.message || '';
+      var btn = document.getElementById('taskImportBtn');
+      var lib = taskLibOptions().filter(function (x) { return x.id === (t.libraryId || 0); })[0];
+      btn.textContent = '导入到「' + (lib ? lib.name : '默认发布库') + '」';
+      btn.disabled = t.status === 'running';
+      document.getElementById('linkModal').style.display = 'flex';
+    });
+  };
+
+  // Reads the draft rows back into task items (same columns as 新建链接).
+  function collectDraftItems() {
+    var rows = document.querySelectorAll('#linkDraftsBody .link-draft'), list = [];
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      var v = function (cls) { var e = row.querySelector(cls); return e ? e.value.trim() : ''; };
+      var title = v('.d-title'), url = v('.d-url');
+      if (!title && !url) continue;
+      list.push({
+        rawText: url, url: url, title: title,
+        linkType: v('.draft-type') || '普通网址',
+        groupName: v('.d-group') || '未分类',
+        platform: v('.d-platform'),
+        tags: splitTags(v('.d-tags')),
+        version: v('.d-version'), remark: v('.d-remark'),
+        extractCode: v('.d-extract'), expireAt: v('.d-expire'),
+        summary: v('.d-summary'),
+        subLinks: (v('.d-sub') || '').split(/[\n\r,;，；]+/).map(function (s) { return s.trim(); }).filter(Boolean),
+        recognized: true
+      });
+    }
+    return list;
+  }
+  window.saveTaskEdits = function () {
+    if (!currentTask) { show('lfMsg', '任务不存在，请重新打开'); return; }
+    var items = collectDraftItems();
+    if (!items.length) { show('lfMsg', '请至少保留一条链接'); return; }
+    var btn = document.querySelector('#linkFootTask button:nth-of-type(2)');
+    if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+    api('/api/admin/import/tasks/' + currentTask.id, 'PUT', { items: items }).then(function (r) {
+      if (btn) { btn.disabled = false; btn.textContent = '保存修改'; }
+      if (!r.ok) { show('lfMsg', r.data.message || '保存失败'); return; }
+      flash('已保存 ' + items.length + ' 条识别结果');
+      closeModal('linkModal');
+      loadTasks();
+    }).catch(function () {
+      if (btn) { btn.disabled = false; btn.textContent = '保存修改'; }
+      show('lfMsg', '保存失败');
+    });
+  };
+  window.importTaskFromPreview = function () {
+    if (!currentTask) { show('lfMsg', '任务不存在，请重新打开'); return; }
+    var items = collectDraftItems();
+    if (!items.length) { show('lfMsg', '请至少保留一条链接'); return; }
+    var btn = document.getElementById('taskImportBtn');
+    var t0 = btn.textContent;
+    btn.disabled = true; btn.textContent = '导入中…';
+    api('/api/admin/import/tasks/' + currentTask.id + '/import', 'POST', {
+      libraryId: currentTask.libraryId || null, items: items
+    }).then(function (r) {
+      btn.disabled = false; btn.textContent = t0;
+      if (!r.ok) { show('lfMsg', r.data.message || '导入失败'); return; }
+      flash(r.data.message || '导入完成');
+      closeModal('linkModal');
+      loadTasks();
+    }).catch(function () {
+      btn.disabled = false; btn.textContent = t0;
+      show('lfMsg', '导入失败');
+    });
+  };
+  if (document.getElementById('taskList')) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadTasks);
+    else loadTasks();
   }
 
   // ---------- Dedupe ----------

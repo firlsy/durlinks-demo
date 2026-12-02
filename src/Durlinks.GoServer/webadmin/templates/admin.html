@@ -53,7 +53,7 @@
       <div class="side-logo">DL</div>
       <div class="side-id">
         <div class="side-name">durlinks-demo</div>
-        <div class="side-sub">管理控制台 <span class="ver">v1.8.29</span></div>
+        <div class="side-sub">管理控制台 <span class="ver">v1.8.31</span></div>
       </div>
     </div>
     <div class="side-label-row">
@@ -63,6 +63,7 @@
     <nav>
       <button class="{{ if eq .View "dashboard" }}active{{ end }}" onclick="go('{{ .Link "view" "dashboard" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6"/></svg></span>数据看板</button>
       <button class="{{ if eq .View "publish" }}active{{ end }}" onclick="go('{{ .Link "view" "publish" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.8l2 2.6h7.2A2.5 2.5 0 0 1 21 10.1v7.4A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg></span>发布管理</button>
+      <button id="navTasks" class="{{ if eq .View "tasks" }}active{{ end }}" onclick="go('{{ .Link "view" "tasks" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4.8h9.2A1.8 1.8 0 0 1 20 6.6v12.6a1.8 1.8 0 0 1-1.8 1.8H9"/><path d="M9 4.8A1.8 1.8 0 0 0 7.2 3H5.4A1.8 1.8 0 0 0 3.6 4.8v14.4A1.8 1.8 0 0 0 5.4 21h1.8A1.8 1.8 0 0 0 9 19.2z"/><path d="M12.2 9.2h4.4M12.2 13h4.4M12.2 16.8h2.6"/><path d="M5 8.4h2.4M5 12.2h2.4M5 16h2.4"/></svg></span>任务中心{{ if gt .TaskOpen 0 }}<span class="nav-count" id="navTaskCount" title="{{ .TaskOpen }} 个识别任务待处理">{{ .TaskOpen }}</span>{{ end }}</button>
       <button class="{{ if eq .View "submissions" }}active{{ end }}" onclick="go('{{ .Link "view" "submissions" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5V6.2A2.2 2.2 0 0 1 6.2 4h11.6A2.2 2.2 0 0 1 20 6.2v7.3"/><path d="M4 13.5h4l1.2 2h5.6l1.2-2h4v4.3A2.2 2.2 0 0 1 17.8 20H6.2A2.2 2.2 0 0 1 4 17.8z"/></svg></span>投稿管理{{ if gt .PendingCount 0 }}<span class="nav-count" title="{{ .PendingCount }} 条待审核">{{ .PendingCount }}</span>{{ end }}</button>
       <button class="{{ if eq .View "categories" }}active{{ end }}" onclick="go('{{ .Link "view" "categories" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.2"/><path d="M7 9.5h10M7 14.5h6"/></svg></span>分组管理</button>
       <button class="{{ if eq .View "users" }}active{{ end }}" onclick="go('{{ .Link "view" "users" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9.2" cy="8" r="3.2"/><path d="M3.6 19c0-2.9 2.5-4.7 5.6-4.7s5.6 1.8 5.6 4.7"/><path d="M16.2 5.6a3 3 0 0 1 0 5.6M17.8 14.8c2 .5 3.4 1.9 3.4 4.2"/></svg></span>用户管理</button>
@@ -334,6 +335,29 @@
             </div>
           </div>
         </div>
+      </div>
+
+    {{ else if eq .View "tasks" }}
+      <div class="panel">
+        <div class="panel-title task-title">
+          识别任务 <span class="badge manual" style="margin-left:8px" id="taskTotal">{{ .TaskCount }}</span>
+          <span class="task-title-actions">
+            <button type="button" onclick="loadTasks()">⟳ 刷新</button>
+          </span>
+        </div>
+        <p class="hint">在「发布管理 → 导入 → AI 接入」或本页「下发导入任务」提交链接后会生成识别任务，提交后可直接关闭窗口。识别完成后点行内「导入」即可入库，勾选多个任务可批量导入。</p>
+        {{/* Library options for the per-task import target selector (rendered by admin.js) */}}
+        <select id="taskLibSource" style="display:none">{{ range .Libs }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select>
+        <div class="task-toolbar">
+          <button class="primary" onclick="openTaskNew()">＋ 下发导入任务</button>
+          <span class="hint">默认导入「{{ range .Libs }}{{ if eq .ID $.DefaultLibID }}{{ .Name }}{{ end }}{{ end }}」</span>
+          <span class="task-bulk" id="taskBulkBar" style="display:none">
+            已选 <b id="taskSelCount">0</b> 个
+            <button onclick="batchImportTasks()" id="taskBatchBtn">批量导入</button>
+            <button onclick="clearTaskSel()">取消选择</button>
+          </span>
+        </div>
+        <div id="taskList" class="task-list"><div class="sub-empty">正在加载任务…</div></div>
       </div>
 
     {{ else if eq .View "submissions" }}
@@ -753,9 +777,15 @@
           </div>
           <p class="msg err" id="lfMsg" style="display:none"></p>
         </div>
-        <div class="modal-foot">
+        <div class="modal-foot" id="linkFootDefault">
           <button onclick="closeModal('linkModal')">取消</button>
           <button class="primary" onclick="saveLink()">保存</button>
+        </div>
+        <div class="modal-foot" id="linkFootTask" style="display:none">
+          <span class="hint" id="taskFootHint" style="margin-right:auto"></span>
+          <button onclick="closeModal('linkModal')">取消</button>
+          <button onclick="saveTaskEdits()">保存修改</button>
+          <button class="primary" id="taskImportBtn" onclick="importTaskFromPreview()">导入</button>
         </div>
       </div>
     </div>
@@ -780,8 +810,30 @@
       </div>
     </div>
 
+    <!-- ========== Dispatch recognition task (task center) ========== -->
+    <div class="modal-mask" id="taskNewModal" style="display:none" data-default-lib="{{ .DefaultLibID }}">
+      <div class="modal" onclick="event.stopPropagation()">
+        <div class="modal-head">
+          <span>下发导入任务</span>
+          <button class="modal-x" onclick="closeModal('taskNewModal')">×</button>
+        </div>
+        <div class="modal-body">
+          <p class="hint">提交后识别在后台进行，可关闭本窗口；完成后到任务中心点「导入」即可入库。</p>
+          <label>导入到发布库</label>
+          <select id="taskNewLib">{{ range .Libs }}<option value="{{ .ID }}"{{ if eq .ID $.DefaultLibID }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select>
+          <label style="margin-top:10px">粘贴链接（每行一条，可附说明）</label>
+          <textarea id="taskNewText" rows="8" placeholder="https://example.com/app.exe（每行一条，可附提取码等说明）"></textarea>
+          <p class="msg err" id="taskNewMsg" style="display:none"></p>
+        </div>
+        <div class="modal-foot">
+          <button onclick="closeModal('taskNewModal')">取消</button>
+          <button class="primary" id="taskNewBtn" onclick="submitTaskFromCenter()">提交任务</button>
+        </div>
+      </div>
+    </div>
+
     <!-- ========== Import modal ========== -->
-    <div class="modal-mask" id="importModal" style="display:none">
+    <div class="modal-mask" id="importModal" data-lib="{{ .ImportLibID }}" style="display:none">
       <div class="modal" onclick="event.stopPropagation()">
         <div class="modal-head">
           <span>导入链接 · {{ .ImportLibName }}</span>
@@ -792,16 +844,16 @@
             <button type="button" class="import-tab on" data-tab="paste" onclick="importTab('paste')">AI 接入</button>
             <button type="button" class="import-tab" data-tab="excel" onclick="importTab('excel')">Excel 导入</button>
           </div>
-          <p class="hint">导入到发布库「{{ .ImportLibName }}」{{ if eq .CurLib 0 }}（当前为「全部发布库」视图，导入落到默认发布库）{{ end }}；导入完成后右侧列表会自动刷新。</p>
+          <p class="hint">导入到发布库「{{ .ImportLibName }}」{{ if eq .CurLib 0 }}（当前为「全部发布库」视图，导入落到默认发布库）{{ end }}；识别任务默认导入该发布库，可在任务中心改成其它库。</p>
 
           <div id="tabPaste">
             <label>粘贴链接（每行一条，可附说明）</label>
             <textarea id="pasteText" rows="8" placeholder="https://example.com/app.exe（每行一条，可附提取码等说明）"></textarea>
             <div class="btn-row">
-              <button id="parseBtn" onclick="parsePaste()">识别预览</button>
-              <button class="primary" id="pasteImportBtn" onclick="importPaste()">确认导入</button>
+              <button class="primary" id="taskSubmitBtn" onclick="submitRecognizeTask()">提交识别任务</button>
+              <button type="button" onclick="closeModal('importModal')">取消</button>
             </div>
-            <pre class="json" id="parseOut" style="display:none"></pre>
+            <p class="hint" style="margin:8px 0 0">提交后即可关闭本窗口，识别在后台进行；到「任务中心」查看进度、预览、修改或导入。</p>
           </div>
 
           <div id="tabExcel" style="display:none">

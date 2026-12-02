@@ -211,11 +211,16 @@ type llmCallError struct {
 func (e *llmCallError) Error() string { return e.err.Error() }
 func (e *llmCallError) Unwrap() error { return e.err }
 
-// llmRecognizeTimeout bounds one line's recognition (GitHub lookup + model call).
+// llmRecognizeTimeout bounds one line's model call (GitHub lookup aside).
 // It must stay below the front reverse proxy's read timeout (~30s in the test
 // deployment): otherwise the proxy cuts the response first and the admin only
 // sees a bare "recognition failed", with the real cause buried in the log.
 const llmRecognizeTimeout = 25 * time.Second
+
+// recognizeBudget is the per-line ceiling including the page-source fetch that
+// now happens before the model call. Background tasks have no browser or proxy
+// waiting on them, so the extra headroom costs nothing.
+const recognizeBudget = llmRecognizeTimeout + 10*time.Second
 
 // shortDuration renders a duration for admin-facing messages ("25 秒").
 func shortDuration(d time.Duration) string {

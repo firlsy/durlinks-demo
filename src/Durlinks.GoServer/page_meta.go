@@ -1,0 +1,265 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"html"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/net/html/charset"
+)
+
+// pageMeta is the readable part of a public web page's <head>: the site itself
+// tells the model what the link is far more reliably than a bare domain does.
+// A pasted "https://www.kuakeq.com" used to come back as an empty row because
+// the model only saw the domain; the page's own <title>/description fixes that.
+type pageMeta struct {
+	Title       string
+	SiteName    string
+	Description string
+	Keywords    string
+	Heading     string
+}
+
+func (m *pageMeta) usable() bool {
+	return m != nil && (m.Title != "" || m.Description != "" || m.Keywords != "" || m.Heading != "")
+}
+
+var (
+	pageTitleRe    = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	pageMetaTagRe  = regexp.MustCompile(`(?is)<meta\s+[^>]*>`)
+	pageMetaKeyRe  = regexp.MustCompile(`(?is)(?:name|property|itemprop)\s*=\s*["']([^"']+)["']`)
+	pageMetaValRe  = regexp.MustCompile(`(?is)content\s*=\s*["']([^"']*)["']`)
+	pageH1Re       = regexp.MustCompile(`(?is)<h1[^>]*>(.*?)</h1>`)
+	pageAnyTagRe   = regexp.MustCompile(`(?s)<[^>]+>`)
+	pageSpaceRe    = regexp.MustCompile(`\s+`)
+	pageMetaClient = pageFetchClient()
+)
+
+// cleanPageText unescapes entities, drops tags and collapses whitespace.
+func cleanPageText(s string) string {
+	s = pageAnyTagRe.ReplaceAllString(s, " ")
+	s = html.UnescapeString(s)
+	s = pageSpaceRe.ReplaceAllString(s, " ")
+	return strings.TrimSpace(s)
+}
+
+// parsePageMeta pulls the first usable title/description/keywords and the first
+// <h1> out of a page. Later tags never overwrite an earlier non-empty value, so
+// the explicit description wins over og:description fallbacks.
+func parsePageMeta(page string) pageMeta {
+	var m pageMeta
+	desc := map[string]string{}
+	for _, tag := range pageMetaTagRe.FindAllString(page, 64) {
+		km := pageMetaKeyRe.FindStringSubmatch(tag)
+		if len(km) < 2 {
+			continue
+		}
+		vm := pageMetaValRe.FindStringSubmatch(tag)
+		if len(vm) < 2 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(km[1]))
+		val := cleanPageText(vm[1])
+		if val == "" {
+			continue
+		}
+		switch key {
+		case "description", "og:description", "twitter:description":
+			desc[key] = val
+		case "keywords":
+			if m.Keywords == "" {
+				m.Keywords = val
+			}
+		case "og:site_name", "application-name", "apple-mobile-web-app-title":
+			if m.SiteName == "" {
+				m.SiteName = val
+			}
+		case "og:title", "twitter:title":
+			if m.Title == "" {
+				m.Title = val
+			}
+		}
+	}
+	for _, key := range []string{"description", "og:description", "twitter:description"} {
+		if v := desc[key]; v != "" {
+			m.Description = v
+			break
+		}
+	}
+	if m.Title == "" {
+		if t := pageTitleRe.FindStringSubmatch(page); len(t) > 1 {
+			m.Title = cleanPageText(t[1])
+		}
+	}
+	if h := pageH1Re.FindStringSubmatch(page); len(h) > 1 {
+		m.Heading = cleanPageText(h[1])
+	}
+	m.Title = truncateRunes(m.Title, 160)
+	m.SiteName = truncateRunes(m.SiteName, 80)
+	m.Description = truncateRunes(m.Description, 300)
+	m.Keywords = truncateRunes(m.Keywords, 200)
+	m.Heading = truncateRunes(m.Heading, 120)
+	return m
+}
+
+// fetchPageMeta GETs the page and reads its head. Only public hosts are
+// reachable (dial-time IP check in pageFetchClient), the body is capped at
+// 512KB, and any failure is silent: the model call still proceeds without it.
+func (a *App) fetchPageMeta(ctx context.Context, rawURL string) *pageMeta {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return nil
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 durlinks/1.0")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.6")
+
+	resp, err := pageMetaClient.Do(req)
+	if err != nil {
+		a.logf("网页信息获取失败（%s）：%v", u.Host, err)
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil
+	}
+	if ct := strings.ToLower(resp.Header.Get("Content-Type")); ct != "" && !strings.Contains(ct, "html") {
+		return nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	if err != nil {
+		return nil
+	}
+	// Chinese sites still ship GBK/GB18030 pages; without this the meta text
+	// arrives as replacement characters and the model gets nothing usable.
+	if decoded, derr := charset.NewReader(bytes.NewReader(body), resp.Header.Get("Content-Type")); derr == nil {
+		if b2, rerr := io.ReadAll(io.LimitReader(decoded, 512<<10)); rerr == nil && len(b2) > 0 {
+			body = b2
+		}
+	}
+	m := parsePageMeta(string(body))
+	if !m.usable() {
+		return nil
+	}
+	return &m
+}
+
+// pageMetaCache keeps repeated hosts from being fetched once per line; an import
+// of 100 links often points at the same site several times.
+var pageMetaCache = struct {
+	mu sync.Mutex
+	m  map[string]pageMetaItem
+}{m: map[string]pageMetaItem{}}
+
+type pageMetaItem struct {
+	meta  *pageMeta
+	until time.Time
+}
+
+const pageMetaCacheMax = 1024
+
+func pageMetaCached(key string) (*pageMeta, bool) {
+	pageMetaCache.mu.Lock()
+	defer pageMetaCache.mu.Unlock()
+	it, ok := pageMetaCache.m[key]
+	if !ok || time.Now().After(it.until) {
+		return nil, false
+	}
+	return it.meta, true
+}
+
+func pageMetaStore(key string, meta *pageMeta) {
+	pageMetaCache.mu.Lock()
+	defer pageMetaCache.mu.Unlock()
+	if len(pageMetaCache.m) >= pageMetaCacheMax {
+		pageMetaCache.m = map[string]pageMetaItem{}
+	}
+	pageMetaCache.m[key] = pageMetaItem{meta: meta, until: time.Now().Add(20 * time.Minute)}
+}
+
+// pageMetaFor returns the cached page description, fetching it on first use.
+func (a *App) pageMetaFor(ctx context.Context, rawURL string) *pageMeta {
+	target := extractURL(rawURL)
+	if target == "" {
+		return nil
+	}
+	key := strings.ToLower(strings.TrimSuffix(target, "/"))
+	if m, ok := pageMetaCached(key); ok {
+		return m
+	}
+	m := a.fetchPageMeta(ctx, target)
+	pageMetaStore(key, m)
+	return m
+}
+
+// pageMetaContext renders the page info block for the recognition prompt.
+func pageMetaContext(m *pageMeta) string {
+	if !m.usable() {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n网页源码信息（抓取自该链接的页面）：\n")
+	if m.Title != "" {
+		b.WriteString("标题：" + m.Title + "\n")
+	}
+	if m.SiteName != "" {
+		b.WriteString("站点名称：" + m.SiteName + "\n")
+	}
+	if m.Description != "" {
+		b.WriteString("简介：" + m.Description + "\n")
+	}
+	if m.Keywords != "" {
+		b.WriteString("关键词：" + m.Keywords + "\n")
+	}
+	if m.Heading != "" {
+		b.WriteString("页面主标题：" + m.Heading + "\n")
+	}
+	return b.String()
+}
+
+// pageMetaBlurb is the fallback summary when the model fails or returns
+// something useless (empty / "无法确认").
+func pageMetaBlurb(m *pageMeta) string {
+	if m == nil {
+		return ""
+	}
+	if m.Description != "" {
+		return m.Description
+	}
+	if m.Keywords != "" {
+		return m.Keywords
+	}
+	return m.Heading
+}
+
+// weakTitle reports a title that carries no information: empty, or merely the
+// domain the link points at ("kuakeq.com" / "www.kuakeq.com").
+func weakTitle(title, rawURL string) bool {
+	t := strings.ToLower(strings.TrimSpace(title))
+	if t == "" {
+		return true
+	}
+	d := strings.ToLower(extractDomain(extractURL(rawURL)))
+	if d == "" {
+		return false
+	}
+	return t == d || t == "www."+d || "www."+t == d
+}

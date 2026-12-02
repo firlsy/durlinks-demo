@@ -1,6 +1,19 @@
 # Versioning Policy
 
-## Current version: v1.8.29
+## Current version: v1.8.31
+
+> v1.8.31:
+> ① The task center can dispatch its own recognition tasks: a 下发导入任务 dialog takes the pasted links plus a target library (defaulting to the default publish library) and returns immediately, so tasks no longer have to start from the 发布管理 import dialog.
+> ② A finished task now has a row-level 导入 button that imports its stored rows into the selected library directly — the preview (still available for editing) is no longer a mandatory step. Already-imported tasks show 导入 disabled.
+> ③ Each task row has a checkbox (only ready/failed tasks are selectable, running and imported ones are disabled) with a select-all header and a 批量导入 bar; `POST /api/admin/import/tasks/batch-import` imports the selected tasks into their own libraries in one call and reports imported / skipped / ignored counts.
+> ④ Row import and batch import share one code path (`importTaskRows`): per-row SAVEPOINT, URL dedupe inside the target library, `ImportSource=AI`, and the task is marked 已导入 with its result message.
+
+> v1.8.30:
+> ① Recognition reads the page's own source first — `<title>`, `meta description`, `og:title/description/site_name`, keywords and the first `<h1>` (GBK/GB18030 pages decoded) — and injects it into the prompt. A pasted bare domain such as `https://www.kuakeq.com` now produces the real title and summary instead of an empty row; when the model fails or answers "无法确认", the page description is used verbatim (`summaryFrom=page`). The fetch is SSRF-hardened (public IPs only, http+https, 512KB cap, 6 s budget, 20-minute cache) and never blocks the flow on failure.
+> ② Recognition is now a background task. `ImportTasks` persists the pasted text first, then recognizes with 4 workers while writing progress per row, so closing the browser loses nothing. New Task Center view (sidebar, right under 发布管理, with an open-task badge) lists tasks and lets the admin preview, edit, re-recognize, delete, or import each one into any library.
+> ③ A task's default library is the one the import was started from (the all-libraries view falls back to the default library), and it can be changed per task from the list or the preview.
+> ④ The preview reuses the 新建链接 draft editor (`draftRowHTML` + `addLinkDraft`) rather than a read-only view: titles, summaries, tags, netdisk codes and sub-links are editable before import, and imports go through the Excel import path (per-row SAVEPOINT, URL dedupe, `ImportSource=AI`).
+> ⑤ The AI-接入 tab now submits a task instead of blocking on a synchronous recognition; the old in-modal preview and its double-recognition cache are gone.
 
 > v1.8.29:
 > ① GitHub links are recognized reliably: the repository About is fetched before recognition (`api.github.com`, HTML `meta description` fallback when the API is rate-limited, 30-minute cache, failure backoff and a 10-minute gate after a 403), injected into the recognition / enrichment prompts, and used verbatim as the summary whenever the model fails, returns nothing or answers "cannot confirm". GitHub enrichment now works even with no LLM configured.
@@ -14,6 +27,8 @@
 
 | Version | Content |
 |---|---|
+| v1.8.31 | task center can dispatch tasks (default library); row-level 导入 without preview; checkbox + batch import with sel/ignored counts |
+| v1.8.30 | page-source-first recognition (title/description/og/keywords, GBK decoded) with page summary fallback; recognition moved to background tasks with a Task Center (preview / edit / retry / delete / import to any library); preview reuses the 新建链接 editor; task defaults to the library the import started from |
 | v1.8.29 | GitHub About drives AI summaries and works without an LLM; recognition failures report the real cause (timeout / DNS / auth / 429 / quota / 5xx / bad JSON / HTTP 502-504) with a 25 s per-line budget; editable link-type dropdown; typed categories backfilled into dictionaries on save; multi-select keeps an add hint |
 | v1.8.27 | 19 local commits merged into one release: multi-row entry + category management / library redesign / batch submissions & IP rules / DingTalk & email notifications / public-network hardening / three review rounds & Major fixes closed |
 | v1.8.26 | Public & admin sites moved to Go server rendering; binary/Docker/Windows/fnOS FPK deployment docs & build scripts completed; repository cleaned and history rebuilt |

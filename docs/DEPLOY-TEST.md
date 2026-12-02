@@ -9,9 +9,9 @@ The test server runs `durlinks-go.service` — a statically linked single binary
 | Item | Location |
 |---|---|
 | systemd unit | `durlinks-go.service` |
-| Working directory | `/opt/durlinks-go` |
-| Executable | `/opt/durlinks-go/durlinks-server` (the `ExecStart` in the unit) |
-| Environment file | `/opt/durlinks-go/durlinks.env` (`DURLINKS_*`, mode 600) |
+| Working directory | `/opt/durlinks-demo` |
+| Executable | `/opt/durlinks-demo/durlinks-server` (the `ExecStart` in the unit) |
+| Environment file | `/opt/durlinks-demo/durlinks.env` (`DURLINKS_*`, mode 600) |
 | Database | PostgreSQL; connection string in `durlinks.env` as `DURLINKS_POSTGRES` |
 | Public site | `127.0.0.1:8789`, exposed by a front reverse proxy |
 | Admin console | `127.0.0.1:8788`, exposed by a front reverse proxy |
@@ -34,13 +34,13 @@ bash deploy/go/build-linux.sh amd64
 MSYS_NO_PATHCONV=1 python deploy/go/remote_deploy.py \
   --binary dist/durlinks-server-linux-amd64 \
   --env-file secrets.env \
-  --remote-dir /opt/durlinks-go \
+  --remote-dir /opt/durlinks-demo \
   --service durlinks-go \
   --health http://127.0.0.1:8789/ \
   --health http://127.0.0.1:8788/
 ```
 
-In PowerShell / cmd drop the `MSYS_NO_PATHCONV=1` prefix; in Git Bash it is mandatory, otherwise MSYS rewrites `/opt/durlinks-go` into `D:/Program Files/.../opt/durlinks-go`.
+In PowerShell / cmd drop the `MSYS_NO_PATHCONV=1` prefix; in Git Bash it is mandatory, otherwise MSYS rewrites `/opt/durlinks-demo` into `D:/Program Files/.../opt/durlinks-demo`.
 
 Script behavior:
 
@@ -54,7 +54,7 @@ Script behavior:
 ## Verification
 
 ```bash
-sha256sum /opt/durlinks-go/durlinks-server                 # must match local dist
+sha256sum /opt/durlinks-demo/durlinks-server               # must match local dist
 systemctl is-active durlinks-go                            # active
 systemctl show -p ActiveEnterTimestamp --value durlinks-go # start time later than the replacement time
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8789/
@@ -67,9 +67,9 @@ Do not skip the last check: **a matching binary hash does not mean the browser r
 ## Rollback
 
 ```bash
-ls -1t /opt/durlinks-go/durlinks-server.bak.* | head -3
-mv -f /opt/durlinks-go/durlinks-server.bak.<timestamp> /opt/durlinks-go/durlinks-server
-chmod 755 /opt/durlinks-go/durlinks-server
+ls -1t /opt/durlinks-demo/durlinks-server.bak.* | head -3
+mv -f /opt/durlinks-demo/durlinks-server.bak.<timestamp> /opt/durlinks-demo/durlinks-server
+chmod 755 /opt/durlinks-demo/durlinks-server
 systemctl restart durlinks-go
 ```
 

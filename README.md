@@ -9,7 +9,11 @@ Durlinks collects links scattered across browser bookmarks, chat history, and Ex
 - Deployment: no runtime dependency; build one binary and run it on Linux or Windows
 - Default admin account: `admin`; the initial password is generated on first start and written to `data/admin-initial-password.txt`
 
-> Version v1.8.29 · Both ports are rendered directly by the Go server (`Web.Mode=go`, `Web.AdminMode=go`); no separate static site is required.
+> Version v1.8.31 · Both ports are rendered directly by the Go server (`Web.Mode=go`, `Web.AdminMode=go`); no separate static site is required.
+>
+> New in v1.8.31: the task center can dispatch its own tasks (paste links + pick a library, defaulting to the default publish library); a finished task has a row-level 导入 button, so the preview is no longer a mandatory step; each row gained a checkbox with select-all and batch import, importing every selected task into its own library.
+>
+> New in v1.8.30: recognition reads the page source first (`<title>`, `description`, `og:*`, keywords, first `<h1>`) and hands it to the model, so a bare domain now yields a real title and summary instead of an empty row. Recognition is a background task: submit and close the dialog, then track it in the new Task Center (next to 发布管理) to preview, edit, delete, or import into a chosen library — the task defaults to the library the import was started from, and the preview reuses the 新建链接 editor.
 >
 > New in v1.8.29: a GitHub link's repository About is fetched before recognition and becomes the summary — also when the model fails, returns nothing, or no LLM is configured at all. A failed recognition now says why, per row (model timeout, unreachable host, bad key, rate limit, quota, upstream 5xx, empty output, invalid JSON, or a proxy's `HTTP 502/504`), each line bounded to 25 s so the proxy cannot cut the answer first. The link-type field is an editable dropdown again, and new link types / groups / platforms are written into the option dictionaries on save. See `docs/VERSION.md` for the full list, including the v1.8.28 review fixes folded into this release.
 

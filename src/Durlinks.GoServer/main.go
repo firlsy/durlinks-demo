@@ -458,6 +458,16 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/admin/import/links", a.handleImportLinks)
 	mux.HandleFunc("POST /api/admin/import/links/parse", a.handleParseLinks)
 
+	// AI recognition tasks (task center): submit, preview, edit, delete, import
+	mux.HandleFunc("GET /api/admin/import/tasks", a.handleListImportTasks)
+	mux.HandleFunc("POST /api/admin/import/tasks", a.handleCreateImportTask)
+	mux.HandleFunc("POST /api/admin/import/tasks/batch-import", a.handleBatchImportTasks)
+	mux.HandleFunc("GET /api/admin/import/tasks/{id}", a.handleGetImportTask)
+	mux.HandleFunc("PUT /api/admin/import/tasks/{id}", a.handleUpdateImportTask)
+	mux.HandleFunc("DELETE /api/admin/import/tasks/{id}", a.handleDeleteImportTask)
+	mux.HandleFunc("POST /api/admin/import/tasks/{id}/retry", a.handleRetryImportTask)
+	mux.HandleFunc("POST /api/admin/import/tasks/{id}/import", a.handleImportImportTask)
+
 	// Publish libraries
 	mux.HandleFunc("GET /api/admin/libraries", a.handleAdminLibraries)
 	mux.HandleFunc("POST /api/admin/libraries", a.handleCreateLibrary)

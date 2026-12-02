@@ -421,6 +421,22 @@ func (d *DB) schemaStatements() []string {
 		"UpdatedAt" %s NOT NULL
 	)`, boolT, text, text, boolT, text, text, text, text, text, boolT, text, ts))...)
 
+	// AI recognition tasks: the pasted text is persisted first and recognized in
+	// the background, so closing the browser never loses a running recognition.
+	out = append(out, stmt(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS "ImportTasks" (
+		"Id" %s,
+		"LibraryId" INTEGER NULL,
+		"Text" %s NOT NULL,
+		"Status" %s NOT NULL,
+		"ItemCount" INTEGER NOT NULL,
+		"DoneCount" INTEGER NOT NULL,
+		"ItemsJson" %s NOT NULL,
+		"Message" %s NOT NULL,
+		"CreatedAt" %s NOT NULL,
+		"UpdatedAt" %s NOT NULL
+	)`, pkf("PK_ImportTasks"), text, text, text, text, ts, ts))...)
+	out = append(out, `CREATE INDEX IF NOT EXISTS "IX_ImportTasks_CreatedAt" ON "ImportTasks" ("CreatedAt")`)
+
 	return out
 }
 
@@ -537,6 +553,9 @@ func (d *DB) migrate() error {
 	if !d.columnExists("LlmConfigs", "RetryOn") {
 		d.execIgnore(`ALTER TABLE "LlmConfigs" ADD COLUMN "RetryOn" TEXT NOT NULL DEFAULT 'empty,rate_limit,server,timeout,network'`)
 	}
+	// A recognition task runs in a goroutine: a task still marked running after a
+	// restart has no worker behind it, so it must not sit in "识别中" forever.
+	d.execIgnore(`UPDATE "ImportTasks" SET "Status" = 'failed', "Message" = '服务重启，识别已中止，可点「重新识别」' WHERE "Status" = 'running'`)
 	d.execIgnore(`UPDATE "LlmConfigs" SET "Name" = '默认配置' WHERE "Name" = ''`)
 	d.execIgnore(`UPDATE "LlmConfigs" SET "ModelsJson" = '["' || "Model" || '"]' WHERE "ModelsJson" = '' AND "Model" <> ''`)
 	return nil

@@ -32,27 +32,38 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 	// A pasted GitHub link is often just a URL: without the repo About the model
 	// cannot tell what the project does and the summary comes back empty or generic.
 	about := a.githubAboutFor(ctx, extractURL(rawText))
-	blurbFromGitHub := func() (string, string) {
-		if about == nil {
-			return "", ""
-		}
-		return githubRepoBlurb(about), "github"
+	// Every other site is described by its own source: <title>, description and
+	// keywords. Reading the page before calling the model is what turns a bare
+	// "https://www.kuakeq.com" into a real title and summary instead of a blank row.
+	var page *pageMeta
+	if about == nil {
+		page = a.pageMetaFor(ctx, rawText)
 	}
-	// A failed model call still knows the repository name and About; returning them
-	// turns "github.com" with no summary into a usable row.
+	blurbFromSource := func() (string, string) {
+		if about != nil {
+			return githubRepoBlurb(about), "github"
+		}
+		return pageMetaBlurb(page), "page"
+	}
+	// A failed model call still knows the repository name / page title and About;
+	// returning them turns "github.com" with no summary into a usable row.
 	failed := func(reason string) linkInfo {
-		summary, from := blurbFromGitHub()
+		summary, from := blurbFromSource()
 		title := ""
 		if about != nil {
 			title = about.RepoName()
+		} else if page != nil {
+			title = page.Title
 		}
 		return linkInfo{Title: title, Summary: summary, SummaryFrom: from, Reason: reason}
 	}
 	schema := `{"title":"标题","linkType":"下载直链|普通网址|网盘|磁力","groupName":"分类","platform":"平台(Windows/Android/iOS/Mac/Linux/Web/跨平台等,不确定留空)","tags":["标签1","标签2"],"summary":"一句话摘要"}`
 	prompt := "你是链接信息整理助手。根据下面的文本，输出 JSON（只输出 JSON，不要解释）：\n" +
-		schema + "\n" + githubAboutContext(about) + "\n文本：\n" + rawText +
+		schema + "\n" + githubAboutContext(about) + pageMetaContext(page) + "\n文本：\n" + rawText +
 		"\n规则：无法确定的字段留空字符串，tags 最多 5 个。若文本里没有任何可判断信息，title 用 URL 域名。" +
-		"提供了 GitHub 仓库信息时，summary 必须优先采用其中的 About（可译成中文），不得写「无法确认」「未知」。"
+		"提供了 GitHub 仓库信息时，summary 必须优先采用其中的 About（可译成中文），不得写「无法确认」「未知」。" +
+		"提供了网页源码信息时，title 必须优先采用页面标题（去掉站点后缀），summary 必须采用页面简介（可浓缩成一句话），" +
+		"并据此推断 linkType、groupName 与 tags；不得写「无法确认」「未知」「无法获取内容」。"
 
 	text, err := a.callChat(ctx, cfg, "你是信息抽取助手，只输出合法 JSON。", prompt, 700)
 	if err != nil {
@@ -85,6 +96,18 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 	if about != nil && (out.Summary == "" || weakSummary(out.Summary)) {
 		out.Summary = githubRepoBlurb(about)
 		out.SummaryFrom = "github"
+	}
+	// The model occasionally answers "无法确认/未知" when it only had a domain.
+	// The page's own description is authoritative there, so prefer it.
+	if page != nil && (out.Summary == "" || weakSummary(out.Summary)) {
+		if b := pageMetaBlurb(page); b != "" {
+			out.Summary = b
+			out.SummaryFrom = "page"
+		}
+	}
+	// A bare domain ("kuakeq.com") is not a title when the page declares one.
+	if page != nil && page.Title != "" && weakTitle(out.Title, rawText) {
+		out.Title = page.Title
 	}
 	seen := map[string]bool{}
 	for _, t := range parsed.Tags {
@@ -190,7 +213,7 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 			// Bound each line: the reverse proxy in front drops the connection at
 			// ~30s, so an unbounded call would surface as a bare proxy error with
 			// no reason at all. Timing out here still lets the reason travel back.
-			ctx, cancel := context.WithTimeout(r.Context(), llmRecognizeTimeout)
+			ctx, cancel := context.WithTimeout(r.Context(), recognizeBudget)
 			defer cancel()
 			results[i] = a.recognizeLink(ctx, cfg, cleaned[i])
 		}(i)

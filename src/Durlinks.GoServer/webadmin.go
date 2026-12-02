@@ -49,6 +49,7 @@ var adminTemplate = template.Must(template.New("admin.html").Funcs(template.Func
 var navTitles = map[string]string{
 	"dashboard":   "数据看板",
 	"publish":     "发布管理",
+	"tasks":       "任务中心",
 	"submissions": "投稿管理",
 	"categories":  "分组管理",
 	"users":       "用户管理",
@@ -106,6 +107,14 @@ type adminData struct {
 	SubNext     int
 	SubSize     int
 	SubPageNums []int
+
+	// Recognition task center: the sidebar badge counts tasks still waiting to be
+	// imported (running/ready), so a submitted task is not forgotten.
+	TaskCount int
+	TaskOpen  int
+	// DefaultLibID is where tasks dispatched from the task center land
+	// (the same "default library" the import dialog falls back to).
+	DefaultLibID int
 
 	Q         string
 	Src       string
@@ -343,7 +352,31 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Open recognition tasks (running / waiting to import) drive the sidebar badge.
+	// A failure here must not break page rendering, so the error is swallowed.
+	_ = a.db.sql.QueryRow(`SELECT COUNT(*) FROM "ImportTasks" WHERE "Status" IN ('running','ready')`).Scan(&data.TaskOpen)
+
 	switch view {
+	case "tasks":
+		// Task rows are rendered by admin.js (they poll while recognition runs);
+		// the page only needs the library list for the import target selector and
+		// the category dictionaries for the reused 新建链接 editor.
+		if libs, err := a.queryLibrariesForExport(); err == nil {
+			data.Libs = libs
+		}
+		if id, err := a.db.resolveLibraryID(nil); err == nil && id != nil {
+			data.DefaultLibID = *id
+		} else if len(data.Libs) > 0 {
+			data.DefaultLibID = data.Libs[0].ID
+		}
+		if cats, err := a.categoryOptions(); err == nil {
+			data.Cats = cats
+		}
+		if err := a.db.sql.QueryRow(`SELECT COUNT(*) FROM "ImportTasks"`).Scan(&data.TaskCount); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+
 	case "submissions":
 		data.SubState = submissionStateParam(qs.Get("state"))
 		data.SubPage = page
