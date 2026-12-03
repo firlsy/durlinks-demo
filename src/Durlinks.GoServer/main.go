@@ -19,6 +19,10 @@ type ctxKey int
 
 const claimsKey ctxKey = 1
 
+// AppVersion is the release number: `durlinks-server --version` prints it and the admin
+// console footer shows the same string. Bump it together with docs/VERSION.md.
+const AppVersion = "1.8.33"
+
 type App struct {
 	db           *DB
 	auth         *Auth
@@ -75,10 +79,16 @@ func claimsFrom(r *http.Request) *JWTClaims {
 
 func main() {
 	var (
-		configPath = flag.String("config", "", "配置文件路径（默认先找 appsettings.json，再找 config.json）")
-		baseDir    = flag.String("base", "", "基准目录（静态站与数据库相对路径的根，默认可执行文件目录）")
+		configPath  = flag.String("config", "", "配置文件路径（默认先找 appsettings.json，再找 config.json）")
+		baseDir     = flag.String("base", "", "基准目录（静态站与数据库相对路径的根，默认可执行文件目录）")
+		showVersion = flag.Bool("version", false, "显示版本号后退出")
 	)
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Println("durlinks-server " + AppVersion)
+		return
+	}
 
 	enableUTF8Console()
 

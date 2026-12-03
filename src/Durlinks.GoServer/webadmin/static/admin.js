@@ -2302,7 +2302,7 @@
           if (pg0) pg0.style.display = 'none';
           return;
         }
-        var html = '<div class="table-scroll"><table class="grid sub-grid sub-batch"><colgroup>' +
+        var html = '<div class="table-scroll"><table class="grid sub-batch"><colgroup>' +
           '<col style="width:9%"><col style="width:11%"><col style="width:13%"><col style="width:7%">' +
           '<col style="width:26%"><col style="width:11%"><col style="width:9%"><col style="width:14%"></colgroup>' +
           '<thead><tr><th>投稿ID</th><th>提交时间</th><th>提交 IP</th><th>条数</th><th>内容</th>' +
@@ -2462,7 +2462,7 @@
           statBox.innerHTML = '<div class="sub-empty">' + (onlyWhite ? '还没有白名单 IP 的投稿记录。' : '还没有投稿记录。') + '</div>';
           return;
         }
-        var h = '<div class="table-scroll"><table class="grid sub-grid"><colgroup>' +
+        var h = '<div class="table-scroll"><table class="grid sub-batch"><colgroup>' +
           '<col style="width:5%"><col style="width:26%"><col style="width:12%"><col style="width:10%">' +
           '<col style="width:10%"><col style="width:15%"><col style="width:22%"></colgroup>' +
           '<thead><tr><th>#</th><th>IP</th><th>投稿次数</th><th>链接条数</th><th>标记</th><th>最近提交</th><th>备注</th></tr></thead><tbody>';

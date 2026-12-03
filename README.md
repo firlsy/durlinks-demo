@@ -9,7 +9,11 @@ Durlinks collects links scattered across browser bookmarks, chat history, and Ex
 - Deployment: no runtime dependency; build one binary and run it on Linux or Windows
 - Default admin account: `admin`; the initial password is generated on first start and written to `data/admin-initial-password.txt`
 
-> Version v1.8.31 · Both ports are rendered directly by the Go server (`Web.Mode=go`, `Web.AdminMode=go`); no separate static site is required.
+> Version v1.8.33 · Both ports are rendered directly by the Go server (`Web.Mode=go`, `Web.AdminMode=go`); no separate static site is required.
+>
+> New in v1.8.33: the submission ID is no longer the sequential `S000123` but `S{YYYYMMDD}` + 4 random digits (e.g. `S202612031842`), minted at submit time and stored in `Submissions."Code"`, so it no longer reveals how many submissions the site receives; legacy batches are backfilled once from their own `CreatedAt` and existing codes are never rewritten. The binary now reports its version: `durlinks-server --version` (same constant as the console footer badge).
+>
+> New in v1.8.32: links behind a security-verification / anti-bot page (Cloudflare, "安全验证", captcha) are no longer recognized from the challenge itself — the page is dropped and the model describes the site's purpose from its own knowledge (`summaryFrom=ai`); any echoed verification wording is scrubbed before storing (domain-title fallback, empty summary), and the no-LLM task path skips verification pages as well. Fields and the import flow are unchanged. Also fixed the 投稿管理 tables: the stats cards' `display:grid` style leaked into the submission-batch / IP-stats tables and squeezed the content column to one character per line; the tables now use a dedicated `sub-batch` class.
 >
 > New in v1.8.31: the task center can dispatch its own tasks (paste links + pick a library, defaulting to the default publish library); a finished task has a row-level 导入 button, so the preview is no longer a mandatory step; each row gained a checkbox with select-all and batch import, importing every selected task into its own library.
 >

@@ -31,6 +31,71 @@ func (m *pageMeta) usable() bool {
 	return m != nil && (m.Title != "" || m.Description != "" || m.Keywords != "" || m.Heading != "")
 }
 
+// verificationStrongPhrases mark an anti-bot / security-check page wherever they
+// appear: a page titled "安全验证" is not the site's real content, and feeding
+// it to the model produces rows that describe the challenge instead of the site.
+var verificationStrongPhrases = []string{
+	"安全验证", "安全检测", "安全检查", "安全确认", "人机验证", "访问验证",
+	"滑动验证", "风险验证", "异常验证", "环境异常", "完成验证",
+	"just a moment", "attention required", "checking your browser",
+	"checking if the site connection is secure", "verify you are human",
+	"verify you're human", "verification successful", "one more step",
+	"are you a robot", "请稍候", "正在验证", "访问受限",
+}
+
+// verificationVendorPhrases only count in the short fields (title / site name /
+// heading): a long description mentioning Cloudflare can be a normal article,
+// but a title reading "Cloudflare" or "验证码" is a challenge page.
+var verificationVendorPhrases = []string{
+	"cloudflare", "ddos-guard", "incapsula", "sucuri", "perimeterx",
+	"datadome", "akamai", "imperva", "阿里云盾", "瑞数", "腾讯防水墙",
+	"验证码", "captcha",
+}
+
+// isSecurityVerification reports a page that is an anti-bot challenge rather
+// than the site's own content (Cloudflare interstitial, WAF block, captcha).
+// Callers must drop such pages: the model has nothing real to read there.
+func (m *pageMeta) isSecurityVerification() bool {
+	if m == nil {
+		return false
+	}
+	short := strings.ToLower(m.Title + " " + m.SiteName + " " + m.Heading)
+	all := short + " " + strings.ToLower(m.Description+" "+m.Keywords)
+	for _, p := range verificationStrongPhrases {
+		if strings.Contains(all, p) {
+			return true
+		}
+	}
+	for _, p := range verificationVendorPhrases {
+		if strings.Contains(short, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// looksLikeVerificationText reports text that describes an anti-bot challenge
+// rather than real site content. Model output fields are short, so both phrase
+// sets apply anywhere in the text; used to keep stored rows clean even when
+// the model answers with the verification page's own wording.
+func looksLikeVerificationText(s string) bool {
+	if s == "" {
+		return false
+	}
+	l := strings.ToLower(s)
+	for _, p := range verificationStrongPhrases {
+		if strings.Contains(l, p) {
+			return true
+		}
+	}
+	for _, p := range verificationVendorPhrases {
+		if strings.Contains(l, p) {
+			return true
+		}
+	}
+	return false
+}
+
 var (
 	pageTitleRe    = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 	pageMetaTagRe  = regexp.MustCompile(`(?is)<meta\s+[^>]*>`)

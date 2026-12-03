@@ -882,23 +882,26 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; -webkit-
   opacity: .78;
 }
 
-.sub-grid { table-layout: fixed; min-width: 920px; }
+/* 投稿批次 / IP 统计表格专用：类名必须与统计卡片的 .sub-grid（display:grid）
+   区分开，否则 display:grid 会把 <table> 变成网格容器，整表布局被破坏
+   （内容列被压成一个字符宽、URL 逐字竖排）。 */
+.sub-batch { display: table; table-layout: fixed; min-width: 920px; }
 
-.sub-grid th,
-.sub-grid td {
+.sub-batch th,
+.sub-batch td {
   padding: 11px 10px;
   vertical-align: top;
   white-space: normal;
   overflow-wrap: anywhere;
 }
 
-.sub-grid th { white-space: nowrap; }
+.sub-batch th { white-space: nowrap; }
 
-.sub-grid td.nowrap { white-space: nowrap; }
+.sub-batch td.nowrap { white-space: nowrap; }
 
-.sub-grid .row-actions { white-space: nowrap; }
+.sub-batch .row-actions { white-space: nowrap; }
 
-.sub-grid .row-actions button { white-space: nowrap; }
+.sub-batch .row-actions button { white-space: nowrap; }
 
 .sub-title {
   font-size: 12.5px;

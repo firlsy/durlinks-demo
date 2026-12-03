@@ -37,6 +37,9 @@ var adminTemplate = template.Must(template.New("admin.html").Funcs(template.Func
 	"isSub": func(s ImportSource) bool { return s == ImportSubmission },
 	"join":  strings.Join,
 	"sub":   func(a, b int) int { return a - b },
+	// ver renders the console footer version from the single AppVersion constant, so the
+	// badge cannot drift away from what `durlinks-server --version` reports.
+	"ver": func() string { return AppVersion },
 	// yyyy-MM-dd
 	"date": func(v string) string {
 		if len(v) >= 10 {

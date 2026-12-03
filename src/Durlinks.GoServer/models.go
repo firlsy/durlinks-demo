@@ -508,7 +508,7 @@ type IPStat struct {
 // SubmissionBatchDto is one row of the admin batch list.
 type SubmissionBatchDto struct {
 	ID          int    `json:"id"`
-	Code        string `json:"code"` // #000123; the UI shows this uniformly
+	Code        string `json:"code"` // S202612030042 (S + submission date + 4 random digits); the UI shows this uniformly
 	IP          string `json:"ip"`
 	ItemCount   int    `json:"itemCount"`
 	Status      int    `json:"status"`

@@ -298,7 +298,7 @@ func (a *App) handleTestNotify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	text := renderNotify(cfg.Template, notifyPayload{
-		Code: "S000000", IP: "127.0.0.1", Count: 1, Library: "测试发布库",
+		Code: "S202612030042", IP: "127.0.0.1", Count: 1, Library: "测试发布库",
 		Items: []string{"1. 这是一条测试投稿 https://example.com/test"}, At: time.Now(),
 	})
 	if errs := a.dispatchNotify(text); len(errs) > 0 {

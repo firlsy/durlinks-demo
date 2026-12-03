@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -101,21 +102,53 @@ func advisoryLockKey(ip string) int64 {
 	return int64(crc32.ChecksumIEEE([]byte(ip)))
 }
 
-// createSubmission writes one submission batch record and returns the batch number (submission ID).
-func (a *App) createSubmission(tx *sql.Tx, ip, ua string, libID, count int, content string) (int, error) {
+// createSubmission writes one submission batch record and returns the batch number and the
+// UI-facing code (S{YYYYMMDD}+4 random digits) that was stored with it.
+func (a *App) createSubmission(tx *sql.Tx, ip, ua string, libID, count int, content string) (int, string, error) {
 	created := a.db.now()
+	at := scanTime(created)
+	if at.IsZero() {
+		at = time.Now()
+	}
+	// The 4-digit tail has only 10000 values per day, so a code can already be taken. Check
+	// inside the transaction and pick another instead of letting the unique index reject the
+	// insert: a rejected INSERT would abort the surrounding transaction on PostgreSQL.
+	for attempt := 0; attempt < 8; attempt++ {
+		code, err := newSubmissionCode(at)
+		if err != nil {
+			return 0, "", err
+		}
+		var taken int
+		if err := tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Submissions" WHERE "Code" = ?`), code).Scan(&taken); err != nil {
+			return 0, "", err
+		}
+		if taken > 0 {
+			continue
+		}
+		id, err := a.insertSubmissionQ(tx, ip, ua, libID, count, content, created, code)
+		if err != nil {
+			return 0, "", err
+		}
+		return id, code, nil
+	}
+	return 0, "", fmt.Errorf("投稿编号生成失败：当日可用的随机编号已用尽")
+}
+
+// insertSubmissionQ inserts the batch row; split out so createSubmission can retry code
+// generation without duplicating the dialect-specific INSERT.
+func (a *App) insertSubmissionQ(tx *sql.Tx, ip, ua string, libID, count int, content string, created any, code string) (int, error) {
 	if a.db.pg {
 		var id int
 		err := tx.QueryRow(a.db.Rebind(`INSERT INTO "Submissions"
-			("Ip","UserAgent","LibraryId","ItemCount","Status","Content","CreatedAt")
-			VALUES (?,?,?,?,?,?,?) RETURNING "Id"`),
-			ip, ua, libID, count, BatchPending, content, created).Scan(&id)
+			("Code","Ip","UserAgent","LibraryId","ItemCount","Status","Content","CreatedAt")
+			VALUES (?,?,?,?,?,?,?,?) RETURNING "Id"`),
+			code, ip, ua, libID, count, BatchPending, content, created).Scan(&id)
 		return id, err
 	}
 	res, err := tx.Exec(a.db.Rebind(`INSERT INTO "Submissions"
-		("Ip","UserAgent","LibraryId","ItemCount","Status","Content","CreatedAt")
-		VALUES (?,?,?,?,?,?,?)`),
-		ip, ua, libID, count, BatchPending, content, created)
+		("Code","Ip","UserAgent","LibraryId","ItemCount","Status","Content","CreatedAt")
+		VALUES (?,?,?,?,?,?,?,?)`),
+		code, ip, ua, libID, count, BatchPending, content, created)
 	if err != nil {
 		return 0, err
 	}
@@ -123,12 +156,34 @@ func (a *App) createSubmission(tx *sql.Tx, ip, ua string, libID, count int, cont
 	return int(id), err
 }
 
-// submissionCode formats the batch number as the UI-displayed submission ID: S000123.
-func submissionCode(id int) string {
+// newSubmissionCode mints the UI-facing submission ID: S + submission date + 4 random digits,
+// e.g. S202612031842. Random rather than sequential so the ID no longer leaks how many
+// submissions the site receives. The date part uses local time (the admin console's day).
+func newSubmissionCode(at time.Time) (string, error) {
+	var buf [2]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	n := (int(buf[0])<<8 | int(buf[1])) % 10000
+	return fmt.Sprintf("S%s%04d", at.Local().Format("20060102"), n), nil
+}
+
+// legacySubmissionCode is the pre-v1.8.33 sequential format, kept only as a fallback for
+// batches stored before the "Code" column existed.
+func legacySubmissionCode(id int) string {
 	if id <= 0 {
 		return ""
 	}
 	return fmt.Sprintf("S%06d", id)
+}
+
+// batchCode prefers the stored code; the legacy format only applies to rows the startup
+// backfill could not reach.
+func batchCode(id int, code string) string {
+	if code = strings.TrimSpace(code); code != "" {
+		return code
+	}
+	return legacySubmissionCode(id)
 }
 
 func batchStatusLabel(s int) string {
@@ -206,7 +261,7 @@ func (a *App) querySubmissionBatches(state, page, size int) ([]SubmissionBatchDt
 	// The title preview uses one correlated subquery: the previous version queried Links
 	// once per paged row — 83k links and 20 rows per page meant 20 extra queries (N+1).
 	// IX_Links_SubmissionId already exists; the subquery fetches one row via the index.
-	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT s."Id",s."Ip",s."ItemCount",s."Status",COALESCE(s."LibraryId",0),s."CreatedAt",
+	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT s."Id",COALESCE(s."Code",''),s."Ip",s."ItemCount",s."Status",COALESCE(s."LibraryId",0),s."CreatedAt",
 		COALESCE(lib."Name",''),
 		(SELECT fl."Title" FROM "Links" fl WHERE fl."SubmissionId" = s."Id" AND fl."IsDeleted" = `+a.db.False()+`
 		 ORDER BY fl."Id" LIMIT 1)
@@ -219,15 +274,16 @@ func (a *App) querySubmissionBatches(state, page, size int) ([]SubmissionBatchDt
 	for rows.Next() {
 		var (
 			b       SubmissionBatchDto
+			code    string
 			libID   int
 			created any
 		)
 		var preview sql.NullString
-		if err := rows.Scan(&b.ID, &b.IP, &b.ItemCount, &b.Status, &libID, &created, &b.LibraryName, &preview); err != nil {
+		if err := rows.Scan(&b.ID, &code, &b.IP, &b.ItemCount, &b.Status, &libID, &created, &b.LibraryName, &preview); err != nil {
 			return nil, 0, err
 		}
 		b.Preview = preview.String
-		b.Code = submissionCode(b.ID)
+		b.Code = batchCode(b.ID, code)
 		b.StatusLabel = batchStatusLabel(b.Status)
 		b.CreatedAt = shortTime(created)
 		out = append(out, b)
@@ -242,20 +298,21 @@ func (a *App) querySubmissionBatches(state, page, size int) ([]SubmissionBatchDt
 func (a *App) getSubmissionDetail(id int) (*SubmissionBatchDetail, error) {
 	var (
 		b       SubmissionBatchDto
+		code    string
 		libID   int
 		created any
 	)
-	err := a.db.sql.QueryRow(a.db.Rebind(`SELECT s."Id",s."Ip",s."ItemCount",s."Status",COALESCE(s."LibraryId",0),s."CreatedAt",
+	err := a.db.sql.QueryRow(a.db.Rebind(`SELECT s."Id",COALESCE(s."Code",''),s."Ip",s."ItemCount",s."Status",COALESCE(s."LibraryId",0),s."CreatedAt",
 		COALESCE(lib."Name",'')
 		FROM "Submissions" s LEFT JOIN "PublishLibraries" lib ON lib."Id" = s."LibraryId"
-		WHERE s."Id" = ?`), id).Scan(&b.ID, &b.IP, &b.ItemCount, &b.Status, &libID, &created, &b.LibraryName)
+		WHERE s."Id" = ?`), id).Scan(&b.ID, &code, &b.IP, &b.ItemCount, &b.Status, &libID, &created, &b.LibraryName)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	b.Code = submissionCode(b.ID)
+	b.Code = batchCode(b.ID, code)
 	b.StatusLabel = batchStatusLabel(b.Status)
 	b.CreatedAt = shortTime(created)
 

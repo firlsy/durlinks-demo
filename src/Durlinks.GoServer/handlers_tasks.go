@@ -291,7 +291,9 @@ func (a *App) recognizeTaskLine(ctx context.Context, cfg *LlmConfig, line string
 		applyLinkInfo(&item, info)
 		return item
 	}
-	if meta := a.pageMetaFor(ctx, line); meta != nil {
+	// A security-verification page ("安全验证" / "Just a moment…") is not site
+	// content; using it would write the challenge into the title/summary.
+	if meta := a.pageMetaFor(ctx, line); meta != nil && !meta.isSecurityVerification() {
 		if meta.Title != "" {
 			item.Title = meta.Title
 		}

@@ -36,8 +36,19 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 	// keywords. Reading the page before calling the model is what turns a bare
 	// "https://www.kuakeq.com" into a real title and summary instead of a blank row.
 	var page *pageMeta
+	verificationBlocked := false
 	if about == nil {
 		page = a.pageMetaFor(ctx, rawText)
+		if page.isSecurityVerification() {
+			// The fetched "page" is an anti-bot challenge (Cloudflare 拦截、
+			// 验证码页): its title/summary would teach the model to describe
+			// the verification instead of the site — the screenshot case where
+			// the title came back as "安全验证". Drop the page and let the model
+			// answer from its own knowledge of what the site does.
+			a.logf("页面触发安全验证，改用 AI 站点知识识别：%s", extractURL(rawText))
+			page = nil
+			verificationBlocked = true
+		}
 	}
 	blurbFromSource := func() (string, string) {
 		if about != nil {
@@ -64,6 +75,14 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 		"提供了 GitHub 仓库信息时，summary 必须优先采用其中的 About（可译成中文），不得写「无法确认」「未知」。" +
 		"提供了网页源码信息时，title 必须优先采用页面标题（去掉站点后缀），summary 必须采用页面简介（可浓缩成一句话），" +
 		"并据此推断 linkType、groupName 与 tags；不得写「无法确认」「未知」「无法获取内容」。"
+	if verificationBlocked {
+		// No page source exists here, so the model must rely on what it already
+		// knows about the site; the wording "用途/功能" keeps the answer about
+		// the site itself instead of the unreachable page.
+		prompt += "该链接的页面启用了安全验证/反爬，无法提供网页源码信息。请根据你对该网站的了解说明它的用途/功能：" +
+			"认识这个站点时必须给出真实的 title 与 summary；确实不了解时 title 用 URL 域名、其余字段留空，" +
+			"不得编造细节，也不得把 title/summary 写成「安全验证」「验证码」这类验证页内容。"
+	}
 
 	text, err := a.callChat(ctx, cfg, "你是信息抽取助手，只输出合法 JSON。", prompt, 700)
 	if err != nil {
@@ -108,6 +127,20 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 	// A bare domain ("kuakeq.com") is not a title when the page declares one.
 	if page != nil && page.Title != "" && weakTitle(out.Title, rawText) {
 		out.Title = page.Title
+	}
+	// Even with the challenge page dropped, the model can still echo it
+	// ("安全验证" as the title). That wording must never reach a stored row:
+	// fall back to the domain title / empty summary instead.
+	if verificationBlocked {
+		if looksLikeVerificationText(out.Title) {
+			out.Title = ""
+		}
+		if looksLikeVerificationText(out.Summary) {
+			out.Summary = ""
+		}
+		if out.Summary != "" {
+			out.SummaryFrom = "ai" // 站点用途来自模型自身知识，而非页面抓取
+		}
 	}
 	seen := map[string]bool{}
 	for _, t := range parsed.Tags {

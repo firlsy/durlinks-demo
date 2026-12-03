@@ -510,18 +510,22 @@ func githubRepoBlurb(about *githubAbout) string {
 }
 
 // weakSummary reports summaries that carry no information: refusals, "unknown",
-// or a sentence too short to describe anything.
+// a sentence too short to describe anything, or text that merely describes a
+// security-verification page (which is anti-bot chrome, not site content).
 func weakSummary(s string) bool {
 	s = strings.TrimSpace(s)
 	if utf8.RuneCountInString(s) < 6 {
 		return true
 	}
+	l := strings.ToLower(s)
 	for _, w := range []string{
 		"无法确认", "无法识别", "无法确定", "无法判断", "无法获取", "无法访问",
 		"未知", "不清楚", "暂无信息", "没有足够", "信息不足", "无法得知",
 		"这是一个github项目", "这是一个开源项目", "一个github仓库", "github上的项目",
+		"安全验证", "安全检测", "人机验证", "验证码",
+		"just a moment", "checking your browser", "verify you are human",
 	} {
-		if strings.Contains(s, w) {
+		if strings.Contains(l, w) {
 			return true
 		}
 	}

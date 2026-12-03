@@ -55,6 +55,7 @@ Script behavior:
 
 ```bash
 sha256sum /opt/durlinks-demo/durlinks-server               # must match local dist
+/opt/durlinks-demo/durlinks-server --version               # expected release, e.g. durlinks-server 1.8.33
 systemctl is-active durlinks-go                            # active
 systemctl show -p ActiveEnterTimestamp --value durlinks-go # start time later than the replacement time
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8789/

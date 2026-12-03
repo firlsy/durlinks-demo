@@ -143,6 +143,13 @@ var timeLayouts = []string{
 	"2006-01-02 15:04:05.9999999",
 	"2006-01-02 15:04:05",
 	"2006-01-02T15:04:05",
+	// Bound as a time.Time instead of a string, the SQLite driver falls back to Go's default
+	// "2006-01-02 15:04:05 -0700 MST" form (and an RFC3339-ish variant with a numeric
+	// offset); neither is matched by the layouts above.
+	"2006-01-02 15:04:05.999999999 -0700 MST",
+	"2006-01-02 15:04:05 -0700 MST",
+	"2006-01-02 15:04:05.999999999Z07:00",
+	"2006-01-02 15:04:05Z07:00",
 	"2006-01-02",
 }
 
@@ -379,8 +386,11 @@ func (d *DB) schemaStatements() []string {
 	)`, pkf("PK_LlmConfigs"), text, text, text, text, text, text, text, text, boolT, boolT, ts))...)
 
 	// Submission batches: one submission creates one batch number with 1-10 links attached.
+	// "Code" is the UI-facing submission ID (S{YYYYMMDD}+4 random digits); it is stored rather
+	// than derived from "Id" so the display no longer reveals how many submissions came in.
 	out = append(out, stmt(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS "Submissions" (
 		"Id" %s,
+		"Code" %s NOT NULL DEFAULT '',
 		"Ip" %s NOT NULL,
 		"UserAgent" %s NOT NULL,
 		"LibraryId" INTEGER NULL,
@@ -388,9 +398,11 @@ func (d *DB) schemaStatements() []string {
 		"Status" INTEGER NOT NULL DEFAULT 0,
 		"Content" %s NOT NULL,
 		"CreatedAt" %s NOT NULL
-	)`, pkf("PK_Submissions"), text, text, text, ts))...)
+	)`, pkf("PK_Submissions"), text, text, text, text, ts))...)
 	out = append(out, `CREATE INDEX IF NOT EXISTS "IX_Submissions_Ip" ON "Submissions" ("Ip")`)
 	out = append(out, `CREATE INDEX IF NOT EXISTS "IX_Submissions_CreatedAt" ON "Submissions" ("CreatedAt")`)
+	// IX_Submissions_Code is created in migrate(), after legacy rows are backfilled: on an old
+	// database every row starts with Code='' and a unique index would reject the duplicates.
 
 	// Submission IP rules: Kind 1=whitelist (exempt from the hourly limit), 2=blacklist (rejected outright)
 	out = append(out, stmt(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS "SubmitIpRules" (
@@ -521,6 +533,17 @@ func (d *DB) migrate() error {
 	// versions created them with manual import (0); correct idempotently by batch number
 	// so the source badge in the list displays properly.
 	d.execIgnore(`UPDATE "Links" SET "ImportSource" = 2 WHERE "ImportSource" = 0 AND "SubmissionId" IS NOT NULL`)
+	// Submission code (UI-facing ID): added after the sequential format, so legacy batches get
+	// one minted from their own CreatedAt. Runs before the unique index below.
+	if !d.columnExists("Submissions", "Code") {
+		d.execIgnore(`ALTER TABLE "Submissions" ADD COLUMN "Code" TEXT NOT NULL DEFAULT ''`)
+	}
+	if err := d.backfillSubmissionCodes(); err != nil {
+		return err
+	}
+	// Partial index: legacy rows the backfill skipped (and fixtures that insert batches
+	// directly) may keep an empty code, and those must not collide with each other.
+	d.execIgnore(`CREATE UNIQUE INDEX IF NOT EXISTS "IX_Submissions_Code" ON "Submissions" ("Code") WHERE "Code" <> ''`)
 	// Tags written by users during submission are staged here; tags and associations are
 	// only created after approval, so unapproved/rejected submissions cannot flood the
 	// category tables with junk tags.
@@ -558,6 +581,64 @@ func (d *DB) migrate() error {
 	d.execIgnore(`UPDATE "ImportTasks" SET "Status" = 'failed', "Message" = '服务重启，识别已中止，可点「重新识别」' WHERE "Status" = 'running'`)
 	d.execIgnore(`UPDATE "LlmConfigs" SET "Name" = '默认配置' WHERE "Name" = ''`)
 	d.execIgnore(`UPDATE "LlmConfigs" SET "ModelsJson" = '["' || "Model" || '"]' WHERE "ModelsJson" = '' AND "Model" <> ''`)
+	return nil
+}
+
+// backfillSubmissionCodes mints a code for batches created before the "Code" column existed.
+// The date part comes from CreatedAt, so a historical batch still reads as submitted on its
+// own day; the code is written once and never regenerated, keeping IDs printed in earlier
+// notification messages valid. Idempotent: rows that already have a code are skipped.
+func (d *DB) backfillSubmissionCodes() error {
+	rows, err := d.sql.Query(`SELECT "Id", "CreatedAt" FROM "Submissions" WHERE COALESCE("Code",'') = '' ORDER BY "Id"`)
+	if err != nil {
+		return err
+	}
+	type legacyBatch struct {
+		id int
+		at any
+	}
+	legacy := []legacyBatch{}
+	for rows.Next() {
+		var it legacyBatch
+		if err := rows.Scan(&it.id, &it.at); err != nil {
+			rows.Close()
+			return err
+		}
+		legacy = append(legacy, it)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, it := range legacy {
+		at := scanTime(it.at)
+		if at.IsZero() {
+			at = time.Now()
+		}
+		// On SQLite a duplicate UPDATE is retried with a fresh code; on PostgreSQL the unique
+		// index is not yet in place here, so this is a plain best-effort write.
+		var lastErr error
+		for attempt := 0; attempt < 8; attempt++ {
+			code, err := newSubmissionCode(at)
+			if err != nil {
+				return err
+			}
+			var taken int
+			if err := d.sql.QueryRow(d.Rebind(`SELECT COUNT(*) FROM "Submissions" WHERE "Code" = ?`), code).Scan(&taken); err != nil {
+				return err
+			}
+			if taken > 0 {
+				continue
+			}
+			_, lastErr = d.sql.Exec(d.Rebind(`UPDATE "Submissions" SET "Code" = ? WHERE "Id" = ?`), code, it.id)
+			if lastErr == nil {
+				break
+			}
+		}
+		if lastErr != nil {
+			return lastErr
+		}
+	}
 	return nil
 }
 

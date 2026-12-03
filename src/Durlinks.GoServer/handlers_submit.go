@@ -508,7 +508,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 	// and storing mojibake.
 	snapshot, _ := json.Marshal(items)
 	snapshot = truncateUTF8(snapshot, 32<<10)
-	submitID, err := a.createSubmission(tx, ip, r.UserAgent(), libID, len(ready), string(snapshot))
+	submitID, submitCode, err := a.createSubmission(tx, ip, r.UserAgent(), libID, len(ready), string(snapshot))
 	if err != nil {
 		writeInternalErr(w, err)
 		return
@@ -543,7 +543,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	a.logf("收到投稿 %s：%d 条（%s）", submissionCode(submitID), len(createdIDs), ip)
+	a.logf("收到投稿 %s：%d 条（%s）", submitCode, len(createdIDs), ip)
 
 	// Notification content: one line per item, with group/platform, for at-a-glance triage on a phone.
 	lines := make([]string, 0, len(ready))
@@ -558,12 +558,12 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		lines = append(lines, line)
 	}
 	a.notifySubmission(notifyPayload{
-		Code: submissionCode(submitID), IP: ip, Count: len(ready),
+		Code: submitCode, IP: ip, Count: len(ready),
 		Library: libName, Items: lines, At: time.Now(),
 	})
 
 	writeOK(w, map[string]any{
-		"id": submitID, "code": submissionCode(submitID), "pending": true,
+		"id": submitID, "code": submitCode, "pending": true,
 		"accepted": len(ready), "skipped": skipped, "ids": createdIDs,
 	})
 }

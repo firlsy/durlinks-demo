@@ -1,6 +1,21 @@
 # Versioning Policy
 
-## Current version: v1.8.31
+## Current version: v1.8.33
+
+> v1.8.33:
+> ① The submission ID is no longer the sequential `S000123`: each batch now gets `S{YYYYMMDD}` + 4 random digits (e.g. `S202612031842`), minted at submit time and stored in the new `Submissions."Code"` column, so the ID no longer reveals how many submissions the site receives. Codes are stable across views/notifications and carry a partial unique index (`WHERE "Code" <> ''`), so two batches cannot share one.
+> ② Legacy batches are backfilled once on startup (`backfillSubmissionCodes`): the date part comes from their own `CreatedAt`, so an old submission still reads as submitted on its own day; a batch is written once and never regenerated, keeping IDs quoted in earlier notification messages valid. Rows the backfill could not reach fall back to the old `S%06d` format.
+> ③ Code collisions are resolved before insert (`SELECT` check + up to 8 attempts) rather than by letting the unique index reject the INSERT: on PostgreSQL a rejected statement would abort the whole submit transaction.
+> ④ The binary reports its version: `durlinks-server --version` prints `durlinks-server 1.8.33`, driven by the new `AppVersion` constant. The admin console footer badge now renders the same constant through a template func, so the two can no longer drift apart.
+> ⑤ Covered by `submission_code_test.go`: the `S{YYYYMMDD}xxxx` shape, the random (non-sequential) tail, and the legacy fallback.
+
+> v1.8.32:
+> ① Recognition detects security-verification / anti-bot pages (Cloudflare "Just a moment…", "安全验证", captcha / WAF interstitials) and never feeds the challenge to the model as if it were the site's content. The page is dropped and the prompt asks the model to describe the site's purpose from its own knowledge; the row keeps the normal fields with `summaryFrom=ai`, so editing and import work unchanged.
+> ② Even when the model still echoes the challenge wording, it is scrubbed before storing: a verification title falls back to the domain, a verification summary is dropped. `weakSummary` also treats verification phrases as non-informative, so such summaries trigger the existing fallbacks instead of being imported.
+> ③ The no-LLM task path skips verification pages too, keeping the domain title instead of "安全验证".
+> ④ Covered by `site_verification_test.go`: detection (including the article-mentions-Cloudflare false-positive guard), AI-knowledge fallback, wording scrub, and the no-LLM path.
+> ⑤ 投稿管理 layout fix: `.sub-grid` was shared between the stats cards (`display:grid`) and the submission-batch / IP-stats tables, so the grid display turned each `<table>` into a grid container — the 内容 column collapsed to one character wide and URLs rendered vertically. The tables now use their own `.sub-batch` class (`display:table` + `table-layout:fixed`); the stats cards are untouched.
+
 
 > v1.8.31:
 > ① The task center can dispatch its own recognition tasks: a 下发导入任务 dialog takes the pasted links plus a target library (defaulting to the default publish library) and returns immediately, so tasks no longer have to start from the 发布管理 import dialog.
@@ -27,6 +42,8 @@
 
 | Version | Content |
 |---|---|
+| v1.8.33 | submission ID is `S{YYYYMMDD}` + 4 random digits (stored in `Submissions."Code"`, partial unique index, legacy rows backfilled from `CreatedAt`); `--version` flag and a single `AppVersion` constant shared with the console badge |
+| v1.8.32 | security-verification pages detected & dropped; model answers from site knowledge (summaryFrom=ai); verification wording scrubbed before storing; no-LLM path keeps domain title; 投稿管理 tables fixed (stats-card `display:grid` collision → tables use `.sub-batch`) |
 | v1.8.31 | task center can dispatch tasks (default library); row-level 导入 without preview; checkbox + batch import with sel/ignored counts |
 | v1.8.30 | page-source-first recognition (title/description/og/keywords, GBK decoded) with page summary fallback; recognition moved to background tasks with a Task Center (preview / edit / retry / delete / import to any library); preview reuses the 新建链接 editor; task defaults to the library the import started from |
 | v1.8.29 | GitHub About drives AI summaries and works without an LLM; recognition failures report the real cause (timeout / DNS / auth / 429 / quota / 5xx / bad JSON / HTTP 502-504) with a 25 s per-line budget; editable link-type dropdown; typed categories backfilled into dictionaries on save; multi-select keeps an add hint |
