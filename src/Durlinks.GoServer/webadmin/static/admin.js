@@ -1564,6 +1564,398 @@
     else loadTasks();
   }
 
+  // ---------- Data backup / restore ----------
+  function fmtSize(n) {
+    if (!n) return '0 B';
+    if (n >= 1024 * 1024 * 1024) return (Math.round(n / 1073741824 * 10) / 10) + ' GB';
+    if (n >= 1024 * 1024) return (Math.round(n / 1048576 * 10) / 10) + ' MB';
+    if (n >= 1024) return Math.round(n / 1024) + ' KB';
+    return n + ' B';
+  }
+  function renderBackups(d) {
+    var box = document.getElementById('backupList');
+    if (!box) return;
+    var meta = document.getElementById('backupMeta');
+    if (meta) meta.textContent = '目录 ' + (d.dir || '') + ' · ' + (d.engine === 'postgres' ? 'PostgreSQL' : 'SQLite');
+    var items = d.items || [];
+    if (!items.length) {
+      box.innerHTML = '<div class="backup-empty">还没有备份。点右上角「立即备份」生成第一份。</div>';
+      return;
+    }
+    var canRestore = !!d.canRestore;
+    var rows = items.map(function (it) {
+      return '<tr>' +
+        '<td><span class="backup-name">' + esc(it.name) + '</span></td>' +
+        '<td style="white-space:nowrap">' + esc(fmtSize(it.size)) + '</td>' +
+        '<td style="white-space:nowrap">' + esc(fmtCheckTime(it.createdAt)) + '</td>' +
+        '<td class="backup-row-actions">' +
+          '<a class="link-btn" href="/api/admin/data/backups/' + encodeURIComponent(it.name) + '" download>下载</a>' +
+          (canRestore ? '<button onclick="restoreBackup(\'' + esc(it.name) + '\')">恢复</button>' : '') +
+          '<button class="danger" onclick="deleteBackup(\'' + esc(it.name) + '\')">删除</button>' +
+        '</td>' +
+      '</tr>';
+    }).join('');
+    box.innerHTML = '<div class="table-scroll"><table class="grid backup-grid">' +
+      '<colgroup><col><col style="width:96px"><col style="width:150px"><col style="width:190px"></colgroup>' +
+      '<thead><tr><th>备份文件</th><th>大小</th><th>创建时间</th><th>操作</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  }
+  window.loadBackups = function () {
+    if (!document.getElementById('backupList')) return;
+    api('/api/admin/data/backups', 'GET').then(function (r) {
+      if (!r.ok) {
+        document.getElementById('backupList').innerHTML = '<div class="backup-empty">加载失败：' + esc(r.data.message || '未知错误') + '</div>';
+        return;
+      }
+      renderBackups(r.data || {});
+    }).catch(function () {
+      document.getElementById('backupList').innerHTML = '<div class="backup-empty">加载失败：网络异常</div>';
+    });
+  };
+  window.createBackup = function () {
+    var btn = document.getElementById('backupNowBtn');
+    var t0 = btn.textContent;
+    btn.disabled = true; btn.textContent = '备份中…';
+    api('/api/admin/data/backup', 'POST', {}).then(function (r) {
+      btn.disabled = false; btn.textContent = t0;
+      if (!r.ok) { flash(r.data.message || '备份失败', true); return; }
+      flash('已生成备份 ' + r.data.name);
+      loadBackups();
+    }).catch(function () { btn.disabled = false; btn.textContent = t0; flash('备份失败', true); });
+  };
+  window.deleteBackup = function (name) {
+    ask('删除备份', '确定删除 ' + name + '？删除后无法找回。', 'delete', '', function () {
+      api('/api/admin/data/backups/' + encodeURIComponent(name), 'DELETE').then(function (r) {
+        if (!r.ok) { flash(r.data.message || '删除失败', true); return; }
+        flash('备份已删除');
+        loadBackups();
+      });
+    });
+  };
+  window.restoreBackup = function (name) {
+    ask('恢复数据', '将用 ' + name + ' 覆盖当前数据库，恢复前会自动备份当前数据。\n\n请输入「恢复」二字确认：', 'rename', '', function () {
+      var v = (document.getElementById('askValue').value || '').trim();
+      if (v !== '恢复') { flash('确认文字不正确，已取消恢复', true); return; }
+      flash('正在恢复，请勿操作…');
+      api('/api/admin/data/restore', 'POST', { name: name, confirm: v }).then(function (r) {
+        if (!r.ok) { flash(r.data.message || '恢复失败', true); return; }
+        flash(r.data.message || '已恢复');
+        loadBackups();
+      }).catch(function () { flash('恢复失败', true); });
+    });
+  };
+  if (document.getElementById('backupList')) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadBackups);
+    else loadBackups();
+  }
+
+  // ---------- Link validity checks ----------
+  var checkPage = 1, checkPageMax = 1, checkSel = {}, checkPollTimer = null, checkHadRun = false;
+  function checkBadge(status, label) {
+    var cls = status ? 'check-' + status : 'check-none';
+    return '<span class="badge ' + cls + '">' + esc(label || '未检测') + '</span>';
+  }
+  function fmtCheckTime(v) {
+    if (!v) return '';
+    var d = new Date(v);
+    if (isNaN(d.getTime())) return '';
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  window.taskTab = function (pane) {
+    var tabs = document.querySelectorAll('.task-tab');
+    for (var i = 0; i < tabs.length; i++) {
+      tabs[i].className = 'task-tab' + (tabs[i].getAttribute('data-pane') === pane ? ' on' : '');
+    }
+    var tasks = document.getElementById('taskPaneTasks');
+    var checks = document.getElementById('taskPaneChecks');
+    if (tasks) tasks.style.display = pane === 'tasks' ? '' : 'none';
+    if (checks) checks.style.display = pane === 'checks' ? '' : 'none';
+    if (pane === 'checks' && !checks.getAttribute('data-loaded')) {
+      checks.setAttribute('data-loaded', '1');
+      loadCheckSettings();
+      loadChecks(1);
+      pollCheckStatus();
+    }
+  };
+
+  window.loadCheckSettings = function () {
+    if (!document.getElementById('checkEnabled')) return;
+    api('/api/admin/checks/settings', 'GET').then(function (r) {
+      if (!r.ok) { flash(r.data.message || '读取检测设置失败', true); return; }
+      var s = r.data || {};
+      document.getElementById('checkEnabled').value = s.enabled ? '1' : '0';
+      var sel = document.getElementById('checkInterval');
+      var want = String(s.intervalHours || 24);
+      var found = false;
+      for (var i = 0; i < sel.options.length; i++) if (sel.options[i].value === want) found = true;
+      if (!found) {
+        var opt = document.createElement('option');
+        opt.value = want; opt.textContent = '每 ' + want + ' 小时';
+        sel.appendChild(opt);
+      }
+      sel.value = want;
+      document.getElementById('checkNotify').checked = !!s.notify;
+      document.getElementById('checkAiAuto').checked = !!s.aiAuto;
+      var hint = document.getElementById('checkScheduleHint');
+      var parts = [];
+      if (s.lastRunAt) parts.push('上次运行 ' + fmtCheckTime(s.lastRunAt) + '（' + (s.lastRunStatus || '') + '）');
+      if (s.enabled && s.nextRunAt) parts.push('下次约 ' + fmtCheckTime(s.nextRunAt));
+      if (!s.enabled) parts.push('定时检测未开启');
+      hint.textContent = parts.join(' · ');
+    }).catch(function () { flash('读取检测设置失败', true); });
+  };
+
+  window.saveCheckSettings = function () {
+    var btn = document.getElementById('checkSaveBtn');
+    var t0 = btn.textContent;
+    btn.disabled = true; btn.textContent = '保存中…';
+    api('/api/admin/checks/settings', 'PUT', {
+      enabled: document.getElementById('checkEnabled').value === '1',
+      intervalHours: Number(document.getElementById('checkInterval').value || 24),
+      notify: document.getElementById('checkNotify').checked,
+      aiAuto: document.getElementById('checkAiAuto').checked
+    }).then(function (r) {
+      btn.disabled = false; btn.textContent = t0;
+      if (!r.ok) { flash(r.data.message || '保存失败', true); return; }
+      flash('检测设置已保存');
+      loadCheckSettings();
+    }).catch(function () { btn.disabled = false; btn.textContent = t0; flash('保存失败', true); });
+  };
+
+  function checkSelectedIds() {
+    var out = [], boxes = document.querySelectorAll('#checkList .check-row');
+    for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) out.push(Number(boxes[i].value));
+    return out;
+  }
+  function refreshCheckSel() {
+    var groups = document.querySelectorAll('#checkList .check-group');
+    for (var g = 0; g < groups.length; g++) {
+      var all = groups[g].querySelector('.check-group-all');
+      var boxes = groups[g].querySelectorAll('.check-row'), on = 0;
+      if (!all) continue;
+      for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) on++;
+      all.checked = boxes.length > 0 && on === boxes.length;
+      all.indeterminate = on > 0 && on < boxes.length;
+    }
+  }
+  window.toggleCheckGroup = function (el) {
+    var group = el.closest('.check-group');
+    if (!group) return;
+    var boxes = group.querySelectorAll('.check-row');
+    for (var i = 0; i < boxes.length; i++) {
+      boxes[i].checked = el.checked;
+      checkSel[boxes[i].value] = el.checked;
+    }
+    refreshCheckSel();
+  };
+
+  window.loadChecks = function (page) {
+    var list = document.getElementById('checkList');
+    if (!list) return;
+    checkPage = Math.max(1, page || 1);
+    var st = (document.getElementById('checkFilter') || {}).value || '';
+    var q = (document.getElementById('checkSearch') || {}).value || '';
+    var lib = (document.getElementById('checkLibrary') || {}).value || '';
+    var grouped = lib ? '0' : '1';
+    api('/api/admin/checks?status=' + encodeURIComponent(st) + '&q=' + encodeURIComponent(q.trim()) +
+        '&libraryId=' + encodeURIComponent(lib) + '&grouped=' + grouped +
+        '&page=' + checkPage + '&size=50', 'GET').then(function (r) {
+      if (!r.ok) { list.innerHTML = '<div class="sub-empty">加载失败：' + esc(r.data.message || '未知错误') + '</div>'; return; }
+      renderChecks(r.data || {});
+    }).catch(function () { list.innerHTML = '<div class="sub-empty">加载失败：网络异常</div>'; });
+  };
+  window.checkLibraryView = function (id) {
+    var sel = document.getElementById('checkLibrary');
+    if (!sel || !id) return;
+    sel.value = String(id);
+    loadChecks(1);
+  };
+
+  function renderChecks(d) {
+    var list = document.getElementById('checkList');
+    var items = d.items || [], groups = d.groups || [], counts = d.counts || {};
+    var total = d.total || 0, size = d.pageSize || 50, grouped = !!d.grouped;
+    checkPageMax = Math.max(1, Math.ceil(total / size));
+    var summary = document.getElementById('checkSummary');
+    if (summary) {
+      summary.textContent = '共 ' + (counts.total || 0) + ' 条 · 有效 ' + (counts.ok || 0) +
+        ' · 异常 ' + (counts.failed || 0) + ' · 未检测 ' + (counts.unchecked || 0) +
+        (counts.unsupported ? ' · 不支持 ' + counts.unsupported : '');
+    }
+    var pager = document.getElementById('checkPager');
+    if (pager) {
+      pager.style.display = (!grouped && total > 0) ? '' : 'none';
+      document.getElementById('checkPageInfo').textContent = checkPage + ' / ' + checkPageMax + '（' + total + ' 条）';
+      document.getElementById('checkPrev').disabled = checkPage <= 1;
+      document.getElementById('checkNext').disabled = checkPage >= checkPageMax;
+    }
+    if (!items.length && !groups.length) {
+      list.innerHTML = '<div class="sub-empty">没有符合条件的链接。' + (total === 0 ? '可点「检测全部」先跑一轮。' : '') + '</div>';
+      return;
+    }
+    // Compatibility with an older server during local upgrades: it has no groups field.
+    if (!groups.length) groups = [{ libraryName: '当前结果', items: items }];
+    var html = groups.map(function (group) {
+      var groupItems = group.items || [];
+      var groupTotal = group.total || groupItems.length;
+      var groupFailed = group.failed || 0, groupUnchecked = group.unchecked || 0;
+      var rows = groupItems.map(function (it) {
+        var ai = it.ai ? '<div class="check-ai" title="' + esc(it.ai) + '">' + esc(it.ai) + '</div>' : '';
+        var err = it.error ? '<div class="check-ai">' + esc(it.error) + '</div>' : '';
+        var latency = it.latencyMs ? (it.latencyMs + ' ms') : '';
+        var httpCode = it.http ? String(it.http) : '';
+        var canAnalyze = it.status && it.status !== 'ok' && it.status !== 'unsupported' && it.status !== '';
+        return '<tr>' +
+          '<td class="task-check-cell"><input type="checkbox" class="check-row" value="' + it.id + '"' +
+            (checkSel[it.id] ? ' checked' : '') + '></td>' +
+          '<td><div class="task-preview-title">' + esc(it.title || '（无标题）') + '</div>' +
+            '<a class="check-url" href="' + esc(it.url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(it.url) + '">' + esc(it.url) + '</a>' +
+            ai + err + '</td>' +
+          '<td>' + checkBadge(it.status, it.statusLabel) + '</td>' +
+          '<td style="white-space:nowrap">' + (httpCode ? 'HTTP ' + httpCode : '') + (latency ? '<br>' + latency : '') + '</td>' +
+          '<td style="white-space:nowrap">' + esc(fmtCheckTime(it.checkedAt) || '—') + '</td>' +
+          '<td class="row-actions">' +
+            '<button onclick="runCheckOne(' + it.id + ')" title="只检测这一条">检测</button>' +
+            '<button onclick="analyzeCheckOne(' + it.id + ')"' + (canAnalyze ? '' : ' disabled') +
+              ' title="' + (canAnalyze ? '让 AI 分析异常原因并给出建议' : '仅异常行可分析') + '">AI</button>' +
+          '</td>' +
+        '</tr>';
+      }).join('');
+      var more = grouped && group.libraryId && groupTotal > groupItems.length
+        ? '<button class="check-group-open" onclick="checkLibraryView(' + group.libraryId + ')">查看该库全部</button>' : '';
+      return '<section class="check-group">' +
+        '<div class="check-group-head">' +
+          '<div class="check-group-title"><label><input type="checkbox" class="check-group-all" onchange="toggleCheckGroup(this)">' +
+            '<strong>' + esc(group.libraryName || '未分配发布库') + '</strong></label>' +
+            '<span class="check-group-stats">共 ' + groupTotal + ' 条 · 异常 ' + groupFailed + ' · 未检测 ' + groupUnchecked + '</span>' +
+          '</div>' + more +
+        '</div>' +
+        '<div class="table-scroll"><table class="grid check-grid">' +
+          '<colgroup><col style="width:30px"><col><col style="width:86px"><col style="width:92px"><col style="width:118px"><col style="width:120px"></colgroup>' +
+          '<thead><tr><th></th><th>名称 / 链接</th><th>状态</th><th>HTTP / 耗时</th><th>检测时间</th><th>操作</th></tr></thead>' +
+          '<tbody>' + rows + '</tbody></table></div>' +
+        (grouped && groupTotal > groupItems.length ? '<div class="check-group-more">当前展示异常优先的前 ' + groupItems.length + ' 条</div>' : '') +
+      '</section>';
+    }).join('');
+    list.innerHTML = '<div class="check-groups">' + html + '</div>';
+    refreshCheckSel();
+  }
+
+  document.addEventListener('change', function (e) {
+    if (e.target && e.target.classList && e.target.classList.contains('check-row')) {
+      checkSel[e.target.value] = e.target.checked;
+      refreshCheckSel();
+    }
+  });
+
+  function startCheckPolling() {
+    checkHadRun = true;
+    if (checkPollTimer) { clearTimeout(checkPollTimer); checkPollTimer = null; }
+    pollCheckStatus();
+  }
+  window.pollCheckStatus = function () {
+    if (!document.getElementById('checkProgress')) return;
+    api('/api/admin/checks/status', 'GET').then(function (r) {
+      if (!r.ok) return;
+      var s = r.data || {};
+      var box = document.getElementById('checkProgress');
+      if (s.running) {
+        // A job may have been started from 发布管理 or another tab. Observe it here
+        // too, so the list reloads when it finishes instead of keeping a stale page.
+        checkHadRun = true;
+        box.style.display = '';
+        var pct = s.total > 0 ? Math.min(100, Math.round(s.done * 100 / s.total)) : 0;
+        document.getElementById('checkBar').style.width = pct + '%';
+        document.getElementById('checkProgressText').textContent =
+          '检测中 ' + (s.done || 0) + '/' + (s.total || 0) + ' · 有效 ' + (s.ok || 0) + ' · 异常 ' + (s.failed || 0);
+        checkPollTimer = setTimeout(pollCheckStatus, 1500);
+        return;
+      }
+      box.style.display = 'none';
+      if (s.finishedAt && checkHadRun) {
+        checkHadRun = false;
+        flash(s.message || '检测完成');
+        loadChecks(checkPage);
+        loadCheckSettings();
+      }
+    }).catch(function () {});
+  };
+
+  window.runChecks = function (scope) {
+    var body = { scope: scope };
+    if (scope === 'selected') {
+      var ids = checkSelectedIds();
+      if (!ids.length) { flash('请先勾选要检测的链接', true); return; }
+      body.ids = ids;
+    }
+    api('/api/admin/checks/run', 'POST', body).then(function (r) {
+      if (!r.ok) { flash(r.data.message || '启动检测失败', true); return; }
+      flash('已开始检测 ' + (r.data.total || 0) + ' 条');
+      startCheckPolling();
+    });
+  };
+  window.runChecksSelected = function () { window.runChecks('selected'); };
+  function resetStandaloneCheck(btn) {
+    if (!btn) return;
+    btn.disabled = false;
+    btn.textContent = btn.getAttribute('data-label') || '检测';
+  }
+  function pollStandaloneCheck(btn) {
+    api('/api/admin/checks/status', 'GET').then(function (r) {
+      if (!r.ok) { resetStandaloneCheck(btn); flash('读取检测状态失败，请到任务中心查看', true); return; }
+      var s = r.data || {};
+      if (s.running) { setTimeout(function () { pollStandaloneCheck(btn); }, 1200); return; }
+      resetStandaloneCheck(btn);
+      if (btn) reloadSoon(s.message || '检测完成', 700);
+      else flash(s.message || '检测完成');
+    }).catch(function () {
+      resetStandaloneCheck(btn);
+      flash('检测已在后台执行，请稍后到任务中心查看结果');
+    });
+  }
+  window.runCheckOne = function (id, btn) {
+    if (btn) {
+      btn.setAttribute('data-label', btn.textContent || '检测');
+      btn.disabled = true;
+      btn.textContent = '检测中…';
+    }
+    api('/api/admin/checks/run', 'POST', { ids: [id], scope: 'selected' }).then(function (r) {
+      if (!r.ok) {
+        resetStandaloneCheck(btn);
+        flash(r.data.message || '启动检测失败', true);
+        return;
+      }
+      if (document.getElementById('checkProgress')) { startCheckPolling(); return; }
+      flash('已开始检测这条链接');
+      pollStandaloneCheck(btn);
+    }).catch(function () {
+      resetStandaloneCheck(btn);
+      flash('启动检测失败', true);
+    });
+  };
+  window.cancelChecks = function () {
+    api('/api/admin/checks/cancel', 'POST').then(function () { pollCheckStatus(); });
+  };
+  window.analyzeCheckOne = function (id) {
+    api('/api/admin/checks/analyze', 'POST', { ids: [id] }).then(function (r) {
+      if (!r.ok) { flash(r.data.message || 'AI 分析失败', true); return; }
+      flash('AI 分析完成');
+      loadChecks(checkPage);
+    });
+  };
+  window.analyzeChecks = function () {
+    var ids = checkSelectedIds();
+    var body = ids.length ? { ids: ids } : {};
+    var btnText = ids.length ? ('对选中的 ' + ids.length + ' 条做 AI 分析？') : '未勾选任何行，将对当前的异常链接做 AI 分析（最多 20 条），继续？';
+    ask('AI 分析异常', btnText, 'confirm', '', function () {
+      api('/api/admin/checks/analyze', 'POST', body).then(function (r) {
+        if (!r.ok) { flash(r.data.message || 'AI 分析失败', true); return; }
+        flash(r.data.message || 'AI 分析完成');
+        loadChecks(checkPage);
+      });
+    });
+  };
+
   // ---------- Dedupe ----------
   var dedupeState = null;
   window.openDedupe = function () {

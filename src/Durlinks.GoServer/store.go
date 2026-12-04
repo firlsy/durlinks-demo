@@ -199,7 +199,8 @@ func (d *DB) queryLinks(q LinkQuery, public bool) ([]LinkDto, int, error) {
 	offset := (q.Page - 1) * q.PageSize
 	listSQL := d.Rebind(`SELECT l."Id", l."SortOrder", l."LinkType", l."GroupName", l."Title", l."Url",
 		l."ExtractCode", l."ExpireAt", l."Platform", l."Version", l."Remark", l."Summary",
-		l."CreatedAt", l."ImportSource", l."IsHidden", l."IsDeleted", l."LibraryId", lib."Name"` + base +
+		l."CreatedAt", l."ImportSource", l."IsHidden", l."IsDeleted", l."LibraryId", lib."Name",
+		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt"` + base +
 		` ORDER BY l."SortOrder", l."Id" LIMIT ? OFFSET ?`)
 	rows, err := d.sql.Query(listSQL, append(args, q.PageSize, offset)...)
 	if err != nil {
@@ -216,10 +217,14 @@ func (d *DB) queryLinks(q LinkQuery, public bool) ([]LinkDto, int, error) {
 			createdAt                          any
 			isHidden, isDeleted                any
 			libraryID                          sql.NullInt64
+			checkStatus, checkError            string
+			checkHTTP, checkLatency            int
+			checkedAt                          any
 		)
 		if err := rows.Scan(&it.ID, &sortOrder, &it.LinkType, &it.GroupName, &it.Title, &it.URL,
 			&extract, &expire, &platform, &version, &remark, &summary,
-			&createdAt, &importSource, &isHidden, &isDeleted, &libraryID, &libraryName); err != nil {
+			&createdAt, &importSource, &isHidden, &isDeleted, &libraryID, &libraryName,
+			&checkStatus, &checkHTTP, &checkError, &checkLatency, &checkedAt); err != nil {
 			return nil, 0, err
 		}
 		it.SortOrder = sortOrder
@@ -243,6 +248,17 @@ func (d *DB) queryLinks(q LinkQuery, public bool) ([]LinkDto, int, error) {
 		it.IsDeleted = scanBool(isDeleted)
 		it.LibraryID = nullableInt(libraryID)
 		it.LibraryName = nullableString(libraryName)
+		if !public {
+			it.CheckStatus = checkStatus
+			it.CheckStatusLabel = checkStatusLabel(checkStatus)
+			it.CheckHTTP = checkHTTP
+			it.CheckError = checkError
+			it.CheckLatency = checkLatency
+			if t := scanTime(checkedAt); !t.IsZero() {
+				s := isoTime(t)
+				it.CheckedAt = &s
+			}
+		}
 		it.Urls = []string{}
 		it.SubLinks = []SubLinkDto{}
 		it.Tags = []string{}

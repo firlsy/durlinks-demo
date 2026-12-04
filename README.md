@@ -9,7 +9,9 @@ Durlinks collects links scattered across browser bookmarks, chat history, and Ex
 - Deployment: no runtime dependency; build one binary and run it on Linux or Windows
 - Default admin account: `admin`; the initial password is generated on first start and written to `data/admin-initial-password.txt`
 
-> Version v1.8.33 · Both ports are rendered directly by the Go server (`Web.Mode=go`, `Web.AdminMode=go`); no separate static site is required.
+> Version v1.8.34 · Both ports are rendered directly by the Go server (`Web.Mode=go`, `Web.AdminMode=go`); no separate static site is required.
+>
+> New in v1.8.34: the task center gained a link validity checker with three triggers — manual (all / selected / failed / single row, background job with progress), scheduled (6/12/24/72/168-hour interval), and AI-assisted (cause + fix suggestion, optionally automatic after a run). Results live on the link and are shown as 有效 / 失效 / 受限 / 异常 / 超时 / 无法访问 / 不支持 / 未检测 badges with filters; scheduled runs notify DingTalk / email when failures appear. The default task-center view shows one section per publishing library with total/failed/unchecked counts, an anomaly-first preview and a link into that library's paginated rows; a library filter and cross-group selection are available. Each row under 发布管理 also has a 检测 action and a dedicated 检测 badge showing the stored status/error. Probes use HEAD first and fall back to a 2 KiB range GET only for 400/403/405/501, follow at most 5 redirects, and share a 12-second budget per link. HTTP 408/504 and network timeouts map to 超时; redirect/network failures do not trigger another GET, and stored errors omit the full request URL.
 >
 > New in v1.8.33: the submission ID is no longer the sequential `S000123` but `S{YYYYMMDD}` + 4 random digits (e.g. `S202612031842`), minted at submit time and stored in `Submissions."Code"`, so it no longer reveals how many submissions the site receives; legacy batches are backfilled once from their own `CreatedAt` and existing codes are never rewritten. The binary now reports its version: `durlinks-server --version` (same constant as the console footer badge).
 >
@@ -165,8 +167,8 @@ Incremental deployment (build → SFTP → sha256 check → atomic replace → r
 
 ```bash
 bash deploy/go/build-linux.sh amd64 && python deploy/go/remote_deploy.py \
-  --binary dist/durlinks-server-linux-amd64 --service durlinks-go \
-  --remote-dir /opt/durlinks-go --health http://127.0.0.1:8789/
+  --binary dist/durlinks-server-linux-amd64 --service durlinks-demo \
+  --remote-dir /opt/durlinks-demo --health http://127.0.0.1:8789/
 ```
 
 Credentials are read from root-level `secrets.env`, which is not committed.

@@ -1,3 +1,42 @@
+{{ define "publishLinksTableHead" }}
+              <colgroup>
+                <col style="width:26px"><col style="width:112px"><col style="width:148px"><col style="width:114px">
+                <col style="width:94px"><col style="width:68px"><col style="width:62px"><col style="width:72px">
+                <col style="width:56px"><col style="width:52px"><col style="width:92px"><col style="width:156px">
+              </colgroup>
+              <thead><tr>
+                <th title="全选/取消全选当前列表"><input type="checkbox" id="checkAll"></th>
+                <th>名称</th><th>链接</th><th>摘要</th><th>形式</th><th>分组</th>
+                <th>平台</th><th>发布库</th><th>来源</th><th>状态</th><th>检测</th><th>操作</th>
+              </tr></thead>
+{{ end }}
+
+{{ define "publishLinkRows" }}
+  {{ range . }}
+                <tr>
+                  <td><input type="checkbox" class="row-check" value="{{ .ID }}"></td>
+                  <td><a href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .Title }}">{{ .Title }}</a></td>
+                  <td><a class="url-cell" href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .URL }}">{{ .URL }}</a></td>
+                  <td><span class="summary-cell" title="{{ ptr .Summary }}">{{ ptr .Summary }}</span></td>
+                  <td>{{ .LinkType }}</td>
+                  <td><span class="multi-cell" title="{{ .GroupName }}">{{ .GroupName }}</span></td>
+                  <td><span class="multi-cell" title="{{ ptr .Platform }}">{{ ptr .Platform }}</span></td>
+                  <td><span class="multi-cell" title="{{ ptr .LibraryName }}">{{ ptr .LibraryName }}</span></td>
+                  <td><span class="badge {{ if isAI .ImportSource }}ai{{ else if isSub .ImportSource }}sub{{ else }}manual{{ end }}">{{ if isAI .ImportSource }}AI{{ else if isSub .ImportSource }}投稿{{ else }}人工{{ end }}</span></td>
+                  <td>{{ if .IsHidden }}已隐藏{{ else }}可见{{ end }}</td>
+                  <td class="publish-check-cell"><span class="badge {{ if .CheckStatus }}check-{{ .CheckStatus }}{{ else }}check-none{{ end }}" title="{{ .CheckError }}">{{ .CheckStatusLabel }}</span></td>
+                  <td class="row-actions">
+                    <button onclick="runCheckOne({{ .ID }},this)" title="检测这条链接是否有效">检测</button>
+                    <button onclick="openLinkEdit({{ .ID }})">编辑</button>
+                    <button onclick="setHidden({{ .ID }},{{ if .IsHidden }}false{{ else }}true{{ end }})">{{ if .IsHidden }}显示{{ else }}隐藏{{ end }}</button>
+                    <button onclick="enrichOne({{ .ID }})">AI</button>
+                    <button class="danger" onclick="delOne({{ .ID }})">×</button>
+                  </td>
+                </tr>
+
+  {{ end }}
+{{ end }}
+
 {{ define "linksTableHead" }}
               <colgroup>
                 <col style="width:26px"><col style="width:112px"><col style="width:148px"><col style="width:114px">
@@ -141,6 +180,20 @@
           <div class="sub-cell"><span>通过率（已审结）</span><b>{{ .SubRate }}<i>%</i></b></div>
         </div>
       </div>
+
+      {{ if .IsSuperAdmin }}
+      <div class="panel backup-panel">
+        <div class="panel-title task-title">
+          数据备份与恢复
+          <span class="hint" id="backupMeta"></span>
+          <span class="task-title-actions">
+            <button type="button" class="primary" id="backupNowBtn" onclick="createBackup()">立即备份</button>
+          </span>
+        </div>
+        <p class="hint">备份文件保存在服务器 <code>./data/backups</code>，文件名带当前年月日与时间（如 <code>durlinks_demo-20261203-222530.dump</code>）。恢复会用所选备份覆盖当前数据，操作前会自动再备份一份，恢复期间请勿在后台操作。</p>
+        <div id="backupList" class="backup-list"><div class="sub-empty">正在加载备份列表…</div></div>
+      </div>
+      {{ end }}
 
     {{ else if eq .View "publish" }}
       <div class="publish-layout{{ if .LibFolded }} lib-folded{{ end }}">
@@ -313,10 +366,10 @@
             </div>
 
             <div class="table-scroll">
-            <table class="grid links-grid">
-              {{ template "linksTableHead" }}
+            <table class="grid links-grid publish-links-grid">
+              {{ template "publishLinksTableHead" }}
               <tbody>
-              {{ template "linkRows" .Links }}
+              {{ template "publishLinkRows" .Links }}
               </tbody>
             </table>
             </div>
@@ -338,9 +391,15 @@
       </div>
 
     {{ else if eq .View "tasks" }}
+      <div class="task-tabs">
+        <button type="button" class="task-tab on" data-pane="tasks" onclick="taskTab('tasks')">识别任务 <span class="badge manual" id="taskTotal">{{ .TaskCount }}</span></button>
+        <button type="button" class="task-tab" data-pane="checks" onclick="taskTab('checks')">链接检测</button>
+      </div>
+
+      <div id="taskPaneTasks">
       <div class="panel">
         <div class="panel-title task-title">
-          识别任务 <span class="badge manual" style="margin-left:8px" id="taskTotal">{{ .TaskCount }}</span>
+          识别任务
           <span class="task-title-actions">
             <button type="button" onclick="loadTasks()">⟳ 刷新</button>
           </span>
@@ -358,6 +417,74 @@
           </span>
         </div>
         <div id="taskList" class="task-list"><div class="sub-empty">正在加载任务…</div></div>
+      </div>
+      </div>
+
+      <div id="taskPaneChecks" style="display:none">
+        <div class="panel">
+          <div class="panel-title task-title">
+            链接有效性检测
+            <span class="hint" id="checkSummary"></span>
+          </div>
+          <p class="hint">检测结果保存在每条链接上，默认按发布库分组总览；每组可全选、查看该库全部或跨组勾选。状态分为 有效 / 失效 / 受限 / 异常 / 超时 / 无法访问 / 不支持。手动检测立即执行；定时检测按下方周期在后台运行；异常行可交给 AI 分析原因与修复建议。</p>
+
+          <div class="check-settings">
+            <label>定时检测</label>
+            <select id="checkEnabled">
+              <option value="0">关闭</option>
+              <option value="1">开启</option>
+            </select>
+            <label>周期</label>
+            <select id="checkInterval">
+              <option value="6">每 6 小时</option>
+              <option value="12">每 12 小时</option>
+              <option value="24">每天</option>
+              <option value="72">每 3 天</option>
+              <option value="168">每 7 天</option>
+            </select>
+            <label class="chk"><input type="checkbox" id="checkNotify"> 异常时通知</label>
+            <label class="chk"><input type="checkbox" id="checkAiAuto"> 自动 AI 分析异常</label>
+            <button onclick="saveCheckSettings()" id="checkSaveBtn">保存设置</button>
+            <span class="hint" id="checkScheduleHint"></span>
+          </div>
+
+          <div class="check-toolbar">
+            <button class="primary" onclick="runChecks('all')">检测全部</button>
+            <button onclick="runChecksSelected()">检测选中</button>
+            <button onclick="runChecks('failed')">重检失败项</button>
+            <button onclick="analyzeChecks()" title="对勾选行（未勾选则对全部异常行）做 AI 分析">AI 分析异常</button>
+            <input id="checkSearch" type="search" placeholder="搜索名称 / 链接" onkeydown="if(event.key==='Enter')loadChecks(1)">
+            <select id="checkLibrary" onchange="loadChecks(1)" title="选择发布库后查看该库的分页明细">
+              <option value="">全部发布库（分组）</option>
+              {{ range .Libs }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}
+            </select>
+            <select id="checkFilter" onchange="loadChecks(1)">
+              <option value="">全部状态</option>
+              <option value="failed">仅异常（含失效/受限/超时）</option>
+              <option value="ok">有效</option>
+              <option value="broken">失效</option>
+              <option value="blocked">受限</option>
+              <option value="warn">异常</option>
+              <option value="timeout">超时</option>
+              <option value="unreachable">无法访问</option>
+              <option value="unsupported">不支持</option>
+              <option value="unchecked">未检测</option>
+            </select>
+          </div>
+
+          <div class="check-progress" id="checkProgress" style="display:none">
+            <div class="check-bar"><i id="checkBar"></i></div>
+            <span id="checkProgressText"></span>
+            <button onclick="cancelChecks()">取消</button>
+          </div>
+
+          <div id="checkList" class="task-list"><div class="sub-empty">正在加载检测结果…</div></div>
+          <div class="check-pager" id="checkPager" style="display:none">
+            <button id="checkPrev" onclick="loadChecks(checkPage-1)">上一页</button>
+            <span id="checkPageInfo"></span>
+            <button id="checkNext" onclick="loadChecks(checkPage+1)">下一页</button>
+          </div>
+        </div>
       </div>
 
     {{ else if eq .View "submissions" }}

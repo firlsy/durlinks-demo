@@ -21,7 +21,7 @@ const claimsKey ctxKey = 1
 
 // AppVersion is the release number: `durlinks-server --version` prints it and the admin
 // console footer shows the same string. Bump it together with docs/VERSION.md.
-const AppVersion = "1.8.33"
+const AppVersion = "1.8.34"
 
 type App struct {
 	db           *DB
@@ -215,6 +215,10 @@ func main() {
 		_ = publicLn.Close()
 		log.Fatalf("管理端监听失败(%s): %v（端口被占用时改 appsettings.json 的 ports.admin）", adminSrv.Addr, err)
 	}
+
+	// Scheduled link checks: a one-minute ticker that starts a run when the
+	// configured interval has elapsed (off by default, configured in the task center).
+	app.startCheckScheduler()
 
 	// Print the entry URLs before deciding whether to detach: after detaching, output
 	// to the window stops.
@@ -477,6 +481,22 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("DELETE /api/admin/import/tasks/{id}", a.handleDeleteImportTask)
 	mux.HandleFunc("POST /api/admin/import/tasks/{id}/retry", a.handleRetryImportTask)
 	mux.HandleFunc("POST /api/admin/import/tasks/{id}/import", a.handleImportImportTask)
+
+	// Data backup / restore (super admin only)
+	mux.HandleFunc("GET /api/admin/data/backups", superAdminOnly(a.handleListBackups))
+	mux.HandleFunc("POST /api/admin/data/backup", superAdminOnly(a.handleCreateBackup))
+	mux.HandleFunc("GET /api/admin/data/backups/{name}", superAdminOnly(a.handleDownloadBackup))
+	mux.HandleFunc("DELETE /api/admin/data/backups/{name}", superAdminOnly(a.handleDeleteBackup))
+	mux.HandleFunc("POST /api/admin/data/restore", superAdminOnly(a.handleRestoreBackup))
+
+	// Link validity checks (manual / scheduled / AI-assisted)
+	mux.HandleFunc("GET /api/admin/checks", a.handleListChecks)
+	mux.HandleFunc("POST /api/admin/checks/run", a.handleRunChecks)
+	mux.HandleFunc("GET /api/admin/checks/status", a.handleCheckStatus)
+	mux.HandleFunc("POST /api/admin/checks/cancel", a.handleCancelChecks)
+	mux.HandleFunc("POST /api/admin/checks/analyze", a.handleAnalyzeChecks)
+	mux.HandleFunc("GET /api/admin/checks/settings", a.handleGetCheckSettings)
+	mux.HandleFunc("PUT /api/admin/checks/settings", a.handleSaveCheckSettings)
 
 	// Publish libraries
 	mux.HandleFunc("GET /api/admin/libraries", a.handleAdminLibraries)

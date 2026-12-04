@@ -1,6 +1,14 @@
 # Versioning Policy
 
-## Current version: v1.8.33
+## Current version: v1.8.34
+
+> v1.8.34:
+> ① The task center gained 链接检测, a validity checker for published links with three triggers: manual (检测全部 / 检测选中 / 重检失败项 / single-row 检测, all background jobs with progress), scheduled (a one-minute scheduler starts a run when the configured 6/12/24/72/168-hour interval has elapsed; the interval is stored in `CheckSettings` and edited in the panel), and AI-assisted (on demand or automatically after a run, the model explains the likely cause and gives a fix suggestion). The default task-center view is grouped by publishing library: each group shows total/failed/unchecked counts, an anomaly-first 20-row preview and a link to that library's paginated rows, plus a library filter and cross-group selection. 发布管理 has the same single-row 检测 action and a dedicated 检测 badge/result column without changing the shared category-page row template.
+> ② Results are stored on the link itself (`Links.CheckStatus/CheckHttp/CheckError/CheckLatency/CheckedAt/CheckAi/CheckAiAt`), so the table is one query and no extra table has to be joined. Statuses: 有效 `ok` (2xx), 失效 `broken` (404/410/other 4xx), 受限 `blocked` (401/403/451), 异常 `warn` (5xx/429/leftover 3xx), 超时 `timeout` (network deadline/408/504), 无法访问 `unreachable` (DNS/TLS/refused), 不支持 `unsupported` (malformed input and magnet/ed2k/thunder/ftp), 未检测 (empty).
+> ③ Probes use HEAD first and fall back to a 2 KiB range GET only for 400/403/405/501 (many download hosts reject HEAD). They follow up to 5 redirects, are bounded to 12 s total per link and 6 concurrent workers, and run through the public-IP-only client so a private/intranet URL cannot be probed. Timeout, DNS/TLS/connect and redirect failures are not retried with GET; redirect failures retain the last HTTP code/final URL, response bodies are closed without a potentially blocking drain, and stored errors unwrap `url.Error` so credentials/query strings are not persisted.
+> ④ Failure handling: the run keeps going row by row (one bad host never aborts the batch); a cancelled or crashed run leaves the rows checked so far untouched and reports it in the job status. Scheduled runs (not manual selections) notify through the configured DingTalk / email channels when failures are found, with counts plus up to 8 examples; manual runs only flash the result, since the admin is already looking at it.
+> ⑤ AI analysis stores one "原因：…；建议：…" line per row (bounded to 20 rows per call), and is skipped for healthy links. The panel shows the analysis inline under the row.
+> ⑥ Covered by `checks_test.go`: status and error mapping (including 408/504 and `net.Error` timeouts), invalid input without network access, HEAD/range-GET fallback, redirect success/loops without a duplicate GET, URL-secret scrubbing, candidate ordering, result persistence, settings/list filters, library grouping, the 发布管理 row action, and AI analysis persistence.
 
 > v1.8.33:
 > ① The submission ID is no longer the sequential `S000123`: each batch now gets `S{YYYYMMDD}` + 4 random digits (e.g. `S202612031842`), minted at submit time and stored in the new `Submissions."Code"` column, so the ID no longer reveals how many submissions the site receives. Codes are stable across views/notifications and carry a partial unique index (`WHERE "Code" <> ''`), so two batches cannot share one.
@@ -42,6 +50,7 @@
 
 | Version | Content |
 |---|---|
+| v1.8.34 | task center 链接检测 grouped by publishing library: manual (single/batch/all/failed, also from 发布管理 row actions) + configurable scheduled checks + AI cause/fix analysis; hardened HEAD/range-GET, timeout and redirect handling; scheduled runs notify DingTalk/email on failures |
 | v1.8.33 | submission ID is `S{YYYYMMDD}` + 4 random digits (stored in `Submissions."Code"`, partial unique index, legacy rows backfilled from `CreatedAt`); `--version` flag and a single `AppVersion` constant shared with the console badge |
 | v1.8.32 | security-verification pages detected & dropped; model answers from site knowledge (summaryFrom=ai); verification wording scrubbed before storing; no-LLM path keeps domain title; 投稿管理 tables fixed (stats-card `display:grid` collision → tables use `.sub-batch`) |
 | v1.8.31 | task center can dispatch tasks (default library); row-level 导入 without preview; checkbox + batch import with sel/ignored counts |

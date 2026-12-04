@@ -79,7 +79,10 @@ Environment variables take precedence: `DURLINKS_DB_PROVIDER`, `DURLINKS_DB_PATH
 | Users and MFA | `GET/POST /api/auth/users`, MFA setup/verify/disable |
 | LLM | provider CRUD, default provider, model discovery, connectivity test |
 | Import/export | Excel import with progress/cancel, xlsx template, data package export |
+| Link checks | `GET /api/admin/checks*`, `POST /api/admin/checks/run`, settings, cancel and AI analysis |
 | Notifications | DingTalk webhook and SMTP configuration/test |
+
+Link probes keep the existing public-IP-only egress policy. They use HEAD first and a 2 KiB range GET only for 400/403/405/501, follow at most five redirects, and share a 12-second deadline per link. Network, timeout, and redirect errors are classified without another GET; 408/504 count as timeouts. Stored error text unwraps `url.Error` so URL credentials and query strings are not retained. The list API preserves `items` and adds `groups`; `grouped=1` returns every publishing library with aggregate counts and an anomaly-first preview, while `libraryId` selects the normal paginated detail. Admin link rows also carry the latest `CheckStatus`/error for the 发布管理 检测 column; public responses omit those fields.
 
 ## Security notes
 

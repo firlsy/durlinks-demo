@@ -475,6 +475,8 @@ button.ch-pill.mixed:hover { background: #fdf0d9; border-color: #f3cf95; }
 .links-column .enrich-bar input, .links-column .enrich-bar select, .links-column .page-size select { height: 26px; box-sizing: border-box; line-height: 1; }
 .links-column .move-bar { justify-content: flex-end; }
 .links-column .move-bar .page-size { margin: 0; }
+.links-column .publish-links-grid { min-width: 1056px; }
+.links-column .publish-check-cell .badge { white-space: nowrap; }
 .links-column .links-grid th, .links-column .links-grid td { padding: 7px 8px; }
 .links-column .links-grid .row-actions { padding: 5px 4px; }
 .links-column .pager { margin-top: 8px; }
@@ -1106,3 +1108,69 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; -webkit-
 .task-grid .row-actions button { padding: 2px 7px; font-size: 11px; }
 .task-grid .row-actions button.primary { background: #1f2937; border-color: #1f2937; color: #fff; }
 .task-grid .row-actions button.primary:disabled { opacity: .45; cursor: not-allowed; }
+
+/* ===== Task center tabs + link validity checks ===== */
+.task-tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+.task-tab { padding: 7px 14px; border: 1px solid #e5e7eb; background: #fff; border-radius: 8px;
+  font-size: 13px; cursor: pointer; color: #4b5563; display: inline-flex; align-items: center; gap: 6px; }
+.task-tab:hover { border-color: #cbd5e1; color: #111827; }
+.task-tab.on { background: #1f2937; border-color: #1f2937; color: #fff; }
+.task-tab.on .badge { background: rgba(255,255,255,.22); color: #fff; }
+.check-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: #f8fafc;
+  border: 1px solid #eef2f7; border-radius: 9px; padding: 10px 12px; margin-bottom: 10px; font-size: 12px; }
+.check-settings label { color: #4b5563; }
+.check-settings label.chk { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.check-settings select { padding: 5px 7px; font-size: 12px; }
+.check-settings button { font-size: 12px; padding: 5px 11px; }
+.check-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+/* .panel input sets width:100% + margins; the toolbar needs compact controls */
+.panel .check-toolbar input:not([type=checkbox]), .check-toolbar select { width: auto; margin: 0; padding: 6px 9px; font-size: 12px; }
+.panel .check-toolbar input#checkSearch { width: 220px; }
+.check-toolbar select { width: auto; }
+.check-toolbar button { font-size: 12px; padding: 6px 11px; }
+.check-toolbar button.primary { background: #1f2937; border: 1px solid #1f2937; color: #fff; }
+.check-toolbar button.primary:hover { background: #111827; }
+.check-progress { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 12px; color: #4b5563; }
+.check-bar { flex: 1; height: 8px; background: #eef2f7; border-radius: 99px; overflow: hidden; }
+.check-bar i { display: block; height: 100%; width: 0; background: #3b82f6; transition: width .2s; }
+.check-groups { display: grid; gap: 12px; }
+.check-group { border: 1px solid #e8edf2; border-radius: 9px; overflow: hidden; background: #fff; }
+.check-group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px;
+  background: #f8fafc; border-bottom: 1px solid #e8edf2; color: #6b7280; font-size: 12px; }
+.check-group-head label { display: inline-flex; align-items: center; gap: 8px; color: #1f2937; cursor: pointer; }
+.check-group-title { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
+.check-group-stats { color: #6b7280; font-size: 11.5px; }
+.check-group-open { border: 1px solid #dbe3ec; background: #fff; color: #374151; border-radius: 6px;
+  padding: 4px 9px; font-size: 11px; cursor: pointer; white-space: nowrap; }
+.check-group-open:hover { background: #f1f5f9; }
+.check-group-more { padding: 7px 12px; color: #9ca3af; font-size: 11px; border-top: 1px solid #f1f5f9; }
+.check-group-head strong { font-size: 13px; }
+.check-group .table-scroll { overflow-x: auto; }
+.check-grid td { font-size: 12px; vertical-align: top; }
+.check-grid th { white-space: nowrap; }
+.check-url { max-width: 330px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block;
+  color: #6b7280 !important; }
+/* .panel a draws a bordered button; links inside the check table stay plain text */
+.panel .check-grid td a, .check-grid td a { border: 0 !important; background: transparent !important;
+  padding: 0 !important; border-radius: 0 !important; }
+.check-grid .badge { white-space: nowrap; }
+.check-grid td .task-preview-title { display: inline-block; margin-right: 6px; }
+.check-ai { margin-top: 3px; font-size: 11px; color: #6b7280; }
+.check-pager { display: flex; gap: 10px; align-items: center; justify-content: center; margin-top: 10px; font-size: 12px; }
+.badge.check-ok { background: #d1fae5; color: #065f46; }
+.badge.check-broken, .badge.check-unreachable { background: #fee2e2; color: #991b1b; }
+.badge.check-blocked { background: #fef3c7; color: #92400e; }
+.badge.check-warn { background: #ffedd5; color: #9a3412; }
+.badge.check-timeout { background: #fef9c3; color: #854d0e; }
+.badge.check-unsupported, .badge.check-none { background: #f1f5f9; color: #6b7280; }
+
+/* ===== Data backup / restore ===== */
+.backup-panel { margin-top: 14px; }
+.backup-list { min-height: 48px; }
+.backup-grid td { font-size: 12px; vertical-align: middle; }
+.backup-name { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; color: #111827; }
+.backup-row-actions { display: flex; gap: 6px; }
+.backup-row-actions button { font-size: 11px; padding: 3px 8px; }
+.backup-row-actions button.danger { color: #dc2626; }
+.backup-empty { padding: 28px 0; text-align: center; color: #9ca3af; font-size: 12.5px; }
+.backup-panel code { background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-size: 11.5px; }

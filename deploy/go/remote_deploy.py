@@ -194,7 +194,7 @@ def main():
     parser.add_argument("--password", help="SSH password (defaults to SERVER_PASSWORD from the env file; never logged)")
     parser.add_argument("--password-env", default="SERVER_PASSWORD", help="key name of the password in the env file")
     parser.add_argument("--key-file", help="use private-key authentication instead")
-    parser.add_argument("--remote-dir", required=True, help="remote install directory, e.g. /opt/durlinks-go")
+    parser.add_argument("--remote-dir", required=True, help="remote install directory, e.g. /opt/durlinks-demo")
     parser.add_argument("--remote-name", help="remote file name (defaults to the local file name)")
     parser.add_argument("--service", default="", help="systemd service name; leave empty to replace the file without restarting")
     parser.add_argument("--health", action="append", default=[], help="health check URL, repeatable")

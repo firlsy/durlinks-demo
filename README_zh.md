@@ -9,7 +9,9 @@
 - 部署：**无运行时依赖**，编译出一个二进制丢到 Linux / Windows 机器上就能跑
 - 默认管理员：**`admin`**；初始口令首次启动时随机生成，见启动日志或 `data/admin-initial-password.txt`
 
-> 版本 v1.8.33 · 用户端与管理端均由 Go 服务端直接渲染（`Web.Mode=go`、`Web.AdminMode=go`），不依赖静态站产物。
+> 版本 v1.8.34 · 用户端与管理端均由 Go 服务端直接渲染（`Web.Mode=go`、`Web.AdminMode=go`），不依赖静态站产物。
+>
+> v1.8.34 更新：任务中心新增「链接检测」。支持三种触发方式：手动（检测全部 / 检测选中 / 重检失败项 / 单行检测，后台执行带进度）、定时（周期可选 6/12/24/72/168 小时，后台自动跑）、AI 辅助（对异常行分析原因并给修复建议，可设置检测后自动分析）。结果直接写在链接上，状态分为 有效 / 失效 / 受限 / 异常 / 超时 / 无法访问 / 不支持 / 未检测，可按状态筛选；定时检测发现异常会通过已配置的钉钉 / 邮件通知（手动检测只在页面提示）。检测列表默认按发布库分组总览：每组显示总数 / 异常 / 未检测、异常优先的前 20 条和“查看该库全部”入口，并支持发布库筛选与跨组勾选；发布管理的「操作」列也可直接单条检测，列表新增独立的「检测」状态列展示结果与错误。探针优先 HEAD，仅在 400/403/405/501 时回退 2 KiB Range GET，最多跟随 5 次重定向、单条总预算 12 秒；408/504 与网络超时均记为超时，重定向或网络错误不再重复发 GET，错误信息不保存完整请求 URL。
 >
 > v1.8.33 更新：投稿编号不再是顺序号 `S000123`，改为 `S{年月日}` + 4 位随机数字（如 `S202612031842`），提交时生成并存入 `Submissions."Code"` 字段 —— 编号不再暴露站点收到多少投稿；历史批次启动时按其 `CreatedAt` 一次性回填编号，已有编号永不重写。二进制支持 `durlinks-server --version` 查看版本号（与后台左下角角标同源，不会再对不上）。
 >
@@ -166,8 +168,8 @@ sudo systemctl status durlinks --no-pager
 
 ```bash
 bash deploy/go/build-linux.sh amd64 && python deploy/go/remote_deploy.py \
-  --binary dist/durlinks-server-linux-amd64 --service durlinks-go \
-  --remote-dir /opt/durlinks-go --health http://127.0.0.1:8789/
+  --binary dist/durlinks-server-linux-amd64 --service durlinks-demo \
+  --remote-dir /opt/durlinks-demo --health http://127.0.0.1:8789/
 ```
 
 （凭据从根目录 `secrets.env` 读取，不入库；Git Bash 下路径参数前加 `MSYS_NO_PATHCONV=1`。）

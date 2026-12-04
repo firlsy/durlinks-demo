@@ -140,6 +140,12 @@ type LinkDto struct {
 	IsDeleted         bool         `json:"isDeleted"`
 	LibraryID         *int         `json:"libraryId"`
 	LibraryName       *string      `json:"libraryName"`
+	CheckStatus       string       `json:"checkStatus"`
+	CheckStatusLabel  string       `json:"checkStatusLabel"`
+	CheckHTTP         int          `json:"checkHttp"`
+	CheckError        string       `json:"checkError"`
+	CheckLatency      int          `json:"checkLatency"`
+	CheckedAt         *string      `json:"checkedAt"`
 }
 
 type PagedResult struct {

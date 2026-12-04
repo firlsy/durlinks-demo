@@ -299,8 +299,15 @@ func (d *DB) schemaStatements() []string {
 		"IsHidden" %s NOT NULL,
 		"IsDeleted" %s NOT NULL,
 		"SubmissionState" INTEGER NOT NULL DEFAULT 0,
-		"LibraryId" INTEGER NULL
-	)`, pkf("PK_Links"), text, text, text, text, text, text, text, text, text, text, ts, boolT, boolT))...)
+		"LibraryId" INTEGER NULL,
+		"CheckStatus" %s NOT NULL DEFAULT '',
+		"CheckHttp" INTEGER NOT NULL DEFAULT 0,
+		"CheckError" %s NOT NULL DEFAULT '',
+		"CheckLatency" INTEGER NOT NULL DEFAULT 0,
+		"CheckedAt" %s NULL,
+		"CheckAi" %s NOT NULL DEFAULT '',
+		"CheckAiAt" %s NULL
+	)`, pkf("PK_Links"), text, text, text, text, text, text, text, text, text, text, ts, boolT, boolT, text, text, ts, text, ts))...)
 	for _, idx := range []struct{ name, col string }{
 		{"IX_Links_IsDeleted", "IsDeleted"},
 		{"IX_Links_GroupName", "GroupName"},
@@ -449,6 +456,19 @@ func (d *DB) schemaStatements() []string {
 	)`, pkf("PK_ImportTasks"), text, text, text, text, ts, ts))...)
 	out = append(out, `CREATE INDEX IF NOT EXISTS "IX_ImportTasks_CreatedAt" ON "ImportTasks" ("CreatedAt")`)
 
+	// Link validity checks: one settings row (Id=1) governs the scheduler; the
+	// per-link result lives on Links (Check* columns) so the list is a single query.
+	out = append(out, stmt(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS "CheckSettings" (
+		"Id" INTEGER NOT NULL PRIMARY KEY,
+		"Enabled" %s NOT NULL,
+		"IntervalHours" INTEGER NOT NULL,
+		"Notify" %s NOT NULL,
+		"AiAuto" %s NOT NULL,
+		"LastRunAt" %s NULL,
+		"LastRunStatus" %s NOT NULL DEFAULT '',
+		"UpdatedAt" %s NOT NULL
+	)`, boolT, boolT, boolT, ts, text, ts))...)
+
 	return out
 }
 
@@ -576,6 +596,27 @@ func (d *DB) migrate() error {
 	if !d.columnExists("LlmConfigs", "RetryOn") {
 		d.execIgnore(`ALTER TABLE "LlmConfigs" ADD COLUMN "RetryOn" TEXT NOT NULL DEFAULT 'empty,rate_limit,server,timeout,network'`)
 	}
+	// Link check columns: added for legacy databases so the panel works without a
+	// manual migration. Defaults keep every existing link "未检测".
+	tsType := "TEXT"
+	if d.pg {
+		tsType = "timestamp with time zone"
+	}
+	for _, col := range []struct{ name, ddl string }{
+		{"CheckStatus", `ALTER TABLE "Links" ADD COLUMN "CheckStatus" TEXT NOT NULL DEFAULT ''`},
+		{"CheckHttp", `ALTER TABLE "Links" ADD COLUMN "CheckHttp" INTEGER NOT NULL DEFAULT 0`},
+		{"CheckError", `ALTER TABLE "Links" ADD COLUMN "CheckError" TEXT NOT NULL DEFAULT ''`},
+		{"CheckLatency", `ALTER TABLE "Links" ADD COLUMN "CheckLatency" INTEGER NOT NULL DEFAULT 0`},
+		{"CheckedAt", `ALTER TABLE "Links" ADD COLUMN "CheckedAt" ` + tsType + ` NULL`},
+		{"CheckAi", `ALTER TABLE "Links" ADD COLUMN "CheckAi" TEXT NOT NULL DEFAULT ''`},
+		{"CheckAiAt", `ALTER TABLE "Links" ADD COLUMN "CheckAiAt" ` + tsType + ` NULL`},
+	} {
+		if !d.columnExists("Links", col.name) {
+			d.execIgnore(col.ddl)
+		}
+	}
+	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_Links_CheckStatus" ON "Links" ("CheckStatus")`)
+
 	// A recognition task runs in a goroutine: a task still marked running after a
 	// restart has no worker behind it, so it must not sit in "识别中" forever.
 	d.execIgnore(`UPDATE "ImportTasks" SET "Status" = 'failed', "Message" = '服务重启，识别已中止，可点「重新识别」' WHERE "Status" = 'running'`)
@@ -684,6 +725,19 @@ func (d *DB) seed(logf func(string, ...any)) error {
 	if err == nil {
 		if n, _ := res.RowsAffected(); n > 0 {
 			logf("已将 %d 条未归类链接归入默认发布库", n)
+		}
+	}
+
+	// 2b) Link-check settings row (scheduler off by default, notify on, AI auto off)
+	var checkRows int
+	if err := d.sql.QueryRow(`SELECT COUNT(*) FROM "CheckSettings"`).Scan(&checkRows); err != nil {
+		return err
+	}
+	if checkRows == 0 {
+		if _, err := d.sql.Exec(d.Rebind(`INSERT INTO "CheckSettings" ("Id","Enabled","IntervalHours","Notify","AiAuto","LastRunAt","LastRunStatus","UpdatedAt")
+			VALUES (1,?,?,?,?,NULL,'',?)`),
+			d.BoolValue(false), 24, d.BoolValue(true), d.BoolValue(false), d.now()); err != nil {
+			return err
 		}
 	}
 
