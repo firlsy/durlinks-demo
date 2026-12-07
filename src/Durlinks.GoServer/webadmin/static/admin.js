@@ -700,6 +700,14 @@
   // Instantiated per element: the edit modal uses fixed ids, each new draft row gets its own set.
   // opts.max = 1 turns it into a single-value picker (link type): same menu, but a new
   // choice replaces the old one instead of appending.
+  //
+  // Every committed value is a real, clickable chip, never dead text:
+  //   · click a chip       -> edit it in place (Enter/blur commits, Esc cancels, emptying it deletes it)
+  //   · click its ×        -> drop just that one
+  //   · click the box      -> existing values; picked ones are ticked and stay clickable (click to un-pick)
+  //   · type + Enter/click -> add one entry immediately, without waiting for the rest of the form
+  // `values` is the single source of truth and the hidden input is rewritten on every change,
+  // so partial input is never lost and flush() can commit a half-finished inline edit.
   function createMulti(root, listId, hidden, opts) {
     if (!root || !hidden) return null;
     opts = opts || {};
@@ -712,31 +720,121 @@
     // symbol, otherwise the text is clipped to an unreadable two characters.
     var filledHint = root.getAttribute('data-hint') || (max === 1 ? '点击更换' : '继续添加…');
     var values = [];
+    var editing = -1;   // index of the chip whose inline editor is open
+    var armed = -1;     // index marked by one Backspace: the next press removes it
+    var dupTimer = 0;
+
+    // Commas/semicolons are the separators the server splits on, so a single entry may
+    // not contain them: collapse them into a space instead of truncating the text.
+    // Existing values are otherwise kept verbatim (no space squeezing) so a save cannot
+    // silently rewrite data the user did not touch.
+    function clean(v) {
+      return String(v == null ? '' : v).replace(/[,;，；\t\r\n]+/g, ' ').trim();
+    }
+    function splitList(s) {
+      return String(s || '').split(/[,;，；\n\r]/).map(clean).filter(Boolean);
+    }
+    function dedupe(list) {
+      var out = [];
+      for (var i = 0; i < list.length; i++) if (list[i] && out.indexOf(list[i]) < 0) out.push(list[i]);
+      return out;
+    }
+    // IME guard: with a Chinese input method Enter first accepts the candidate, so
+    // committing on isComposing would swallow the text the user just typed.
+    function isComposing(e) { return e.isComposing || e.keyCode === 229; }
 
     function options() {
       var dl = document.getElementById(listId), out = [];
       if (dl) {
         var os = dl.querySelectorAll('option');
         for (var i = 0; i < os.length; i++) {
-          var v = (os[i].value || '').trim();
+          var v = clean(os[i].value || '');
           if (v && out.indexOf(v) < 0) out.push(v);
         }
       }
       return out;
     }
-    function split(s) { return (s || '').split(/[,;，；\n]/).map(function (x) { return x.trim(); }).filter(Boolean); }
+
+    function markDup(i) {
+      var c = chips.querySelector('.multi-chip[data-index="' + i + '"]');
+      if (!c) return;
+      c.classList.add('dup');
+      clearTimeout(dupTimer);
+      dupTimer = setTimeout(function () { c.classList.remove('dup'); }, 1200);
+    }
+
+    function renderChips() {
+      chips.innerHTML = '';
+      values.forEach(function (v, i) {
+        var c = document.createElement('span');
+        c.className = 'multi-chip' + (i === editing ? ' editing' : '') + (i === armed ? ' armed' : '');
+        c.setAttribute('data-index', String(i));
+        if (i === editing) {
+          var box = document.createElement('input');
+          box.type = 'text';
+          box.className = 'multi-chip-edit';
+          box.value = v;
+          box.setAttribute('aria-label', '编辑词条 ' + v);
+          box.style.width = Math.max(30, Math.min(220, String(v).length * 8 + 16)) + 'px';
+          box.addEventListener('click', function (e) { e.stopPropagation(); });
+          box.addEventListener('keydown', function (e) {
+            if (isComposing(e)) return;
+            if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commitEdit(i, box.value); }
+            else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelEdit(); }
+          });
+          // Committing re-renders (the node is gone), so only a genuine "walked away" blur gets here.
+          box.addEventListener('blur', function () {
+            setTimeout(function () { if (editing === i) commitEdit(i, box.value); }, 0);
+          });
+          c.appendChild(box);
+          chips.appendChild(c);
+          setTimeout(function () {
+            box.focus();
+            try { box.setSelectionRange(box.value.length, box.value.length); } catch (err) {}
+          }, 0);
+          return;
+        }
+        c.setAttribute('role', 'button');
+        c.setAttribute('tabindex', '0');
+        c.title = '点击编辑，× 删除';
+        var t = document.createElement('span'); t.textContent = v;
+        var x = document.createElement('button');
+        x.type = 'button'; x.className = 'multi-x'; x.textContent = '×';
+        x.title = '删除「' + v + '」';
+        x.setAttribute('aria-label', '删除 ' + v);
+        x.addEventListener('click', function (e) {
+          e.preventDefault(); e.stopPropagation();
+          // Commit a sibling's open editor first, then remove by value so the index is still right.
+          flushEdit();
+          var at = values.indexOf(v);
+          if (at >= 0) removeAt(at);
+        });
+        c.appendChild(t); c.appendChild(x);
+        c.addEventListener('click', function (e) {
+          if (e.target === x) return;
+          e.preventDefault(); e.stopPropagation();
+          // Another chip may still be open in its inline editor: commit that one first,
+          // then re-resolve this chip's index (a commit can renumber the list).
+          flushEdit();
+          var at = values.indexOf(v);
+          if (at >= 0) startEdit(at);
+        });
+        c.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); startEdit(i); }
+          else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); removeAt(i); }
+        });
+        chips.appendChild(c);
+      });
+    }
+
     function commit(vals) {
+      vals = dedupe((vals || []).map(clean).filter(Boolean));
       if (max > 0 && vals.length > max) vals = vals.slice(vals.length - max);
       values = vals;
+      editing = -1;
+      armed = -1;
       hidden.value = vals.join(',');
-      chips.innerHTML = '';
-      vals.forEach(function (v) {
-        var c = document.createElement('span'); c.className = 'multi-chip';
-        var t = document.createElement('span'); t.textContent = v;
-        var x = document.createElement('b'); x.textContent = '×'; x.title = '移除';
-        x.onclick = function (e) { e.stopPropagation(); commit(values.filter(function (w) { return w !== v; })); renderMenu(); };
-        c.appendChild(t); c.appendChild(x); chips.appendChild(c);
-      });
+      renderChips();
       // Keep an explicit hint inside the box: an empty transparent input next to
       // chips looked like plain text and users thought the field was read-only.
       if (input) input.placeholder = vals.length ? filledHint : ph;
@@ -744,7 +842,56 @@
       // netdisk fields, and the edit dialog reuses the same listener contract.
       hidden.dispatchEvent(new Event('change', { bubbles: true }));
       if (opts.onCommit) opts.onCommit(vals.slice());
+      if (menu.classList.contains('open')) renderMenu(); else menu.innerHTML = '';
     }
+
+    function startEdit(i) {
+      if (i < 0 || i >= values.length) return;
+      flushEdit();                     // no-op unless another chip was already open
+      if (i >= values.length) return;  // that flush may have shortened the list
+      menu.classList.remove('open');
+      editing = i; armed = -1;
+      renderChips();
+    }
+    function cancelEdit() {
+      editing = -1;
+      renderChips();
+      if (input) input.focus();
+    }
+    function commitEdit(i, raw) {
+      if (editing !== i) return;
+      var next = clean(raw);
+      if (!next) { removeAt(i); return; }             // emptied on purpose -> delete just this entry
+      var dup = false;
+      for (var k = 0; k < values.length; k++) if (k !== i && values[k] === next) { dup = true; break; }
+      if (dup) {                                       // never overwrite an existing entry
+        editing = -1; renderChips(); markDup(i);
+        if (input) input.focus();
+        return;
+      }
+      var copy = values.slice();
+      copy[i] = next;
+      commit(copy);
+      if (input) input.focus();
+    }
+    function removeAt(i) {
+      if (i < 0 || i >= values.length) return;
+      commit(values.filter(function (_, k) { return k !== i; }));
+      if (input) input.focus();
+    }
+    // Commits the chip that is currently open for inline editing (if any).
+    function flushEdit() {
+      if (editing < 0) return;
+      var box = chips.querySelector('.multi-chip.editing .multi-chip-edit');
+      commitEdit(editing, box ? box.value : values[editing]);
+    }
+    function armRemove() {
+      if (!values.length) return;
+      if (armed === values.length - 1) { removeAt(armed); return; }
+      armed = values.length - 1;
+      renderChips();
+    }
+
     function placeMenu() {
       // Draft lists/modals are all overflow:auto and would clip an absolute menu; use fixed positioning throughout.
       var r = root.getBoundingClientRect();
@@ -764,48 +911,87 @@
     }
     function renderMenu() {
       var kw = (input.value || '').trim().toLowerCase();
-      var opts = options().filter(function (v) {
-        return values.indexOf(v) < 0 && (!kw || v.toLowerCase().indexOf(kw) >= 0);
-      });
+      var all = options();
+      var matched = all.filter(function (v) { return !kw || v.toLowerCase().indexOf(kw) >= 0; });
+      // Picked values stay listed (ticked): an existing entry can be clicked again to
+      // un-pick it, instead of having to delete and retype the whole thing.
+      var picked = matched.filter(function (v) { return values.indexOf(v) >= 0; });
+      var fresh = matched.filter(function (v) { return values.indexOf(v) < 0; });
+      var typed = clean(input.value || '');
       menu.innerHTML = '';
-      if (!opts.length) {
-        var e = document.createElement('div'); e.className = 'multi-empty';
-        e.textContent = kw ? '按回车添加「' + input.value.trim() + '」' : '暂无可选项，直接输入后回车';
-        menu.appendChild(e);
-      } else {
-        opts.slice(0, 200).forEach(function (v) {
-          var d = document.createElement('div'); d.className = 'multi-opt';
-          var tick = document.createElement('span'); tick.className = 'tick'; tick.textContent = '+';
-          var s = document.createElement('span'); s.textContent = v;
-          d.appendChild(tick); d.appendChild(s);
-          d.onclick = function (e) {
-            e.stopPropagation(); commit(values.concat([v])); input.value = ''; renderMenu(); input.focus();
-          };
-          menu.appendChild(d);
+      function row(v, on) {
+        var d = document.createElement('div');
+        d.className = 'multi-opt' + (on ? ' on' : '');
+        var tick = document.createElement('span'); tick.className = 'tick'; tick.textContent = on ? '✓' : '+';
+        var s = document.createElement('span'); s.textContent = v;
+        d.appendChild(tick); d.appendChild(s);
+        d.addEventListener('mousedown', function (e) { e.preventDefault(); });  // keep the keyboard in the box
+        d.addEventListener('click', function (e) {
+          e.stopPropagation();
+          if (on && max !== 1) commit(values.filter(function (w) { return w !== v; }));
+          else commit(values.concat([v]));
+          input.value = '';
+          if (menu.classList.contains('open')) renderMenu();
+          input.focus();
         });
+        menu.appendChild(d);
+      }
+      picked.forEach(function (v) { row(v, true); });
+      fresh.slice(0, 200).forEach(function (v) { row(v, false); });
+      // Mouse-only path for a brand-new value: clicking the row adds it, no Enter needed.
+      if (typed && all.indexOf(typed) < 0 && values.indexOf(typed) < 0) {
+        var d2 = document.createElement('div');
+        d2.className = 'multi-opt new';
+        var n1 = document.createElement('span'); n1.className = 'tick'; n1.textContent = '＋';
+        var n2 = document.createElement('span'); n2.textContent = '新建「' + typed + '」';
+        d2.appendChild(n1); d2.appendChild(n2);
+        d2.addEventListener('mousedown', function (e) { e.preventDefault(); });
+        d2.addEventListener('click', function (e) { e.stopPropagation(); addTyped(); });
+        menu.appendChild(d2);
+      }
+      if (!menu.children.length) {
+        var e3 = document.createElement('div'); e3.className = 'multi-empty';
+        e3.textContent = max === 1 ? '暂无可选项，直接输入后回车' : '暂无可选项，输入后回车，或点「新建」';
+        menu.appendChild(e3);
       }
       menu.classList.add('open');
       placeMenu();
     }
     function addTyped() {
-      var v = (input.value || '').trim();
-      if (!v) return;
-      if (values.indexOf(v) < 0) commit(values.concat([v]));
-      input.value = ''; renderMenu();
+      var parts = splitList(input.value);
+      if (!parts.length) return;
+      var next = values.slice();
+      parts.forEach(function (p) { if (next.indexOf(p) < 0) next.push(p); });
+      input.value = '';
+      commit(next);
+      input.focus();
     }
     // Clicking the box must always reopen the menu. focus() alone is not enough:
     // after Esc (or any close that keeps focus) the input is already focused, so
     // no focus event fires and the dropdown looked dead.
     root.addEventListener('click', function (e) {
+      // Chips own their clicks (edit/delete); stealing focus here would kill the inline editor.
+      if (e.target.closest && e.target.closest('.multi-chip')) return;
       if (e.target !== input) input.focus();
       if (!menu.classList.contains('open')) renderMenu();
     });
     input.addEventListener('focus', renderMenu);
-    input.addEventListener('input', renderMenu);
+    input.addEventListener('input', function () {
+      if (armed >= 0) { armed = -1; renderChips(); }
+      renderMenu();
+    });
     input.addEventListener('keydown', function (e) {
+      if (isComposing(e)) return;   // never eat the Enter that accepts an IME candidate
       if (e.key === 'Enter') { e.preventDefault(); addTyped(); }
-      else if (e.key === 'Escape') { menu.classList.remove('open'); }
-      else if (e.key === 'Backspace' && !input.value && values.length) { commit(values.slice(0, -1)); renderMenu(); }
+      else if (e.key === 'Escape') {
+        if (armed >= 0) { armed = -1; renderChips(); }
+        menu.classList.remove('open');
+      }
+      else if (e.key === 'Backspace' && !input.value && values.length) {
+        // First Backspace arms the last chip (dashed, struck through); a second press
+        // removes it. No more silent data loss from a stray Backspace.
+        e.preventDefault(); armRemove();
+      }
     });
     // Must use the capture phase: the modal container has onclick="event.stopPropagation()",
     // so bubble-phase document listeners never see clicks inside the modal and the menu would never close.
@@ -825,10 +1011,24 @@
     window.addEventListener('resize', function () {
       if (menu.classList.contains('open')) placeMenu();
     });
-    return {
-      set: function (s) { commit(split(s)); },
-      get: function () { return values.slice(); }
+    var api = {
+      set: function (s) { commit(splitList(s)); },
+      get: function () { return values.slice(); },
+      // Commits an in-progress inline edit so saveLink cannot drop a half-edited chip.
+      flush: function () { flushEdit(); },
+      isEditing: function () { return editing >= 0; }
     };
+    root.__multiApi = api;
+    return api;
+  }
+
+  // Commits every pending inline chip edit inside `scope` before a save/duplicate reads the hidden inputs.
+  function flushMultis(scope) {
+    var roots = (scope || document).querySelectorAll('.multi');
+    for (var i = 0; i < roots.length; i++) {
+      var api = roots[i].__multiApi;
+      if (api) api.flush();
+    }
   }
 
   var multis = {
@@ -957,6 +1157,8 @@
   };
   window.duplicateLinkDraft = function (btn) {
     var row = btn.closest('.link-draft');
+    // A chip still being edited inline must be committed first, otherwise the clone copied the stale hidden value.
+    flushMultis(row);
     function v(cls) { var e = row.querySelector(cls); return e ? e.value : ''; }
     var opt = {
       linkType: v('.draft-type'), title: v('.d-title'), url: v('.d-url'), groupName: v('.d-group'),
@@ -1033,6 +1235,9 @@
       .map(function (u) { return { url: u, title: null }; });
   }
   window.saveLink = function () {
+    // Commit any chip whose inline editor is still open, so a partially edited entry is
+    // saved as edited instead of silently falling back to the previous value.
+    flushMultis(document.getElementById('linkModal'));
     var id = Number(document.getElementById('lfId').value || 0);
     var draftsMode = document.getElementById('linkFormDrafts').style.display !== 'none';
     var lib = Number(new URL(location.href).searchParams.get('lib') || 0);

@@ -524,11 +524,39 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; -webkit-
   min-height: 34px; padding: 4px 6px; border: 1px solid #e5e7eb; border-radius: 7px; background: #fff; cursor: text; }
 .multi:focus-within { border-color: #94a3b8; }
 .multi-chips { display: contents; }
-.multi-chip { display: inline-flex; align-items: center; gap: 1px; max-width: 100%; padding: 1px 3px 1px 7px;
-  border-radius: 5px; background: #eef2f7; color: #334155; font-size: 12px; line-height: 20px; }
+/* Chips are clickable, editable entries: hover/focus must read as a control, not as plain text */
+.multi-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; padding: 1px 2px 1px 7px;
+  border: 1px solid transparent; border-radius: 5px; background: #eef2f7; color: #334155;
+  font-size: 12px; line-height: 20px; cursor: pointer; user-select: none;
+  transition: background .12s ease, border-color .12s ease; }
 .multi-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.multi-chip b { font-weight: 400; color: #94a3b8; cursor: pointer; padding: 0 3px; font-size: 13px; }
-.multi-chip b:hover { color: #dc2626; }
+.multi-chip:hover { background: #dfe9f4; border-color: #c7d7e8; }
+.multi-chip:active { background: #d3e0ee; }
+.multi-chip:focus-visible { outline: 2px solid #2563eb; outline-offset: 1px; }
+.multi-chip .multi-x, .multi-chip b { font: inherit; font-weight: 400; line-height: 1; color: #94a3b8;
+  background: none; border: 0; border-radius: 3px; cursor: pointer; padding: 3px 4px; font-size: 12px; }
+.multi-chip .multi-x:hover, .multi-chip b:hover { color: #fff; background: #ef4444; }
+/* Inline editor: the chip itself becomes the input */
+.multi-chip.editing { padding: 0 3px; background: #fff; border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37,99,235,.12); cursor: text; }
+/* The inline editor is an <input> living inside the modal: it must not inherit the
+   modal's field styling (width/height/padding/border/focus ring), or the chip explodes. */
+.multi-chip-edit,
+.modal-body .multi .multi-chip-edit,
+.console .modal-body .multi .multi-chip-edit,
+.console .form-2col .multi .multi-chip-edit {
+  width: auto; height: auto; min-width: 30px; margin: 0; padding: 0 2px;
+  border: 0; border-radius: 0; background: transparent; box-shadow: none;
+  outline: none; font: inherit; color: inherit;
+}
+.console .modal-body .multi .multi-chip-edit:focus,
+.console .form-2col .multi .multi-chip-edit:focus {
+  border: 0; outline: none; box-shadow: none;
+}
+/* One Backspace armed the removal: dashed + struck through until confirmed */
+.multi-chip.armed { background: #fef2f2; border: 1px dashed #fca5a5; color: #b91c1c; text-decoration: line-through; }
+/* Edit rejected: that value already exists in the field */
+.multi-chip.dup { border-color: #f59e0b; box-shadow: 0 0 0 3px rgba(245,158,11,.2); }
 .modal-body .multi .multi-input { flex: 1 1 80px; width: auto; min-width: 70px; border: 0; outline: none;
   padding: 2px 3px; font-size: 12px; background: transparent; box-shadow: none; }
 .multi-menu { position: absolute; z-index: 30; left: 0; right: 0; top: 100%; margin-top: 4px; max-height: 190px;
@@ -541,6 +569,13 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; -webkit-
   font-size: 12px; color: #374151; cursor: pointer; }
 .multi-opt:hover { background: #f4f6f9; }
 .multi-opt .tick { width: 10px; color: #4a6178; font-weight: 700; }
+/* Already picked: stays clickable so it can be toggled off without deleting + retyping */
+.multi-opt.on { background: #eef4ff; color: #1d4ed8; }
+.multi-opt.on:hover { background: #e2ecff; }
+.multi-opt.on .tick { color: #2563eb; }
+/* New value typed but absent from the option list: click to add, no Enter required */
+.multi-opt.new { margin-top: 2px; border-top: 1px solid #eef0f3; color: #2563eb; }
+.multi-opt.new:hover { background: #eef4ff; }
 .multi-empty { padding: 6px 8px; font-size: 12px; color: #9ca3af; }
 
 /* Move/copy to another library */
@@ -681,7 +716,8 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; -webkit-
 .draft-row > .multi .multi-chips { display: contents; }
 .draft-row .multi .multi-input { flex: 0 0 auto; width: 34px; min-width: 28px; padding: 1px 2px; font-size: 11.5px; }
 .draft-row .multi-chip { flex: 0 0 auto; font-size: 11px; line-height: 18px; padding: 0 2px 0 5px; border-radius: 4px; }
-.draft-row .multi-chip b { font-size: 12px; padding: 0 2px; }
+.draft-row .multi-chip b, .draft-row .multi-chip .multi-x { font-size: 12px; padding: 2px 2px; }
+.draft-row .multi-chip-edit { min-width: 18px; font-size: 11px; }
 .modal-body textarea:focus { outline: none; border-color: #94a3b8; }
 .import-excel { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
 .import-excel > a { font-size: 12.5px; }
