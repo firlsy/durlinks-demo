@@ -629,3 +629,45 @@ func TestPublishLinkRowsHaveCheckAction(t *testing.T) {
 		t.Fatalf("publish row does not render the check result: %s", html)
 	}
 }
+
+// 失效链接整行浅灰底：只给「打不开」的行加 row-dead，受限 / 未检测不涂灰，避免把
+// 只是没检测过、或浏览器里其实能打开的行误标成坏链。
+func TestCheckFailedDrivesDeadRow(t *testing.T) {
+	for _, s := range []string{checkBroken, checkWarn, checkUnreachable, checkTimeout} {
+		if !checkFailed(s) {
+			t.Fatalf("%s 应算失效，需要标灰底", s)
+		}
+	}
+	for _, s := range []string{"", checkOK, checkBlocked, checkUnsupported} {
+		if checkFailed(s) {
+			t.Fatalf("%q 不应标灰底", s)
+		}
+	}
+
+	var out bytes.Buffer
+	err := adminTemplate.ExecuteTemplate(&out, "publishLinkRows", []LinkDto{
+		{ID: 1, Title: "坏链", URL: "https://dead.example.com", IconURL: "https://dead.example.com/favicon.ico",
+			CheckStatus: checkBroken, CheckStatusLabel: "失效"},
+		{ID: 2, Title: "好链", URL: "https://ok.example.com", CheckStatus: checkOK, CheckStatusLabel: "有效"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := out.String()
+	if strings.Count(html, `class="row-dead"`) != 1 {
+		t.Fatalf("应只给失效行加一个 row-dead，实际：%s", html)
+	}
+	if !strings.Contains(html, `<img class="cell-favicon" src="https://dead.example.com/favicon.ico"`) {
+		t.Fatalf("有图标时应渲染 favicon 图片：%s", html)
+	}
+	if !strings.Contains(html, `data-icon-pending="1"`) || !strings.Contains(html, `<span class="cell-icon-txt">链</span>`) {
+		t.Fatalf("没有图标的行仍要保留来源字母占位：%s", html)
+	}
+	// html/template 在 onclick 这类 JS 上下文里会给数值插值补空格（"runCheckOne( 1 ,this)"），
+	// 所以只断言动作名仍然存在，不比对精确的空格。
+	for _, action := range []string{"runCheckOne(", "openLinkEdit(", "setHidden(", "delOne("} {
+		if !strings.Contains(html, action) {
+			t.Fatalf("加灰底不能影响原有行内操作，缺少 %s：%s", action, html)
+		}
+	}
+}

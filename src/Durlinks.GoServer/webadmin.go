@@ -17,9 +17,11 @@ import (
 var adminAssets embed.FS
 
 // assetVersion derives short content hashes for the embedded CSS/JS so cache busting
-// is automatic: editing admin.css / admin.js changes the URL query on the next build.
+// is automatic: editing admin.css / admin.v2.css / admin.js changes the URL query on
+// the next build. admin.v2.css carries the v2 console layer, so it must be part of
+// the CSS hash — otherwise a style change ships but browsers keep the cached file.
 var assetVersion = func() (css, js string) {
-	return shortHash("webadmin/static/admin.css"), shortHash("webadmin/static/admin.js")
+	return shortHash("webadmin/static/admin.css") + shortHash("webadmin/static/admin.v2.css"), shortHash("webadmin/static/admin.js")
 }
 
 func shortHash(name string) string {
@@ -35,8 +37,11 @@ var adminTemplate = template.Must(template.New("admin.html").Funcs(template.Func
 	"ptr":   func(p *string) string { return ptrStr(p) },
 	"isAI":  func(s ImportSource) bool { return s == ImportAI },
 	"isSub": func(s ImportSource) bool { return s == ImportSubmission },
-	"join":  strings.Join,
-	"sub":   func(a, b int) int { return a - b },
+	// dead marks rows whose link check failed (404 / unreachable / timeout ...), so
+	// the list can grey them out without the template knowing the status vocabulary.
+	"dead": checkFailed,
+	"join": strings.Join,
+	"sub":  func(a, b int) int { return a - b },
 	// ver renders the console footer version from the single AppVersion constant, so the
 	// badge cannot drift away from what `durlinks-server --version` reports.
 	"ver": func() string { return AppVersion },

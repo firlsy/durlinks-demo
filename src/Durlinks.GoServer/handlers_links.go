@@ -340,6 +340,9 @@ func (a *App) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	// Icon resolution needs the public internet and must not slow the save down; the
+	// row exists now, so the goroutine can fill IconUrl whenever the site answers.
+	a.refreshLinkIcon(newID, urlText)
 	writeOK(w, map[string]int{"id": newID})
 }
 
@@ -516,6 +519,14 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "链接不存在")
 		return
 	}
+	// Current URL and icon decide whether the icon has to be resolved again: an edit
+	// that only touches the title must not blast a needless request at the site.
+	var storedURL, storedIcon sql.NullString
+	if err := tx.QueryRow(a.db.Rebind(`SELECT "Url", COALESCE("IconUrl", '') FROM "Links" WHERE "Id" = ?`), id).
+		Scan(&storedURL, &storedIcon); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
 
 	sets := []string{}
 	args := []any{}
@@ -523,6 +534,10 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 		sets = append(sets, `"`+col+`" = ?`)
 		args = append(args, v)
 	}
+	// finalURL tracks what the row will point at after this update, so the icon can
+	// be resolved against exactly that address.
+	finalURL := storedURL.String
+	iconStale := false
 	if dto.LibraryID != nil {
 		// Must query inside the transaction: SQLite has a single connection; a query
 		// outside tx would wait forever for the connection and block permanently
@@ -574,6 +589,14 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		add("Url", u)
+		finalURL = u
+		// A different host means the stored favicon belongs to the previous site:
+		// clear it so the row shows the placeholder until the new icon arrives,
+		// instead of displaying another site's logo next to this link.
+		if !sameSite(storedURL.String, u) {
+			add("IconUrl", "")
+			iconStale = true
+		}
 		if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "LinkUrls" WHERE "LinkId" = ?`), id); err != nil {
 			writeInternalErr(w, err)
 			return
@@ -611,6 +634,11 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 	if err := tx.Commit(); err != nil {
 		writeInternalErr(w, err)
 		return
+	}
+	// Only resolve again when the address changed to a site we have no icon for; a
+	// title/remark-only edit keeps the icon it already had (and stays offline).
+	if dto.URL != nil && (iconStale || strings.TrimSpace(storedIcon.String) == "") {
+		a.refreshLinkIcon(id, finalURL)
 	}
 	writeOK(w, map[string]string{"message": "已保存"})
 }
@@ -914,6 +942,9 @@ func (a *App) handleImportLinks(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 
 	count := 0
+	// Freshly imported rows get their icons resolved right after the commit, so an
+	// import does not land as a wall of placeholder badges.
+	newIDs := make([]int, 0, len(items))
 	for _, item := range items {
 		urlText := ""
 		if strings.TrimSpace(item.RawText) != "" {
@@ -962,6 +993,7 @@ func (a *App) handleImportLinks(w http.ResponseWriter, r *http.Request) {
 			writeInternalErr(w, err)
 			return
 		}
+		newIDs = append(newIDs, id)
 		for i, u := range splitLines(urlText) {
 			if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "LinkUrls" ("LinkId","Url","SortOrder") VALUES (?,?,?)`), id, u, i); err != nil {
 				writeInternalErr(w, err)
@@ -977,6 +1009,7 @@ func (a *App) handleImportLinks(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	a.startIconsForIDs(newIDs)
 	writeOK(w, map[string]any{"imported": count, "source": "AI接入"})
 }
 

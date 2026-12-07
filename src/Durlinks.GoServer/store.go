@@ -200,7 +200,8 @@ func (d *DB) queryLinks(q LinkQuery, public bool) ([]LinkDto, int, error) {
 	listSQL := d.Rebind(`SELECT l."Id", l."SortOrder", l."LinkType", l."GroupName", l."Title", l."Url",
 		l."ExtractCode", l."ExpireAt", l."Platform", l."Version", l."Remark", l."Summary",
 		l."CreatedAt", l."ImportSource", l."IsHidden", l."IsDeleted", l."LibraryId", lib."Name",
-		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt"` + base +
+		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt",
+		COALESCE(l."IconUrl", '')` + base +
 		` ORDER BY l."SortOrder", l."Id" LIMIT ? OFFSET ?`)
 	rows, err := d.sql.Query(listSQL, append(args, q.PageSize, offset)...)
 	if err != nil {
@@ -224,7 +225,7 @@ func (d *DB) queryLinks(q LinkQuery, public bool) ([]LinkDto, int, error) {
 		if err := rows.Scan(&it.ID, &sortOrder, &it.LinkType, &it.GroupName, &it.Title, &it.URL,
 			&extract, &expire, &platform, &version, &remark, &summary,
 			&createdAt, &importSource, &isHidden, &isDeleted, &libraryID, &libraryName,
-			&checkStatus, &checkHTTP, &checkError, &checkLatency, &checkedAt); err != nil {
+			&checkStatus, &checkHTTP, &checkError, &checkLatency, &checkedAt, &it.IconURL); err != nil {
 			return nil, 0, err
 		}
 		it.SortOrder = sortOrder

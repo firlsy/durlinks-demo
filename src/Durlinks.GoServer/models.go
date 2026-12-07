@@ -75,6 +75,10 @@ type Link struct {
 	PendingTags string
 	LibraryID   *int
 	LibraryName *string
+	// IconURL is the site's favicon address, resolved once when the link is saved
+	// (see site_icon.go). Empty means "no usable icon": the list then falls back to
+	// the import-source badge instead of showing a broken image.
+	IconURL string
 }
 
 type Tag struct {
@@ -124,6 +128,7 @@ type LinkDto struct {
 	GroupName         string       `json:"groupName"`
 	Title             string       `json:"title"`
 	URL               string       `json:"url"`
+	IconURL           string       `json:"iconUrl"`
 	Urls              []string     `json:"urls"`
 	ExtractCode       *string      `json:"extractCode"`
 	ExpireAt          *string      `json:"expireAt"`

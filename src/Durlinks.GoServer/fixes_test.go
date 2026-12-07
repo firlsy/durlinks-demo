@@ -392,6 +392,10 @@ func TestSecurityHeaders(t *testing.T) {
 	if !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "default-src 'self'") {
 		t.Errorf("CSP 缺少关键指令: %q", csp)
 	}
+	// 列表要显示各站点自己的 favicon，img-src 必须允许外部图片，其余指令保持收紧
+	if !strings.Contains(csp, "img-src 'self' data: https:") {
+		t.Errorf("CSP 的 img-src 应允许外部站点图标: %q", csp)
+	}
 }
 
 // Tag deletion is a two-step flow: the first attempt returns 409 with inUse; only with force=1 is the tag actually deleted (and associations removed).

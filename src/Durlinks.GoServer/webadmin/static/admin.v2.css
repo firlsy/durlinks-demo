@@ -508,6 +508,12 @@ h1, h2, h3 { letter-spacing: -.01em; }
 }
 .console .grid tbody tr:last-child td { border-bottom: 0; }
 .console .grid tr:hover td { background: #f8fbff; }
+/* 检测未通过的链接（失效 / 无法访问 / 超时 / 异常）整行浅灰底，和能打开的链接区分开。
+   受限（401/403）与未检测不涂灰，避免把只是没检测过、或浏览器里其实能打开的行标成坏链。 */
+.console .grid tr.row-dead td { background: #f1f3f8; }
+.console .grid tr.row-dead:hover td { background: #e9edf5; }
+.console .grid tr.row-dead .cell-title { color: var(--ink-600); }
+.console .grid tr.row-dead .cell-sub { color: var(--ink-400); }
 .console .grid a { color: var(--brand); }
 .console .grid a:hover { text-decoration: underline; }
 .console .grid .url-cell {
@@ -544,6 +550,16 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .console .cell-icon.violet { background: var(--violet-050); color: var(--violet); }
 .console .cell-icon.rose { background: var(--rose-050); color: var(--rose); }
 .console .cell-icon.blue { background: var(--brand-050); color: var(--brand-600); }
+/* 站点 favicon：图片盖住字母占位，加载失败时 onerror 把 img 移除，字母占位自动露出，
+   既不会出现破图，也不会撑动布局（26px 方格尺寸不变）。 */
+.console .cell-icon { position: relative; overflow: hidden; }
+.console .cell-favicon {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  padding: 2px; box-sizing: border-box;
+  object-fit: contain;
+  background: #fff;
+}
 .console .cell-name { min-width: 0; display: flex; flex-direction: column; line-height: 1.45; }
 .console .grid .cell-title {
   display: block; max-width: 260px;

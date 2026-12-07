@@ -1,3 +1,7 @@
+{{ define "linkIconBadge" }}
+                      <span class="cell-icon{{ if isAI .ImportSource }} violet{{ else if isSub .ImportSource }} rose{{ else }} blue{{ end }}" data-icon-pending="{{ if .IconURL }}0{{ else }}1{{ end }}" title="{{ if .IconURL }}站点图标{{ else }}未取到站点图标，显示来源标识{{ end }}"><span class="cell-icon-txt">{{ if isAI .ImportSource }}AI{{ else if isSub .ImportSource }}投{{ else }}链{{ end }}</span>{{ if .IconURL }}<img class="cell-favicon" src="{{ .IconURL }}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">{{ end }}</span>
+{{ end }}
+
 {{ define "publishLinksTableHead" }}
               <colgroup>
                 <col style="width:30px"><col><col style="width:124px"><col style="width:50px">
@@ -14,11 +18,11 @@
 
 {{ define "publishLinkRows" }}
   {{ range . }}
-                <tr>
+                <tr data-link-id="{{ .ID }}"{{ if dead .CheckStatus }} class="row-dead" title="检测未通过：该链接可能已失效"{{ end }}>
                   <td><input type="checkbox" class="row-check" value="{{ .ID }}"></td>
                   <td>
                     <div class="cell-main">
-                      <span class="cell-icon {{ if isAI .ImportSource }}violet{{ else if isSub .ImportSource }}rose{{ else }}blue{{ end }}">{{ if isAI .ImportSource }}AI{{ else if isSub .ImportSource }}投{{ else }}链{{ end }}</span>
+                      {{ template "linkIconBadge" . }}
                       <span class="cell-name">
                         <a class="cell-title" href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .Title }}">{{ .Title }}</a>
                         <span class="cell-sub" title="{{ ptr .Summary }}">{{ ptr .Summary }}</span>
@@ -60,11 +64,11 @@
 
 {{ define "linkRows" }}
   {{ range . }}
-                <tr>
+                <tr data-link-id="{{ .ID }}"{{ if dead .CheckStatus }} class="row-dead" title="检测未通过：该链接可能已失效"{{ end }}>
                   <td><input type="checkbox" class="row-check" value="{{ .ID }}"></td>
                   <td>
                     <div class="cell-main">
-                      <span class="cell-icon {{ if isAI .ImportSource }}violet{{ else if isSub .ImportSource }}rose{{ else }}blue{{ end }}">{{ if isAI .ImportSource }}AI{{ else if isSub .ImportSource }}投{{ else }}链{{ end }}</span>
+                      {{ template "linkIconBadge" . }}
                       <span class="cell-name">
                         <a class="cell-title" href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .Title }}">{{ .Title }}</a>
                         <span class="cell-sub" title="{{ ptr .Summary }}">{{ ptr .Summary }}</span>
@@ -365,6 +369,8 @@
               <button onclick="batchHidden(false)">显示</button>
               <button class="danger" onclick="batchDel()">删除</button>
               <button onclick="openDedupe()" title="清理当前库内 URL 重复的链接">去重</button>
+              <button onclick="startIconBackfill()" title="为缺少图标的链接抓取站点 favicon：勾选时只补勾选的，未勾选时补最久未抓取的 200 条；同一域名 30 分钟内只抓一次">补图标</button>
+              <span class="enrich-progress" id="iconProgress" style="display:none"></span>
               <button onclick="exportLinks()">导出</button>
             </div>
 

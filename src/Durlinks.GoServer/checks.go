@@ -77,6 +77,20 @@ func checkSuccess(s string) bool {
 	return s == checkOK || s == checkUnsupported || s == ""
 }
 
+// checkFailed reports a status that means the link does not open: the list greys
+// those rows out (浅灰底) so dead links stop competing with working ones.
+//
+// 受限 (blocked, 401/403/451) is deliberately excluded — those pages usually open
+// fine in a browser and only refuse automated probes; 不支持 (magnet/ed2k/thunder)
+// and 未检测 are not "broken" either.
+func checkFailed(s string) bool {
+	switch s {
+	case checkBroken, checkWarn, checkUnreachable, checkTimeout:
+		return true
+	}
+	return false
+}
+
 // linkCheckClient is the outbound client for validity probes: public IPs only
 // (dial-time check), http+https, redirects followed up to 5 hops.
 var linkCheckClient = pageFetchClient()

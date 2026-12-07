@@ -3173,4 +3173,93 @@
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadNotify);
     else loadNotify();
   }
+
+  // ---------- Site icons (favicon) ----------
+  // Saving a link resolves its favicon in the background, so a reload right after the
+  // save can still show the letter badge. A couple of short polls swap the placeholder
+  // for the image once it lands. Nothing here changes existing behaviour: if the image
+  // fails to load, onerror removes it and the letter badge stays exactly as before.
+  (function () {
+    function iconRows() {
+      var rows = document.querySelectorAll('.publish-links-grid tr[data-link-id]');
+      var out = [];
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].querySelector('.cell-icon[data-icon-pending="1"]')) {
+          out.push(Number(rows[i].getAttribute('data-link-id')));
+        }
+      }
+      return out;
+    }
+    function paint(tr, iconUrl) {
+      var badge = tr.querySelector('.cell-icon');
+      if (!badge || badge.querySelector('.cell-favicon')) return;
+      var img = document.createElement('img');
+      img.className = 'cell-favicon';
+      img.alt = '';
+      img.loading = 'lazy';
+      img.referrerPolicy = 'no-referrer';
+      img.onerror = function () { img.remove(); };
+      img.src = iconUrl;
+      badge.appendChild(img);
+      badge.setAttribute('data-icon-pending', '0');
+      badge.setAttribute('title', '站点图标');
+    }
+    function pollPendingIcons() {
+      var ids = iconRows();
+      if (!ids.length) return;
+      api('/api/admin/link-icons?ids=' + ids.join(','), 'GET').then(function (r) {
+        if (!r.ok) return;
+        var items = (r.data && r.data.items) || [];
+        for (var i = 0; i < items.length; i++) {
+          var it = items[i];
+          if (!it || !it.iconUrl) continue;
+          var tr = document.querySelector('.publish-links-grid tr[data-link-id="' + it.id + '"]');
+          if (tr) paint(tr, it.iconUrl);
+        }
+      });
+    }
+    window.pollPendingIcons = pollPendingIcons;
+    if (document.querySelector('.publish-links-grid')) {
+      // Most sites answer within the first beat; the later passes cover slow hosts and
+      // the case where the first attempt timed out.
+      var delays = [800, 2500, 6000, 12000];
+      for (var i = 0; i < delays.length; i++) setTimeout(pollPendingIcons, delays[i]);
+    }
+
+    var iconTimer = null;
+    function pollIconJob() {
+      var bar = document.getElementById('iconProgress');
+      fetch('/api/admin/link-icons/status', { headers: { 'Authorization': 'Bearer ' + token() } })
+        .then(function (r) { return r.json(); })
+        .then(function (s) {
+          if (bar) {
+            bar.style.display = '';
+            bar.textContent = s.done + '/' + s.total + '  ✓' + s.ok + '  ✗' + s.failed + (s.message ? '  ' + s.message : '');
+          }
+          if (s.running) {
+            iconTimer = setTimeout(pollIconJob, 1200);
+            return;
+          }
+          iconTimer = null;
+          if (s.done > 0) setTimeout(function () { location.reload(); }, 900);
+        })
+        .catch(function () { iconTimer = null; });
+    }
+    // Back-fills existing rows: the table selection wins, otherwise the 200 least
+    // recently attempted links (hosts are cached, so a big library is cheap).
+    window.startIconBackfill = function () {
+      var ids = selectedIds();
+      var payload = ids.length ? { ids: ids, scope: 'selected' } : { scope: 'all', limit: 200 };
+      api('/api/admin/link-icons/run', 'POST', payload).then(function (r) {
+        if (!r.ok) { flash(r.data.message || '补图标启动失败', true); return; }
+        pollIconJob();
+      });
+    };
+    if (document.getElementById('iconProgress')) {
+      fetch('/api/admin/link-icons/status', { headers: { 'Authorization': 'Bearer ' + token() } })
+        .then(function (r) { return r.json(); })
+        .then(function (s) { if (s.running) pollIconJob(); })
+        .catch(function () {});
+    }
+  })();
 })();

@@ -306,8 +306,10 @@ func (d *DB) schemaStatements() []string {
 		"CheckLatency" INTEGER NOT NULL DEFAULT 0,
 		"CheckedAt" %s NULL,
 		"CheckAi" %s NOT NULL DEFAULT '',
-		"CheckAiAt" %s NULL
-	)`, pkf("PK_Links"), text, text, text, text, text, text, text, text, text, text, ts, boolT, boolT, text, text, ts, text, ts))...)
+		"CheckAiAt" %s NULL,
+		"IconUrl" %s NOT NULL DEFAULT '',
+		"IconAt" %s NULL
+	)`, pkf("PK_Links"), text, text, text, text, text, text, text, text, text, text, ts, boolT, boolT, text, text, ts, text, ts, text, ts))...)
 	for _, idx := range []struct{ name, col string }{
 		{"IX_Links_IsDeleted", "IsDeleted"},
 		{"IX_Links_GroupName", "GroupName"},
@@ -616,6 +618,18 @@ func (d *DB) migrate() error {
 		}
 	}
 	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_Links_CheckStatus" ON "Links" ("CheckStatus")`)
+
+	// Site icons: resolved from the link's page right after saving (site_icon.go).
+	// IconUrl keeps only the image address, so the icon survives an external CDN
+	// change of mind no more than a plain <img> would; IconAt records the last
+	// attempt so 补图标 can rotate through the misses instead of retrying the same
+	// dead hosts first.
+	if !d.columnExists("Links", "IconUrl") {
+		d.execIgnore(`ALTER TABLE "Links" ADD COLUMN "IconUrl" TEXT NOT NULL DEFAULT ''`)
+	}
+	if !d.columnExists("Links", "IconAt") {
+		d.execIgnore(`ALTER TABLE "Links" ADD COLUMN "IconAt" ` + tsType + ` NULL`)
+	}
 
 	// A recognition task runs in a goroutine: a task still marked running after a
 	// restart has no worker behind it, so it must not sit in "识别中" forever.

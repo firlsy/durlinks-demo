@@ -21,7 +21,7 @@ const claimsKey ctxKey = 1
 
 // AppVersion is the release number: `durlinks-server --version` prints it and the admin
 // console footer shows the same string. Bump it together with docs/VERSION.md.
-const AppVersion = "1.8.34"
+const AppVersion = "1.8.35"
 
 type App struct {
 	db           *DB
@@ -377,7 +377,10 @@ func (a *App) securityHeadersMW(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy",
-			"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "+
+			// img-src keeps https:/http: because the link list renders each site's own
+			// favicon straight from that site (site_icon.go); scripts, frames and form
+			// posts stay same-origin.
+			"default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; "+
 				"script-src 'self' 'unsafe-inline'; connect-src 'self'; "+
 				"frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		next.ServeHTTP(w, r)
@@ -454,6 +457,13 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/admin/links/move", a.handleMoveLinks)
 	mux.HandleFunc("POST /api/admin/links/copy", a.handleCopyLinks)
 	mux.HandleFunc("POST /api/admin/links/dedupe", a.handleDedupe)
+
+	// Site icons (favicon) shown before every link title: resolved in the background
+	// when a link is saved, and back-filled for existing rows on demand.
+	mux.HandleFunc("GET /api/admin/link-icons", a.handleLinkIcons)
+	mux.HandleFunc("POST /api/admin/link-icons/run", a.handleRunIconBackfill)
+	mux.HandleFunc("GET /api/admin/link-icons/status", a.handleIconStatus)
+	mux.HandleFunc("POST /api/admin/link-icons/cancel", a.handleCancelIconBackfill)
 	mux.HandleFunc("POST /api/admin/submissions/{id}/approve", a.handleApproveSubmission)
 	mux.HandleFunc("POST /api/admin/submissions/{id}/reject", a.handleRejectSubmission)
 	// Submission batches: view and review as a whole by batch
