@@ -2,7 +2,32 @@
 
 The test server runs `durlinks-demo.service` — a statically linked single binary with all frontend templates, CSS, JS and import templates `go:embed`-ed into the binary. **Replacing one file + restarting the service** is all it takes: no static asset uploads, no Node or any other runtime.
 
-> This document records no host addresses, domains or passwords. Connection details live in `secrets.env` at the repo root (already in `.gitignore`; `SERVER_HOST` / `SERVER_SSH_PORT` / `SERVER_USER` / `SERVER_PASSWORD`).
+> This document records no host addresses, domains or passwords. Connection details live in a
+> `secrets.env` file (`SERVER_HOST` / `SERVER_SSH_PORT` / `SERVER_USER` / `SERVER_PASSWORD`);
+> it is git-ignored and may live **outside the repo** — pass its path with `--env-file`.
+> In this workspace it is the "服务器信息.txt" file next to the GitHub key material, not a
+> file inside the repository, so do not expect `./secrets.env` to exist.
+
+## Naming: this project is `durlinks-demo`
+
+This repository is **durlinks-demo**. On the shared test host there is a second, unrelated
+project whose unit is `durlinks.service`, and the two must never be confused:
+
+| | durlinks-demo (this project) | durlinks (another project) |
+|---|---|---|
+| systemd unit | `durlinks-demo.service` | `durlinks.service` |
+| Directory | `/opt/durlinks-demo` | `/opt/durlinks/app` |
+| Service user | `root` | `durlinks` |
+| Env file | `/opt/durlinks-demo/durlinks.env` | `appsettings.json` in place |
+| Deploy with | this document / `deploy/go/remote_deploy.py` | out of scope here |
+
+- **Never** `systemctl restart durlinks`, `systemctl stop durlinks`, or `mv` anything into
+  `/opt/durlinks/app` from this repo: that is the other project, and taking it down has
+  nothing to do with durlinks-demo.
+- `deploy/durlinks.service` and `deploy/go/build-release.sh` in this repo describe that
+  standalone install (`/opt/durlinks`, user `durlinks`); they are **not** used for the demo
+  host. The demo host only ever gets `/opt/durlinks-demo/durlinks-server` replaced.
+- The unit name `durlinks-go` appears in older notes; it no longer exists — ignore it.
 
 ## Server layout
 
@@ -50,6 +75,32 @@ Script behavior:
 - The target path comes from `systemctl show durlinks-demo -p ExecStart`, never guessed from filenames
 
 `--dry-run` only compares; `--force` re-pushes unconditionally (useful when validating the pipeline).
+
+### No Go toolchain on the dev machine? Build in Docker on the server
+
+The frontend is `go:embed`-ed, so **any** UI change needs a rebuild; without a local Go you
+can hand the source to the server and compile it there (this is how the 2026-12-07 chip fix
+was shipped):
+
+```bash
+# 1) tar src/Durlinks.GoServer, SFTP it to /tmp/dl-build-<ts> on the host
+# 2) build inside a golang image, then replace + restart + probe
+docker run --rm -v /tmp/dl-build-<ts>:/src -w /src -v /tmp/dl-build-<ts>/out:/out \
+  golang:1.27 sh -c 'export PATH=/usr/local/go/bin:$PATH GOPROXY=https://goproxy.cn,direct; \
+    gofmt -l . && go vet ./... && go test ./... && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w" -o /out/durlinks-server .'
+```
+
+Two traps, both learned the hard way:
+
+- Use `sh -c`, **not** `sh -lc`: the login shell drops `/usr/local/go/bin` from `PATH` and every
+  command fails with `gofmt: not found` / `go: not found`.
+- Pin `golang:1.27` (matches `go.mod`); only `golang:1.27` and `golang:1.26-alpine` are present
+  on the host, and `docker pull` of anything else is painfully slow there.
+
+Then finish exactly like the one-click flow: verify `<out>/durlinks-server --version`, back up
+`durlinks-server` with a timestamp, `install -m 755` + atomic `mv`, `systemctl restart
+durlinks-demo`, probe 8789/8788/login, and roll the backup back on any failure.
 
 ## Verification
 

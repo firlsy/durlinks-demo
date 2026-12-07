@@ -1,3 +1,7 @@
+# NOTE: this unit is the standalone "durlinks" install of another project on the shared host
+# (/opt/durlinks/app, user durlinks). It is NOT the unit used to run this repository's
+# test instance: that one is `durlinks-demo.service` in /opt/durlinks-demo.
+# See docs/DEPLOY-TEST.md ("Naming: this project is durlinks-demo") before touching either.
 [Unit]
 Description=Durlinks Go Server (public :8789 / admin :8788)
 After=network-online.target

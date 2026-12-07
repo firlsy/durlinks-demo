@@ -162,6 +162,7 @@ Notes:
 - For PostgreSQL, set `Database.Provider` to `postgres` and add `ConnectionStrings:Postgres`.
 - The import template is embedded in the binary; no extra xlsx upload is needed.
 - Upgrade = replace the binary and `sudo systemctl restart durlinks`; data stays under `/opt/durlinks/data/`.
+- This repository is **durlinks-demo**: its test instance runs as `durlinks-demo.service` in `/opt/durlinks-demo`. The `durlinks` user/unit and `/opt/durlinks` paths above belong to a **separate project** on the same host — never restart or overwrite it (see `docs/DEPLOY-TEST.md` → "Naming").
 
 Incremental deployment (build → SFTP → sha256 check → atomic replace → restart → health check → rollback) is documented in `docs/DEPLOY-TEST.md`.
 

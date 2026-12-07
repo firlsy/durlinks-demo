@@ -163,6 +163,7 @@ sudo systemctl status durlinks --no-pager
 - 不想用配置文件，就在 unit 里加 `EnvironmentFile=/etc/durlinks/durlinks.env`，键值统一用 `DURLINKS_*`。
 - **导入模板已内置进二进制**，不用再往服务器拷 xlsx；要自定义就放 `/opt/durlinks/app/templates/导入模板.xlsx` 覆盖。
 - 升级 = 换 `/opt/durlinks/app/durlinks-server` + `sudo systemctl restart durlinks`；数据始终在 `/opt/durlinks/data/`。
+- 本项目是 **durlinks-demo**：测试实例跑在 `durlinks-demo.service`、目录 `/opt/durlinks-demo`。上面这套 `durlinks` 用户 / `durlinks.service` / `/opt/durlinks` 属于**同机另一个项目**，不要重启或覆盖（见 `docs/DEPLOY-TEST.md` 的「Naming」一节）。
 
 日常增量更新（交叉编译 → SFTP 推送 → sha256 校验 → 原子替换 → 重启 → 探活 → 失败自动回滚）用一条命令，详见 `docs/DEPLOY-TEST.md`：
 
