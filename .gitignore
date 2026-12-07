@@ -44,6 +44,11 @@ appsettings.Production.json
 /src/Durlinks.GoServer/*.exe
 *.exe
 
+# go build 在单 main 包目录下按模块末段命名二进制，产出 server（无扩展名）
+# 不忽略的话每次本地构建都会在 git status 里留一个待误提交的产物
+/src/Durlinks.GoServer/server
+/src/Durlinks.GoServer/durlinks-server
+
 # 本地数据表（真实书签/导入导出），只保留内置进二进制的导入模板
 *.xlsx
 !src/Durlinks.GoServer/templates/import-template.xlsx
