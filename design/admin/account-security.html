@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>账号设置 · durlinks 管理控制台</title>
+<link rel="stylesheet" href="assets/admin.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" data-sidebar data-active="account"></aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title">账号设置</div>
+        <div class="page-sub">账号安全、数据导出与投稿通知</div>
+      </div>
+      <div class="top-actions">
+        <button class="btn ghost" data-toast="演示：已退出登录">⇥ 退出</button>
+      </div>
+    </header>
+
+    <div class="content">
+      <div class="grid-2">
+        <div>
+          <!-- 账号信息 -->
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">账号信息</div>
+              <div class="card-tools"><span class="badge green">正常</span></div>
+            </div>
+            <div style="display:flex;align-items:center;gap:14px;margin-bottom:14px">
+              <div class="avatar" style="width:52px;height:52px;font-size:19px;background:linear-gradient(140deg,#1e3a8a,#3b82f6)">A</div>
+              <div>
+                <div style="font-size:16px;font-weight:650;color:var(--ink-900)">admin</div>
+                <div class="hint">超级管理员 · 最近登录 12-04 16:20（203.0.113.42）</div>
+              </div>
+            </div>
+            <div class="kv">
+              <div class="kv-row"><span>用户名</span><b>admin</b><span class="val-right hint">不可修改</span></div>
+              <div class="kv-row"><span>角色</span><b>超级管理员</b></div>
+              <div class="kv-row"><span>账号创建</span><b>2025-11-02</b><span class="val-right hint">使用 397 天</span></div>
+              <div class="kv-row"><span>API 令牌</span><b>2 个有效</b><span class="val-right"><button class="btn xs" data-toast="演示：管理 API 令牌">管理</button></span></div>
+            </div>
+          </div>
+
+          <!-- MFA -->
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">两步验证（MFA） <span class="badge green">已开启</span></div>
+            </div>
+            <p class="hint block">登录时需额外输入验证器 App 的 6 位动态码；关闭需同时校验动态码与密码。</p>
+            <div class="kv" style="margin-bottom:12px">
+              <div class="kv-row"><span>绑定设备</span><b>Google Authenticator</b><span class="val-right hint">绑定于 2026-03-02</span></div>
+              <div class="kv-row"><span>备用码</span><b>剩余 8 个</b><span class="val-right"><button class="btn xs" data-toast="演示：已生成新的备用码">重新生成</button></span></div>
+            </div>
+            <div class="form-grid">
+              <div class="field"><span class="label">当前动态码</span><input class="input" placeholder="000000" maxlength="6" style="letter-spacing:.2em"></div>
+              <div class="field"><span class="label">当前密码</span><input class="input" type="password" placeholder="••••••••"></div>
+            </div>
+            <div class="form-actions">
+              <button class="btn danger" data-toast="演示：关闭 MFA 需二次确认">关闭 MFA</button>
+              <button class="btn" data-open="mfaModal">重新绑定</button>
+            </div>
+          </div>
+
+          <!-- 修改密码 -->
+          <div class="card">
+            <div class="card-head tight"><div class="card-title">修改密码</div></div>
+            <div class="form-grid one" style="gap:10px">
+              <div class="field"><span class="label">当前密码</span><input class="input" type="password"></div>
+              <div class="field"><span class="label">新密码</span><input class="input" type="password" placeholder="至少 8 位，建议含大小写与符号"></div>
+              <div class="field"><span class="label">确认新密码</span><input class="input" type="password"></div>
+            </div>
+            <div class="form-actions"><button class="btn primary" data-toast="演示：密码已更新">保存</button><span class="hint">修改后其它设备上的会话会失效。</span></div>
+          </div>
+        </div>
+
+        <div>
+          <!-- 登录记录 -->
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">最近登录</div>
+              <div class="card-tools"><button class="btn ghost sm" data-toast="演示：查看全部登录日志">全部</button></div>
+            </div>
+            <div class="table-wrap">
+              <table class="data">
+                <thead><tr><th>时间</th><th>IP</th><th>方式</th><th>结果</th></tr></thead>
+                <tbody>
+                  <tr><td class="nowrap">12-04 16:20</td><td>203.0.113.42</td><td>密码 + MFA</td><td><span class="badge green">成功</span></td></tr>
+                  <tr><td class="nowrap">12-04 09:12</td><td>203.0.113.42</td><td>密码 + MFA</td><td><span class="badge green">成功</span></td></tr>
+                  <tr><td class="nowrap">12-03 21:40</td><td>198.51.100.24</td><td>密码 + MFA</td><td><span class="badge green">成功</span></td></tr>
+                  <tr><td class="nowrap">12-03 02:14</td><td>45.77.12.9</td><td>密码</td><td><span class="badge rose">动态码错误</span></td></tr>
+                  <tr><td class="nowrap">12-02 18:02</td><td>203.0.113.42</td><td>密码 + MFA</td><td><span class="badge green">成功</span></td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="hint" style="margin-top:10px">发现陌生 IP 请立即修改密码并关闭 MFA 后重新绑定。</p>
+          </div>
+
+          <!-- 导出 -->
+          <div class="card">
+            <div class="card-head tight"><div class="card-title">导出数据</div></div>
+            <p class="hint block">导出链接、发布库、数量统计与部署/备份信息（zip）。包内不含数据库口令、JWT 密钥、LLM API Key 或用户密码。</p>
+            <div class="field" style="margin-bottom:10px">
+              <span class="label">输入当前账号密码以确认</span>
+              <input class="input" type="password" placeholder="••••••••">
+            </div>
+            <div class="form-actions" style="margin-top:0">
+              <button class="btn primary" data-toast="演示：正在生成压缩包…">生成并下载压缩包</button>
+              <span class="hint">上次导出 12-01 10:22</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 通知渠道 -->
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">通知渠道（投稿提醒）</div>
+          <div class="card-desc">提交投稿后按启用的渠道推送，内容可用模板自定义</div>
+          <div class="card-tools"><span class="badge green">钉钉已启用</span></div>
+        </div>
+
+        <div class="notify-grid">
+          <div class="notify-card">
+            <div class="head">
+              <b>钉钉机器人</b>
+              <span class="switch" style="margin-left:auto"><input type="checkbox" checked><span class="track"></span></span>
+            </div>
+            <div class="field" style="margin-bottom:10px">
+              <span class="label">Webhook 地址</span>
+              <input class="input" value="https://oapi.dingtalk.com/robot/send?access_token=••••••">
+            </div>
+            <div class="field">
+              <span class="label">加签密钥（安全设置选「加签」时填）</span>
+              <input class="input" type="password" value="SEC••••••••">
+            </div>
+            <div class="form-actions" style="margin-top:10px">
+              <button class="btn sm" data-toast="演示：测试消息已发送">发送测试</button>
+              <span class="hint">最近推送：12-04 16:12 成功</span>
+            </div>
+          </div>
+
+          <div class="notify-card">
+            <div class="head">
+              <b>邮件</b>
+              <span class="switch" style="margin-left:auto"><input type="checkbox"><span class="track"></span></span>
+            </div>
+            <div class="notify-2col" style="margin-bottom:10px">
+              <div class="field"><span class="label">SMTP 主机</span><input class="input" placeholder="smtp.qq.com"></div>
+              <div class="field"><span class="label">端口</span><input class="input" placeholder="465"></div>
+            </div>
+            <div class="notify-2col" style="margin-bottom:10px">
+              <div class="field"><span class="label">账号</span><input class="input" placeholder="you@example.com"></div>
+              <div class="field"><span class="label">密码 / 授权码</span><input class="input" type="password" placeholder="留空表示不修改"></div>
+            </div>
+            <div class="notify-2col">
+              <div class="field"><span class="label">发件人</span><input class="input" placeholder="留空则用账号"></div>
+              <div class="field"><span class="label">收件人</span><input class="input" placeholder="多个用逗号分隔"></div>
+            </div>
+            <label class="follow-check" style="margin-top:8px;display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-600)"><input type="checkbox" class="check"> 使用 SSL/TLS 直连（465 端口）</label>
+          </div>
+        </div>
+
+        <div class="form-row" style="margin-top:14px">
+          <label class="label" style="display:block;margin-bottom:6px">推送内容模板
+            <span class="hint" style="font-weight:400">可用占位符：{code} {ip} {count} {library} {items} {time}</span>
+          </label>
+          <textarea class="textarea" rows="6" spellcheck="false">【新投稿】{code}
+IP：{ip} · 共 {count} 条 · 发布库：{library}
+{items}
+提交时间：{time}</textarea>
+        </div>
+
+        <div class="note" style="margin-top:10px">
+          推送预览：<br>
+          【新投稿】S-20261204-0187<br>
+          IP：203.0.113.42 · 共 3 条 · 发布库：软件下载<br>
+          Adobe Photoshop 2025 / Adobe Illustrator 2025 / Camera Raw 17.0<br>
+          提交时间：12-04 16:12
+        </div>
+
+        <div class="form-actions">
+          <button class="btn primary" data-toast="演示：通知设置已保存">保存通知设置</button>
+          <button class="btn" data-toast="演示：测试通知已发送">发送测试通知</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- MFA 重新绑定 -->
+<div class="modal-mask" id="mfaModal">
+  <div class="modal sm">
+    <div class="modal-head"><span>重新绑定验证器</span><button class="modal-x" data-close>×</button></div>
+    <div class="modal-body">
+      <p class="hint block">1. 在验证器 App（Google / Microsoft Authenticator）中手动添加账号，密钥如下：</p>
+      <div class="secret-box">
+        <code>JBSW Y3DP EHPK 3PXP</code>
+        <button class="btn xs" data-toast="演示：密钥已复制">复制</button>
+      </div>
+      <p class="hint" style="margin-top:14px">2. 输入 App 显示的 6 位动态码完成绑定：</p>
+      <div class="toolbar" style="margin:0">
+        <input class="input" placeholder="000000" maxlength="6" style="width:130px;letter-spacing:.2em">
+        <button class="btn primary" data-toast="演示：绑定成功">确认绑定</button>
+      </div>
+      <p class="hint" style="margin-top:12px">绑定成功后，旧的验证器立即失效。</p>
+    </div>
+    <div class="modal-foot"><span class="spacer"></span><button class="btn" data-close>取消</button></div>
+  </div>
+</div>
+
+<script src="assets/pages.js"></script>
+</body>
+</html>

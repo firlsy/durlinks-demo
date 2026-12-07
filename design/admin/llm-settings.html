@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM 设置 · durlinks 管理控制台</title>
+<link rel="stylesheet" href="assets/admin.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" data-sidebar data-active="llm"></aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title">LLM 设置</div>
+        <div class="page-sub">配置识别与补料使用的模型服务，可挂多个站点与模型</div>
+      </div>
+      <div class="top-actions">
+        <button class="btn ghost" data-toast="演示：已重新检测全部服务商">⟳ 全部检测</button>
+        <button class="btn primary" data-open="providerModal">＋ 添加提供商</button>
+      </div>
+    </header>
+
+    <div class="content">
+      <div class="banner">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M11 3.5l1.7 4.8 4.8 1.7-4.8 1.7L11 16.5 9.3 11.7 4.5 10l4.8-1.7z"/></svg>
+        <div>当前默认：<b>硅基流动 · DeepSeek-V3</b>。识别任务与批量补料都会使用默认站点的当前模型；失败按重试策略自动重试。</div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">模型服务 <span class="badge gray">4</span></div>
+            <div class="card-desc">点模型名切换当前使用项</div>
+          </div>
+
+          <!-- 默认服务商 -->
+          <div class="provider on">
+            <div class="provider-main">
+              <div class="provider-name">
+                硅基流动
+                <span class="proto">openai</span>
+                <span class="badge blue">默认</span>
+              </div>
+              <div class="provider-meta">https://api.siliconflow.cn/v1 · 密钥已保存</div>
+              <div class="model-chips">
+                <button class="model-chip on">deepseek-ai/DeepSeek-V3</button>
+                <button class="model-chip">Qwen/Qwen2.5-72B-Instruct</button>
+                <button class="model-chip">deepseek-ai/DeepSeek-R1</button>
+              </div>
+              <div class="status-line" style="margin-top:9px"><i class="status-dot"></i>检测正常 · 延迟 412 ms · 今日 38 次调用</div>
+            </div>
+            <div class="provider-acts">
+              <button class="btn sm" data-toast="检测通过：412 ms">检测</button>
+              <button class="btn sm" data-open="providerModal">编辑</button>
+              <button class="btn sm danger" data-toast="演示：删除需二次确认">×</button>
+            </div>
+          </div>
+
+          <!-- 未配置 -->
+          <div class="provider">
+            <div class="provider-main">
+              <div class="provider-name">
+                OpenAI 官方
+                <span class="proto">openai</span>
+                <span class="badge amber">未配置</span>
+              </div>
+              <div class="provider-meta">https://api.openai.com/v1 · 缺少 API 密钥</div>
+              <div class="model-chips">
+                <button class="model-chip on">gpt-4o-mini</button>
+                <button class="model-chip">gpt-4o</button>
+              </div>
+              <div class="status-line" style="margin-top:9px"><i class="status-dot warn"></i>未填写密钥，暂不可用</div>
+            </div>
+            <div class="provider-acts">
+              <button class="btn sm" data-toast="演示：检测失败，缺少密钥">检测</button>
+              <button class="btn sm" data-open="providerModal">编辑</button>
+              <button class="btn sm" data-toast="演示：已设为默认">设为默认</button>
+              <button class="btn sm danger" data-toast="演示：删除需二次确认">×</button>
+            </div>
+          </div>
+
+          <!-- 失败 -->
+          <div class="provider">
+            <div class="provider-main">
+              <div class="provider-name">
+                智谱 GLM
+                <span class="proto">openai</span>
+                <span class="badge rose">检测失败</span>
+              </div>
+              <div class="provider-meta">https://open.bigmodel.cn/api/paas/v4 · 401 invalid api key</div>
+              <div class="model-chips">
+                <button class="model-chip">glm-4-flash</button>
+                <button class="model-chip">glm-4-plus</button>
+              </div>
+              <div class="status-line" style="margin-top:9px;color:var(--rose)"><i class="status-dot err"></i>上一次成功：12-01 14:22</div>
+            </div>
+            <div class="provider-acts">
+              <button class="btn sm" data-toast="演示：401 invalid api key">检测</button>
+              <button class="btn sm" data-open="providerModal">编辑</button>
+              <button class="btn sm" data-toast="演示：已设为默认">设为默认</button>
+              <button class="btn sm danger" data-toast="演示：删除需二次确认">×</button>
+            </div>
+          </div>
+
+          <!-- 本地 -->
+          <div class="provider">
+            <div class="provider-main">
+              <div class="provider-name">
+                本地 Ollama
+                <span class="proto">openai</span>
+                <span class="badge gray">离线</span>
+              </div>
+              <div class="provider-meta">http://127.0.0.1:11434/v1 · 无密钥</div>
+              <div class="model-chips">
+                <button class="model-chip">qwen2.5:14b</button>
+              </div>
+              <div class="status-line" style="margin-top:9px"><i class="status-dot err"></i>连接被拒绝（服务未启动）</div>
+            </div>
+            <div class="provider-acts">
+              <button class="btn sm" data-toast="演示：连接被拒绝">检测</button>
+              <button class="btn sm" data-open="providerModal">编辑</button>
+              <button class="btn sm" data-toast="演示：已设为默认">设为默认</button>
+              <button class="btn sm danger" data-toast="演示：删除需二次确认">×</button>
+            </div>
+          </div>
+
+          <p class="hint" style="margin-top:4px">同一站点可挂多个模型，模型名可任意自定义；默认站点用于识别与批量补料。</p>
+        </div>
+
+        <div>
+          <div class="card">
+            <div class="card-head tight"><div class="card-title">全局生成参数</div></div>
+            <div class="form-grid">
+              <div class="field"><span class="label">温度</span><input class="input" value="0.3"></div>
+              <div class="field"><span class="label">单次超时（秒）</span><input class="input" value="30"></div>
+              <div class="field"><span class="label">并发请求数</span><input class="input" value="4"></div>
+              <div class="field"><span class="label">单任务最大条数</span><input class="input" value="200"></div>
+              <div class="field span-2"><span class="label">系统提示词（补料）</span>
+                <textarea class="textarea" rows="4">按链接指向的内容生成一句话中文摘要（不超过 40 字）与 2–4 个标准短标签，不要编造版本号。</textarea>
+              </div>
+            </div>
+            <div class="form-actions"><button class="btn primary" data-toast="演示：参数已保存">保存参数</button><button class="btn" data-toast="演示：已恢复默认">恢复默认</button></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head tight"><div class="card-title">近 7 天调用</div></div>
+            <div class="kv">
+              <div class="kv-row"><span>识别任务</span><b>23 次</b><span class="val-right badge green">成功率 82.6%</span></div>
+              <div class="kv-row"><span>批量补料</span><b>312 条</b><span class="val-right badge blue">成功 298</span></div>
+              <div class="kv-row"><span>平均延迟</span><b>1.8 s</b><span class="val-right hint">P95 4.6 s</span></div>
+              <div class="kv-row"><span>自动重试</span><b>17 次</b><span class="val-right hint">限流 11 · 超时 4 · 格式 2</span></div>
+            </div>
+            <div style="margin-top:12px">
+              <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--ink-500);margin-bottom:6px">
+                <span>本月用量（估算）</span><span>1.24M / 5M tokens</span>
+              </div>
+              <div class="progress"><i style="width:25%"></i></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 提供商编辑 -->
+<div class="modal-mask" id="providerModal">
+  <div class="modal lg">
+    <div class="modal-head"><span>编辑提供商 · 硅基流动</span><button class="modal-x" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="form-grid">
+        <div class="field"><span class="label">提供商名称</span><input class="input" value="硅基流动"></div>
+        <div class="field"><span class="label">API 密钥</span><input class="input" value="sk-••••••••••••••••" type="password"></div>
+      </div>
+      <p class="hint" style="margin-top:6px">已保存密钥，留空表示不修改。</p>
+
+      <div class="form-section">端点设置</div>
+      <div class="form-grid">
+        <div class="field"><span class="label">协议</span>
+          <select class="select">
+            <option>OpenAI 兼容（Chat Completions）</option>
+            <option>OpenAI Responses</option>
+            <option>Anthropic Messages</option>
+            <option>Gemini</option>
+          </select>
+        </div>
+        <div class="field"><span class="label">Base URL</span><input class="input" value="https://api.siliconflow.cn/v1"></div>
+      </div>
+      <p class="hint" style="margin-top:6px">填到版本路径即可，保存后自动拼接请求路径。</p>
+
+      <div class="form-section">模型列表</div>
+      <div class="chip-input" style="min-height:44px">
+        <span class="tag">deepseek-ai/DeepSeek-V3</span>
+        <span class="tag">Qwen/Qwen2.5-72B-Instruct</span>
+        <span class="tag">deepseek-ai/DeepSeek-R1</span>
+        <input placeholder="输入或选择模型名">
+      </div>
+      <div class="toolbar" style="margin-top:8px">
+        <button class="btn sm" data-toast="演示：获取到 18 个可用模型">获取可用模型</button>
+        <span class="hint">模型名可自定义，点标签可设为当前使用项。</span>
+      </div>
+
+      <div class="form-section">重试设置</div>
+      <div class="form-grid">
+        <div class="field"><span class="label">重试策略</span>
+          <select class="select"><option>默认（仅临时错误）</option><option>仅临时错误</option><option>所有错误</option></select>
+        </div>
+        <div class="field"><span class="label">最大重试次数</span><input class="input" value="8"></div>
+      </div>
+      <div class="checks" style="margin-top:10px">
+        <label><input type="checkbox" class="check" checked> 空响应</label>
+        <label><input type="checkbox" class="check"> 响应格式错误</label>
+        <label><input type="checkbox" class="check"> 配额已用尽</label>
+        <label><input type="checkbox" class="check" checked> 请求限流</label>
+        <label><input type="checkbox" class="check" checked> 服务器错误</label>
+        <label><input type="checkbox" class="check"> 流提前结束</label>
+        <label><input type="checkbox" class="check" checked> 超时</label>
+        <label><input type="checkbox" class="check" checked> 网络错误</label>
+      </div>
+
+      <div class="checks" style="margin-top:16px">
+        <label><input type="checkbox" class="check" checked> 设为默认配置</label>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" data-close>取消</button>
+      <span class="spacer"></span>
+      <button class="btn" data-toast="检测通过：412 ms">检测</button>
+      <button class="btn primary" data-toast="演示：已保存">保存</button>
+    </div>
+  </div>
+</div>
+
+<script src="assets/pages.js"></script>
+</body>
+</html>

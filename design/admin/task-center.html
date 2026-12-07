@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>任务中心 · durlinks 管理控制台</title>
+<link rel="stylesheet" href="assets/admin.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" data-sidebar data-active="tasks"></aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title">任务中心</div>
+        <div class="page-sub">AI 识别任务队列 · 后台执行，完成后入库</div>
+      </div>
+      <div class="top-actions">
+        <button class="btn ghost" data-toast="已刷新（演示）">⟳ 刷新</button>
+        <button class="btn primary" data-open="taskModal">＋ 下发导入任务</button>
+      </div>
+    </header>
+
+    <div class="content">
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">识别任务 <span class="badge blue">8</span></div>
+          <div class="card-desc">最近 24 小时完成 5 个，失败 1 个</div>
+          <div class="card-tools">
+            <span class="status-line"><i class="status-dot warn"></i>1 个任务识别中</span>
+          </div>
+        </div>
+
+        <p class="hint" style="margin-bottom:12px">
+          在「发布管理 → 导入 → AI 接入」或本页「下发导入任务」提交链接后会生成识别任务。提交后可关闭窗口，
+          识别完成后点行内「导入」入库，勾选多个任务可批量导入。
+        </p>
+
+        <div class="toolbar">
+          <button class="btn soft sm" data-open="taskModal">＋ 下发导入任务</button>
+          <span class="hint">默认导入「软件下载」</span>
+          <span class="spacer"></span>
+          <span class="hint">已选 <b data-sel-count>0</b> 个任务</span>
+          <button class="btn sm" data-toast="演示：批量导入 2 个任务">批量导入</button>
+          <button class="btn sm ghost" data-toast="演示：已取消选择">取消选择</button>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data" style="min-width:980px">
+            <colgroup>
+              <col style="width:34px"><col style="width:118px"><col><col style="width:118px">
+              <col style="width:64px"><col style="width:132px"><col style="width:214px">
+            </colgroup>
+            <thead>
+              <tr>
+                <th><input type="checkbox" class="check" data-checkall></th>
+                <th>创建时间</th><th>识别内容</th><th>状态</th><th>条数</th><th>导入到</th>
+                <th style="text-align:right">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><input type="checkbox" class="check row-check"></td>
+                <td class="nowrap">今天 15:42<br><span class="hint">#1042</span></td>
+                <td>
+                  <div class="cell-title">Adobe Illustrator 2025 / PotPlayer 1.7 …</div>
+                  <div class="cell-sub">识别完成，共 8 条，2 条缺摘要</div>
+                </td>
+                <td><span class="badge amber">待导入</span></td>
+                <td class="num">8 条</td>
+                <td><select class="select sm"><option>软件下载</option><option>设计资源</option><option>内部工具</option></select></td>
+                <td class="td-actions">
+                  <button class="btn xs" data-open="previewModal">预览</button>
+                  <button class="btn xs primary" data-toast="已导入 8 条到「软件下载」">导入</button>
+                  <button class="btn xs" data-toast="演示：按原文重新识别">重新识别</button>
+                  <button class="btn xs danger" data-toast="演示：删除任务">×</button>
+                </td>
+              </tr>
+              <tr>
+                <td><input type="checkbox" class="check row-check"></td>
+                <td class="nowrap">今天 14:08<br><span class="hint">#1041</span></td>
+                <td>
+                  <div class="cell-title">Figma 社区插件合集 / IconPark 图标库</div>
+                  <div class="cell-sub">识别完成，共 5 条，全部已补料</div>
+                </td>
+                <td><span class="badge amber">待导入</span></td>
+                <td class="num">5 条</td>
+                <td><select class="select sm"><option>设计资源</option><option>软件下载</option></select></td>
+                <td class="td-actions">
+                  <button class="btn xs" data-open="previewModal">预览</button>
+                  <button class="btn xs primary" data-toast="已导入 5 条到「设计资源」">导入</button>
+                  <button class="btn xs" data-toast="演示：按原文重新识别">重新识别</button>
+                  <button class="btn xs danger" data-toast="演示：删除任务">×</button>
+                </td>
+              </tr>
+              <tr>
+                <td><input type="checkbox" class="check row-check" disabled></td>
+                <td class="nowrap">今天 11:26<br><span class="hint">#1040</span></td>
+                <td>
+                  <div class="cell-title">Blender 4.3 LTS / Krita 5.2 / Inkscape 1.4</div>
+                  <div class="cell-sub">正在抓取页面标题与摘要…</div>
+                  <div class="progress" style="margin-top:6px;max-width:220px"><i style="width:62%"></i></div>
+                </td>
+                <td><span class="badge blue">识别中 62%</span></td>
+                <td class="num">—</td>
+                <td><select class="select sm" disabled><option>软件下载</option></select></td>
+                <td class="td-actions">
+                  <button class="btn xs" data-toast="演示：识别中，暂不可预览">预览</button>
+                  <button class="btn xs" disabled>导入</button>
+                  <button class="btn xs danger" data-toast="演示：删除任务">×</button>
+                </td>
+              </tr>
+              <tr>
+                <td><input type="checkbox" class="check row-check"></td>
+                <td class="nowrap">昨天 21:03<br><span class="hint">#1039</span></td>
+                <td>
+                  <div class="cell-title">Windows 11 24H2 官方镜像</div>
+                  <div class="cell-sub">已导入 3 条 · 操作人 admin</div>
+                </td>
+                <td><span class="badge green">已导入</span></td>
+                <td class="num">3 条</td>
+                <td><select class="select sm" disabled><option>软件下载</option></select></td>
+                <td class="td-actions">
+                  <button class="btn xs" data-open="previewModal">预览</button>
+                  <button class="btn xs" disabled>导入</button>
+                  <button class="btn xs" data-toast="演示：按原文重新识别">重新识别</button>
+                  <button class="btn xs danger" data-toast="演示：删除任务">×</button>
+                </td>
+              </tr>
+              <tr>
+                <td><input type="checkbox" class="check row-check"></td>
+                <td class="nowrap">昨天 18:40<br><span class="hint">#1038</span></td>
+                <td>
+                  <div class="cell-title">某网盘分享链接（3 条）</div>
+                  <div class="cell-sub" style="color:var(--rose)">抓取失败：目标站点返回 403，请在预览中手动补充</div>
+                </td>
+                <td><span class="badge rose">失败</span></td>
+                <td class="num">0 条</td>
+                <td><select class="select sm"><option>内部工具</option><option>软件下载</option></select></td>
+                <td class="td-actions">
+                  <button class="btn xs" data-open="previewModal">预览</button>
+                  <button class="btn xs primary" data-toast="演示：手动补充后可导入">导入</button>
+                  <button class="btn xs" data-toast="演示：按原文重新识别">重新识别</button>
+                  <button class="btn xs danger" data-toast="演示：删除任务">×</button>
+                </td>
+              </tr>
+              <tr>
+                <td><input type="checkbox" class="check row-check"></td>
+                <td class="nowrap">昨天 16:12<br><span class="hint">#1037</span></td>
+                <td>
+                  <div class="cell-title">Obsidian 插件包 / 7-Zip / Everything</div>
+                  <div class="cell-sub">已导入 6 条 · 操作人 ops-lin</div>
+                </td>
+                <td><span class="badge green">已导入</span></td>
+                <td class="num">6 条</td>
+                <td><select class="select sm" disabled><option>软件下载</option></select></td>
+                <td class="td-actions">
+                  <button class="btn xs" data-open="previewModal">预览</button>
+                  <button class="btn xs" disabled>导入</button>
+                  <button class="btn xs" data-toast="演示：按原文重新识别">重新识别</button>
+                  <button class="btn xs danger" data-toast="演示：删除任务">×</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="pager">
+          <span>共 8 个任务 · 第 1 / 1 页</span>
+          <div class="pages">
+            <button class="pg" disabled>«</button>
+            <button class="pg on">1</button>
+            <button class="pg" disabled>»</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2e">
+        <div class="card">
+          <div class="card-head tight"><div class="card-title">任务统计（近 7 天）</div></div>
+          <div class="kv">
+            <div class="kv-row"><span>下发任务</span><b>23 个</b><span class="val-right badge gray">日均 3.3</span></div>
+            <div class="kv-row"><span>识别成功</span><b>19 个</b><span class="val-right badge green">82.6%</span></div>
+            <div class="kv-row"><span>已导入链接</span><b>97 条</b><span class="val-right badge blue">平均 4.2 条/任务</span></div>
+            <div class="kv-row"><span>平均耗时</span><b>38 秒</b><span class="val-right hint">P95 1 分 12 秒</span></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head tight"><div class="card-title">识别失败常见原因</div></div>
+          <div class="rank">
+            <div class="rank-row"><span class="rank-no">1</span><span class="rank-name">链接需要登录 / 403 拒绝抓取</span><span class="rank-val">3</span></div>
+            <div class="rank-row"><span class="rank-no">2</span><span class="rank-name">网盘分享已失效</span><span class="rank-val">2</span></div>
+            <div class="rank-row"><span class="rank-no">3</span><span class="rank-name">模型返回格式错误（已自动重试）</span><span class="rank-val">1</span></div>
+          </div>
+          <p class="hint" style="margin-top:12px">可在「LLM 设置 → 重试设置」调整重试策略与错误类型。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 预览并导入 -->
+<div class="modal-mask" id="previewModal">
+  <div class="modal xl">
+    <div class="modal-head">
+      <span>预览识别结果 · #1042</span>
+      <span class="sub">共 8 条 · 可直接修改后导入</span>
+      <button class="modal-x" data-close>×</button>
+    </div>
+    <div class="modal-body">
+      <div class="toolbar">
+        <span class="badge amber">待导入</span>
+        <span class="hint">修改内容会随导入一起保存，不会影响原始任务。</span>
+        <span class="spacer"></span>
+        <button class="btn sm" data-toast="演示：已重新补料 2 条">✦ 补全缺失摘要</button>
+      </div>
+      <div class="table-wrap rounded">
+        <table class="data" style="min-width:860px">
+          <thead>
+            <tr><th style="width:30px">#</th><th>名称</th><th>URL</th><th>摘要</th><th>标签</th><th style="width:120px">分组</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="num">1</td>
+              <td><input class="input sm" value="Adobe Illustrator 2025"></td>
+              <td><a class="cell-url" href="#">pan.baidu.com/s/1Illus</a></td>
+              <td><input class="input sm" value="矢量图形设计工具，含 2025 版素材库"></td>
+              <td><span class="tag-list"><span class="tag">设计</span><span class="tag">中文</span></span></td>
+              <td><input class="input sm" value="设计"></td>
+            </tr>
+            <tr>
+              <td class="num">2</td>
+              <td><input class="input sm" value="PotPlayer 1.7.22347"></td>
+              <td><a class="cell-url" href="#">cdn.example.com/potplayer.exe</a></td>
+              <td><input class="input sm" value="轻量视频播放器，支持硬解与字幕"></td>
+              <td><span class="tag-list"><span class="tag">影视</span><span class="tag">绿色版</span></span></td>
+              <td><input class="input sm" value="影视"></td>
+            </tr>
+            <tr>
+              <td class="num">3</td>
+              <td><input class="input sm" value="Krita 5.2.6"></td>
+              <td><a class="cell-url" href="#">krita.org/download</a></td>
+              <td><input class="input sm" value="" placeholder="待补充"></td>
+              <td><span class="tag-list"><span class="tag">开源</span></span></td>
+              <td><input class="input sm" value="设计"></td>
+            </tr>
+            <tr>
+              <td class="num">4</td>
+              <td><input class="input sm" value="Everything 1.4.1"></td>
+              <td><a class="cell-url" href="#">voidtools.com/downloads</a></td>
+              <td><input class="input sm" value="本地文件极速搜索工具"></td>
+              <td><span class="tag-list"><span class="tag">效率</span><span class="tag">免费</span></span></td>
+              <td><input class="input sm" value="效率"></td>
+            </tr>
+            <tr>
+              <td class="num">5</td>
+              <td><input class="input sm" value="Inkscape 1.4"></td>
+              <td><a class="cell-url" href="#">inkscape.org/release</a></td>
+              <td><input class="input sm" value="开源矢量绘图软件，兼容 SVG"></td>
+              <td><span class="tag-list"><span class="tag">开源</span><span class="tag">设计</span></span></td>
+              <td><input class="input sm" value="设计"></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="hint" style="margin-top:8px">仅展示前 5 条，导入时会写入全部 8 条。</p>
+    </div>
+    <div class="modal-foot">
+      <span class="hint">导入到「软件下载」</span>
+      <span class="spacer"></span>
+      <button class="btn" data-close>取消</button>
+      <button class="btn" data-toast="演示：修改已保存">保存修改</button>
+      <button class="btn primary" data-toast="已导入 8 条链接">导入</button>
+    </div>
+  </div>
+</div>
+
+<!-- 下发任务 -->
+<div class="modal-mask" id="taskModal">
+  <div class="modal">
+    <div class="modal-head"><span>下发导入任务</span><button class="modal-x" data-close>×</button></div>
+    <div class="modal-body">
+      <p class="hint block">提交后识别在后台进行，可关闭本窗口；完成后到任务中心点「导入」即可入库。</p>
+      <div class="form-row">
+        <label class="label" style="display:block;margin-bottom:6px">导入到发布库</label>
+        <select class="select"><option>软件下载</option><option>设计资源</option><option>学习资料</option><option>内部工具</option></select>
+      </div>
+      <div class="form-row">
+        <label class="label" style="display:block;margin-bottom:6px">粘贴链接（每行一条，可附说明）</label>
+        <textarea class="textarea" rows="7" placeholder="https://example.com/app.exe（每行一条，可附提取码等说明）"></textarea>
+      </div>
+    </div>
+    <div class="modal-foot"><span class="spacer"></span><button class="btn" data-close>取消</button><button class="btn primary" data-toast="任务已提交，可在列表查看进度">提交任务</button></div>
+  </div>
+</div>
+
+<script src="assets/pages.js"></script>
+</body>
+</html>

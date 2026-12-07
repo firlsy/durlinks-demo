@@ -5,98 +5,187 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>DurLinks · 管理登录</title>
 <style>
-  :root { color-scheme: light; }
+  :root { color-scheme: light;
+    --ink-900:#101828; --ink-700:#344054; --ink-600:#475467; --ink-500:#667085; --ink-400:#98a2b3; --ink-300:#c4cddb;
+    --line:#e6ecf4; --brand:#2563eb; --brand-600:#1d4ed8; --brand-050:#eff4ff; --brand-line:#c9dbff;
+    --rose:#e11d48; --green:#047857;
+  }
   * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; min-height: 100%; }
   body {
-    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
-    font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-    background: radial-gradient(1200px 600px at 50% -10%, #e8efff 0%, #f6f8fc 45%, #eef1f6 100%);
-    color: #111827;
+    font-family: -apple-system, "SF Pro SC", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: var(--ink-900);
+    background: #fff;
+    -webkit-font-smoothing: antialiased;
   }
-  .card {
-    width: 380px; max-width: calc(100vw - 32px); background: #fff; border-radius: 16px;
-    border: 1px solid #e5e7eb; box-shadow: 0 18px 50px -20px rgba(30, 58, 138, .35);
-    padding: 30px 28px 26px;
+  .login-body { min-height: 100vh; display: grid; grid-template-columns: 1.05fr .95fr; }
+
+  /* ---- 品牌区 ---- */
+  .login-brand {
+    position: relative; overflow: hidden; color: #fff;
+    padding: 44px 56px; display: flex; flex-direction: column;
+    background: radial-gradient(circle at 74% 14%, rgba(59,130,246,.62) 0%, transparent 44%),
+                linear-gradient(150deg, #08152a 0%, #102542 46%, #1a3a63 100%);
   }
-  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
-  .logo {
-    width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center;
-    background: linear-gradient(135deg, #1e3a8a, #3b82f6); color: #fff; font-weight: 800;
-    font-size: 15px; letter-spacing: .5px; box-shadow: 0 6px 14px -6px rgba(30, 58, 138, .6);
+  .login-brand::after {
+    content: ""; position: absolute; right: -140px; bottom: -160px;
+    width: 460px; height: 460px; border-radius: 50%;
+    background: rgba(96,165,250,.12);
+    box-shadow: 0 0 0 60px rgba(96,165,250,.05);
   }
-  .brand-name { font-size: 16px; font-weight: 700; letter-spacing: .2px; }
-  h1 { font-size: 20px; margin: 18px 0 4px; letter-spacing: .3px; }
-  .sub { margin: 0 0 20px; font-size: 12.5px; color: #6b7280; }
-  label { display: block; font-size: 12.5px; font-weight: 600; color: #374151; margin: 0 0 6px; }
-  .field { margin-bottom: 14px; }
-  input[type=text], input[type=password] {
-    width: 100%; height: 40px; padding: 0 12px; font-size: 14px; color: #111827;
-    border: 1px solid #d1d5db; border-radius: 9px; background: #fff; outline: none;
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-logo {
+    width: 36px; height: 36px; border-radius: 11px;
+    display: grid; place-items: center;
+    background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.22);
+    font-size: 13px; font-weight: 800; letter-spacing: .5px;
+  }
+  .brand-name { font-size: 14px; font-weight: 700; }
+  .brand-sub { font-size: 10.5px; letter-spacing: .4px; color: rgba(255,255,255,.55); margin-top: 1px; }
+
+  .login-hero { margin-top: auto; margin-bottom: auto; position: relative; z-index: 2; }
+  .login-hero h1 { font-size: 34px; line-height: 1.32; font-weight: 650; margin: 0; letter-spacing: .01em; }
+  .login-hero h1 em { font-style: normal; color: #7dd3fc; }
+  .login-hero p { margin: 14px 0 0; font-size: 13.5px; line-height: 1.9; color: rgba(255,255,255,.66); max-width: 400px; }
+  .login-feats { display: flex; flex-direction: column; gap: 10px; margin-top: 30px; font-size: 12.5px; color: rgba(255,255,255,.8); }
+  .login-feats span { display: flex; align-items: center; gap: 9px; }
+  .login-feats i {
+    width: 18px; height: 18px; border-radius: 6px; flex: none;
+    display: grid; place-items: center; font-style: normal; font-size: 10px;
+    background: rgba(125,211,252,.16); color: #7dd3fc;
+  }
+  .login-foot { font-size: 11px; color: rgba(255,255,255,.34); position: relative; z-index: 2; }
+
+  /* ---- 表单区 ---- */
+  .login-pane { display: flex; align-items: center; justify-content: center; padding: 40px 24px; position: relative; }
+  .login-lang { position: absolute; top: 24px; right: 28px; display: flex; gap: 4px; }
+  .login-lang button {
+    border: 1px solid var(--line); background: #fff; color: var(--ink-400);
+    border-radius: 6px; padding: 2px 9px; font-size: 11px; cursor: default;
+  }
+  .login-lang button.on { background: var(--brand-050); border-color: var(--brand-line); color: var(--brand-600); font-weight: 600; }
+
+  .login-form { width: 356px; max-width: 100%; }
+  .login-form h2 { font-size: 21px; margin: 0; letter-spacing: .01em; }
+  .login-form .lead { font-size: 12.5px; color: var(--ink-400); margin: 4px 0 26px; }
+
+  .field { margin-bottom: 15px; }
+  .field label { display: block; font-size: 12px; font-weight: 600; color: var(--ink-600); margin-bottom: 6px; }
+  .field input {
+    width: 100%; height: 42px; padding: 0 12px;
+    border: 1px solid var(--line); border-radius: 10px;
+    background: #fff; color: var(--ink-900);
+    font-size: 13.5px; font-family: inherit; outline: none;
     transition: border-color .15s, box-shadow .15s;
   }
-  input:focus { border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59, 130, 246, .16); }
-  .captcha-row { display: flex; gap: 10px; align-items: stretch; }
+  .field input:focus { border-color: #94b6ff; box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
+  .field input::placeholder { color: var(--ink-300); }
+
+  .captcha-row { display: flex; gap: 10px; }
   .captcha-row input { flex: 1; }
   .captcha-box {
-    width: 120px; height: 40px; border: 1px solid #d1d5db; border-radius: 9px; overflow: hidden;
-    cursor: pointer; background: #eef2ff; display: grid; place-items: center; flex: none;
-    position: relative;
+    width: 112px; height: 42px; flex: none;
+    border: 1px solid var(--line); border-radius: 10px;
+    background: #f5f8ff; overflow: hidden;
+    display: grid; place-items: center; cursor: pointer;
   }
-  .captcha-box svg { width: 120px; height: 38px; display: block; }
-  .captcha-box .ph { font-size: 11px; color: #6b7280; }
-  .captcha-tip { font-size: 11.5px; color: #9ca3af; margin-top: 5px; }
-  button[type=submit] {
-    width: 100%; height: 42px; margin-top: 6px; border: 0; border-radius: 10px; cursor: pointer;
-    background: linear-gradient(135deg, #1e3a8a, #2563eb); color: #fff; font-size: 14.5px;
-    font-weight: 700; letter-spacing: .5px; transition: transform .05s, filter .15s;
+  .captcha-box svg { width: 108px; height: 40px; display: block; }
+  .captcha-box .ph { font-size: 11px; color: var(--ink-400); }
+  .captcha-tip { font-size: 11.5px; color: var(--ink-300); margin-top: 5px; }
+
+  #submitBtn {
+    width: 100%; height: 44px; margin-top: 6px;
+    border: 0; border-radius: 10px; cursor: pointer;
+    background: linear-gradient(135deg, #1d4ed8, #3b82f6);
+    color: #fff; font-size: 14px; font-weight: 650; letter-spacing: .08em;
+    font-family: inherit;
+    box-shadow: 0 10px 22px -12px rgba(37,99,235,.9);
+    transition: filter .15s, transform .05s;
   }
-  button[type=submit]:hover { filter: brightness(1.06); }
-  button[type=submit]:active { transform: translateY(1px); }
-  button[type=submit][disabled] { opacity: .7; cursor: default; }
-  .msg {
-    margin-top: 12px; min-height: 18px; font-size: 12.5px; color: #b91c1c; text-align: center;
-    word-break: break-word;
+  #submitBtn:hover { filter: brightness(1.05); }
+  #submitBtn:active { transform: translateY(1px); }
+  #submitBtn[disabled] { opacity: .7; cursor: default; }
+
+  .msg { margin-top: 12px; min-height: 18px; font-size: 12.5px; color: var(--rose); text-align: center; word-break: break-word; }
+  .msg.ok { color: var(--green); }
+  .foot {
+    margin-top: 20px; padding-top: 14px;
+    border-top: 1px dashed var(--line);
+    font-size: 11px; color: var(--ink-300); text-align: center;
   }
-  .msg.ok { color: #047857; }
-  .foot { margin-top: 18px; padding-top: 14px; border-top: 1px dashed #e5e7eb; font-size: 11.5px; color: #9ca3af; text-align: center; }
+  .note {
+    margin-top: 18px; padding: 9px 12px;
+    background: #fafcff; border: 1px solid #eff3f9; border-left: 3px solid var(--brand-line);
+    border-radius: 0 8px 8px 0;
+    font-size: 11.5px; color: var(--ink-500); line-height: 1.7;
+  }
+
+  @media (max-width: 900px) {
+    .login-body { grid-template-columns: 1fr; }
+    .login-brand { display: none; }
+  }
 </style>
 </head>
 <body>
-  <form class="card" id="loginForm" autocomplete="on">
+<div class="login-body">
+  <section class="login-brand">
     <div class="brand">
-      <div class="logo">DL</div>
+      <div class="brand-logo">DL</div>
       <div>
-        <div class="brand-name">durlinks-demo</div>
-        <div class="sub" style="margin:2px 0 0">链接仓库 · 管理控制台</div>
+        <div class="brand-name">durlinks</div>
+        <div class="brand-sub">链接仓库 · 管理控制台</div>
       </div>
     </div>
-    <h1>管理员登录</h1>
-    <p class="sub">登录后可管理链接、分组、发布库与 LLM 设置</p>
 
-    <div class="field">
-      <label for="username">账号</label>
-      <input id="username" name="username" type="text" autocomplete="username" autofocus required>
-    </div>
-
-    <div class="field">
-      <label for="password">密码</label>
-      <input id="password" name="password" type="password" autocomplete="current-password" required>
-    </div>
-
-    <div class="field">
-      <label for="captcha">验证码</label>
-      <div class="captcha-row">
-        <input id="captcha" name="captcha" type="text" inputmode="text" autocomplete="off"
-               maxlength="6" placeholder="输入右侧字符" required>
-        <div class="captcha-box" id="captchaBox" title="点击刷新"><span class="ph">加载中…</span></div>
+    <div class="login-hero">
+      <h1>把散落的链接<br>收进一个<em>可检索</em>的仓库</h1>
+      <p>发布库、AI 识别、投稿审核与多端分发，一套后台管完。前台只展示你希望被看到的那部分。</p>
+      <div class="login-feats">
+        <span><i>1</i>AI 识别链接标题、摘要与标签，支持批量补料</span>
+        <span><i>2</i>投稿经审核后入库，支持 IP 白名单与频率限制</span>
+        <span><i>3</i>按发布库控制网页端 / 客户端可见性</span>
       </div>
-      <div class="captcha-tip">看不清？点图片刷新</div>
     </div>
 
-    <button type="submit" id="submitBtn">登 录</button>
-    <div class="msg" id="msg" role="status" aria-live="polite"></div>
-    <div class="foot">Durlinks · Go 版 · 账号由管理员分配</div>
-  </form>
+    <div class="login-foot">DurLinks · Go 版管理控制台</div>
+  </section>
+
+  <section class="login-pane">
+    <div class="login-lang">
+      <button class="on" type="button">中文</button>
+      <button type="button" disabled>EN</button>
+    </div>
+
+    <form class="login-form" id="loginForm" autocomplete="on">
+      <h2>管理员登录</h2>
+      <p class="lead">请使用管理员账号登录，登录后可管理链接、分组与 LLM 设置。</p>
+
+      <div class="field">
+        <label for="username">账号</label>
+        <input id="username" name="username" type="text" autocomplete="username" autofocus required>
+      </div>
+
+      <div class="field">
+        <label for="password">密码</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+      </div>
+
+      <div class="field">
+        <label for="captcha">验证码</label>
+        <div class="captcha-row">
+          <input id="captcha" name="captcha" type="text" inputmode="text" autocomplete="off"
+                 maxlength="6" placeholder="输入右侧字符" required>
+          <div class="captcha-box" id="captchaBox" title="点击刷新"><span class="ph">加载中…</span></div>
+        </div>
+        <div class="captcha-tip">看不清？点图片刷新</div>
+      </div>
+
+      <button type="submit" id="submitBtn">登 录</button>
+      <div class="msg" id="msg" role="status" aria-live="polite"></div>
+      <div class="foot">账号由管理员分配 · 所有登录操作留痕</div>
+    </form>
+  </section>
+</div>
 
 <script>
 (function () {

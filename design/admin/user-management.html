@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>用户管理 · durlinks 管理控制台</title>
+<link rel="stylesheet" href="assets/admin.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" data-sidebar data-active="users"></aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title">用户管理</div>
+        <div class="page-sub">管理员账号、角色与登录安全策略</div>
+      </div>
+      <div class="top-actions">
+        <button class="btn ghost" data-toast="已刷新（演示）">⟳ 刷新</button>
+        <button class="btn primary" data-open="newUserModal">＋ 创建管理员</button>
+      </div>
+    </header>
+
+    <div class="content">
+      <div class="banner">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 3l7 3v6c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg>
+        <div>当前账号 <b>admin</b> 为超级管理员，可管理用户与安全策略。建议为每位成员单独创建账号，避免共用。</div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">管理员列表 <span class="badge gray">4 个账号</span></div>
+            <div class="card-desc">删除或禁用后立即失效</div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data fixed" style="min-width:594px">
+              <colgroup>
+                <col style="width:140px"><col style="width:92px"><col style="width:50px">
+                <col style="width:96px"><col style="width:88px"><col style="width:128px">
+              </colgroup>
+              <thead>
+                <tr><th>用户名</th><th>角色</th><th>MFA</th><th>最近登录</th><th>创建时间</th><th style="text-align:right">操作</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><div class="cell-main"><span class="avatar" style="width:26px;height:26px;font-size:11px">A</span><span><b>admin</b><span class="cell-sub">当前登录</span></span></div></td>
+                  <td><span class="badge violet">超级管理员</span></td>
+                  <td><span class="badge green">已开启</span></td>
+                  <td class="nowrap">12-04 16:20</td>
+                  <td class="nowrap">2025-11-02</td>
+                  <td class="td-actions"><button class="btn xs" data-toast="演示：当前账号请在「账号设置」修改">资料</button></td>
+                </tr>
+                <tr>
+                  <td><div class="cell-main"><span class="avatar" style="width:26px;height:26px;font-size:11px;background:linear-gradient(140deg,#0d9488,#14b8a6)">L</span><span><b>ops-lin</b><span class="cell-sub">运营</span></span></div></td>
+                  <td><span class="badge blue">管理员</span></td>
+                  <td><span class="badge gray">未开启</span></td>
+                  <td class="nowrap">12-04 09:12</td>
+                  <td class="nowrap">2025-11-18</td>
+                  <td class="td-actions">
+                    <button class="btn xs" data-toast="演示：已生成重置链接">重置密码</button>
+                    <button class="btn xs danger" data-toast="演示：已禁用该账号">禁用</button>
+                  </td>
+                </tr>
+                <tr>
+                  <td><div class="cell-main"><span class="avatar" style="width:26px;height:26px;font-size:11px;background:linear-gradient(140deg,#7c3aed,#a78bfa)">Z</span><span><b>editor-zhou</b><span class="cell-sub">内容编辑</span></span></div></td>
+                  <td><span class="badge teal">编辑</span></td>
+                  <td><span class="badge green">已开启</span></td>
+                  <td class="nowrap">12-03 21:40</td>
+                  <td class="nowrap">2026-01-08</td>
+                  <td class="td-actions">
+                    <button class="btn xs" data-toast="演示：已生成重置链接">重置密码</button>
+                    <button class="btn xs danger" data-toast="演示：已禁用该账号">禁用</button>
+                  </td>
+                </tr>
+                <tr>
+                  <td><div class="cell-main"><span class="avatar" style="width:26px;height:26px;font-size:11px;background:linear-gradient(140deg,#94a3b8,#cbd5e1)">R</span><span><b>guest-review</b><span class="cell-sub">外包审核</span></span></div></td>
+                  <td><span class="badge gray">只读</span></td>
+                  <td><span class="badge gray">未开启</span></td>
+                  <td class="nowrap" style="color:var(--ink-400)">从未登录</td>
+                  <td class="nowrap">2026-03-12</td>
+                  <td class="td-actions">
+                    <button class="btn xs" data-toast="演示：已生成重置链接">重置密码</button>
+                    <button class="btn xs danger" data-toast="演示：已禁用该账号">禁用</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div>
+          <div class="card">
+            <div class="card-head tight"><div class="card-title">创建管理员</div></div>
+            <div class="form-grid one" style="gap:10px">
+              <div class="field"><span class="label">用户名<span class="req">*</span></span><input class="input" placeholder="例如 ops-wang"></div>
+              <div class="field"><span class="label">初始密码<span class="req">*</span></span><input class="input" type="password" placeholder="至少 8 位，建议 12 位以上"></div>
+              <div class="field"><span class="label">角色</span>
+                <select class="select"><option>管理员</option><option>编辑</option><option>只读</option><option>超级管理员</option></select>
+              </div>
+              <div class="checks"><label><input type="checkbox" class="check" checked> 首次登录要求修改密码</label></div>
+            </div>
+            <div class="form-actions">
+              <button class="btn primary" data-toast="演示：管理员已创建">创建管理员</button>
+              <span class="hint">创建后请通过安全渠道告知初始密码。</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head tight"><div class="card-title">登录安全策略</div></div>
+            <div class="kv">
+              <div class="kv-row"><span>强制 MFA</span><b>仅超级管理员</b><span class="val-right"><span class="switch"><input type="checkbox" checked><span class="track"></span></span></span></div>
+              <div class="kv-row"><span>会话有效期</span><b>7 天</b><span class="val-right"><select class="select sm" style="width:96px"><option>7 天</option><option>24 小时</option><option>30 天</option></select></span></div>
+              <div class="kv-row"><span>登录失败锁定</span><b>5 次 / 15 分钟</b><span class="val-right hint">不可关闭</span></div>
+              <div class="kv-row"><span>登录审计</span><b>保留 90 天</b><span class="val-right"><button class="btn xs" data-toast="演示：查看登录日志">查看日志</button></span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">角色权限</div>
+          <div class="card-desc">权限按角色固定，不支持逐项自定义</div>
+        </div>
+        <div class="table-wrap">
+          <table class="data">
+            <thead>
+              <tr><th style="width:140px">角色</th><th>链接管理</th><th>投稿审核</th><th>发布库</th><th>用户管理</th><th>LLM / 账号设置</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="badge violet">超级管理员</span></td>
+                <td>读 / 写 / 删</td><td>读 / 写</td><td>读 / 写 / 删</td><td>读 / 写</td><td>读 / 写</td>
+              </tr>
+              <tr>
+                <td><span class="badge blue">管理员</span></td>
+                <td>读 / 写 / 删</td><td>读 / 写</td><td>读 / 写</td><td>—</td><td>读</td>
+              </tr>
+              <tr>
+                <td><span class="badge teal">编辑</span></td>
+                <td>读 / 写</td><td>读 / 写</td><td>读</td><td>—</td><td>—</td>
+              </tr>
+              <tr>
+                <td><span class="badge gray">只读</span></td>
+                <td>读</td><td>读</td><td>读</td><td>—</td><td>—</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 创建管理员 -->
+<div class="modal-mask" id="newUserModal">
+  <div class="modal sm">
+    <div class="modal-head"><span>创建管理员</span><button class="modal-x" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="form-row"><label class="label" style="display:block;margin-bottom:6px">用户名</label><input class="input" placeholder="例如 ops-wang"></div>
+      <div class="form-row"><label class="label" style="display:block;margin-bottom:6px">初始密码</label><input class="input" type="password" placeholder="至少 8 位"></div>
+      <div class="form-row"><label class="label" style="display:block;margin-bottom:6px">角色</label>
+        <select class="select"><option>管理员</option><option>编辑</option><option>只读</option></select>
+      </div>
+      <p class="hint">新账号默认未开启 MFA，可在「账号设置」中绑定验证器。</p>
+    </div>
+    <div class="modal-foot"><span class="spacer"></span><button class="btn" data-close>取消</button><button class="btn primary" data-toast="演示：管理员已创建">创建</button></div>
+  </div>
+</div>
+
+<script src="assets/pages.js"></script>
+</body>
+</html>

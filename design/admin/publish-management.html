@@ -1,0 +1,590 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>发布管理 · durlinks 管理控制台</title>
+<link rel="stylesheet" href="assets/admin.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" data-sidebar data-active="publish"></aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title">发布管理</div>
+        <div class="page-sub">按发布库维护链接，支持批量补料、移动、去重与导出</div>
+      </div>
+      <div class="top-actions">
+        <button class="btn ghost" data-toast="已刷新（演示）">⟳ 刷新</button>
+        <button class="btn" data-open="importModal">⇩ 导入</button>
+        <button class="btn primary" data-open="linkNewModal">＋ 新建链接</button>
+      </div>
+    </header>
+
+    <div class="content">
+      <div class="split">
+        <!-- 发布库 -->
+        <aside class="panel-col">
+          <div class="col-head">
+            发布库 <span class="badge gray">4</span>
+            <button class="btn xs" style="margin-left:auto" data-open="libManageModal">管理</button>
+          </div>
+
+          <div class="lib-item all on" data-toast="演示：切换到全部发布库">
+            <span class="lib-ico">ALL</span>
+            <span class="lib-name">全部发布库</span>
+            <span class="lib-num">128</span>
+          </div>
+
+          <div style="height:1px;background:var(--line-soft);margin:8px 2px"></div>
+
+          <div class="lib-item" data-toast="演示：切换到「软件下载」">
+            <span class="grip"><svg width="8" height="14" viewBox="0 0 10 16" fill="currentColor"><circle cx="3" cy="4" r="1.2"/><circle cx="7" cy="4" r="1.2"/><circle cx="3" cy="8" r="1.2"/><circle cx="7" cy="8" r="1.2"/><circle cx="3" cy="12" r="1.2"/><circle cx="7" cy="12" r="1.2"/></svg></span>
+            <span class="lib-name">软件下载</span>
+            <span class="lib-num">46</span>
+          </div>
+          <div class="lib-item" data-toast="演示：切换到「设计资源」">
+            <span class="grip"><svg width="8" height="14" viewBox="0 0 10 16" fill="currentColor"><circle cx="3" cy="4" r="1.2"/><circle cx="7" cy="4" r="1.2"/><circle cx="3" cy="8" r="1.2"/><circle cx="7" cy="8" r="1.2"/><circle cx="3" cy="12" r="1.2"/><circle cx="7" cy="12" r="1.2"/></svg></span>
+            <span class="lib-name">设计资源</span>
+            <span class="lib-num">32</span>
+          </div>
+          <div class="lib-item" data-toast="演示：切换到「学习资料」">
+            <span class="grip"><svg width="8" height="14" viewBox="0 0 10 16" fill="currentColor"><circle cx="3" cy="4" r="1.2"/><circle cx="7" cy="4" r="1.2"/><circle cx="3" cy="8" r="1.2"/><circle cx="7" cy="8" r="1.2"/><circle cx="3" cy="12" r="1.2"/><circle cx="7" cy="12" r="1.2"/></svg></span>
+            <span class="lib-name">学习资料</span>
+            <span class="lib-num">28</span>
+          </div>
+          <div class="lib-item" data-toast="演示：切换到「内部工具」">
+            <span class="grip"><svg width="8" height="14" viewBox="0 0 10 16" fill="currentColor"><circle cx="3" cy="4" r="1.2"/><circle cx="7" cy="4" r="1.2"/><circle cx="3" cy="8" r="1.2"/><circle cx="7" cy="8" r="1.2"/><circle cx="3" cy="12" r="1.2"/><circle cx="7" cy="12" r="1.2"/></svg></span>
+            <span class="lib-name">内部工具</span>
+            <span class="lib-num">22</span>
+          </div>
+
+          <button class="btn" style="width:100%;margin-top:10px;border-style:dashed;color:var(--ink-500)" data-toast="演示：新建发布库">＋ 新建发布库</button>
+
+          <div class="note" style="margin-top:14px">
+            拖动左侧把手可调整顺序；「网页端 / 客户端」开关决定该库在前台的可见性。
+          </div>
+        </aside>
+
+        <!-- 链接列表 -->
+        <div>
+          <div class="card">
+            <div class="card-head">
+              <div class="card-title">软件下载 <span class="badge blue">46 条</span></div>
+              <div class="card-desc">最近同步：今天 15:42</div>
+              <div class="card-tools">
+                <button class="btn sm" data-toast="演示：导出当前筛选结果">导出</button>
+              </div>
+            </div>
+
+            <div class="toolbar">
+              <div class="search-field">
+                <input class="input icon" placeholder="搜索名称 / 链接 / 摘要…" value="">
+                <button class="clear" title="清空" data-toast="已清空搜索">×</button>
+              </div>
+              <select class="select" style="width:112px"><option>全部分组</option><option>设计</option><option>开发</option><option>系统</option><option>影视</option></select>
+              <select class="select" style="width:112px"><option>全部平台</option><option>Windows</option><option>macOS</option><option>Android</option></select>
+              <select class="select" style="width:112px"><option>全部来源</option><option>人工导入</option><option>AI 接入</option><option>投稿</option></select>
+              <span class="spacer"></span>
+              <span class="hint">已选 <b data-sel-count>0</b> 条</span>
+              <button class="btn sm" data-toast="演示：批量隐藏">隐藏</button>
+              <button class="btn sm" data-toast="演示：批量显示">显示</button>
+              <button class="btn sm danger" data-toast="演示：批量删除需二次确认">删除</button>
+              <button class="btn sm" data-open="dedupeModal">去重</button>
+            </div>
+
+            <!-- AI 补料 -->
+            <div class="toolbar" style="background:var(--surface-2);border:1px dashed var(--line);border-radius:9px;padding:8px 10px">
+              <span class="badge violet">✦ AI 补料</span>
+              <span class="hint">为缺摘要或标签的链接生成内容</span>
+              <label class="hint" style="display:flex;align-items:center;gap:5px;margin-left:8px">范围
+                <select class="select sm" style="width:100px"><option>仅未补料</option><option>全部覆盖</option></select>
+              </label>
+              <label class="hint" style="display:flex;align-items:center;gap:5px">条数
+                <input class="input sm" style="width:74px" value="100">
+              </label>
+              <button class="btn sm soft" data-toast="演示：开始批量补料">开始补料</button>
+              <span class="spacer"></span>
+              <span class="hint">上次补料：12-03 21:10 · 成功 34 条</span>
+            </div>
+
+            <div class="table-wrap" style="margin-top:12px">
+              <table class="data fixed" style="min-width:820px">
+                <colgroup>
+                  <col style="width:30px"><col style="width:23%"><col style="width:15.5%">
+                  <col style="width:56px"><col style="width:68px"><col style="width:96px">
+                  <col style="width:56px"><col style="width:74px"><col style="width:140px">
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th><input type="checkbox" class="check" data-checkall></th>
+                    <th>名称</th><th>链接</th><th>形式</th><th>分组</th><th>平台</th>
+                    <th>来源</th><th>状态</th><th style="text-align:right">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><input type="checkbox" class="check row-check"></td>
+                    <td>
+                      <div class="cell-main">
+                        <span class="cell-icon" style="background:#eef4ff;color:#2563eb">PS</span>
+                        <span style="min-width:0">
+                          <a class="cell-title" href="#">Adobe Photoshop 2025 v26.1</a>
+                          <span class="cell-sub">含 Camera Raw 17.0，解压即用</span>
+                        </span>
+                      </div>
+                    </td>
+                    <td><a class="cell-url" href="#">pan.baidu.com/s/1AbCdEfGh</a></td>
+                    <td><span class="badge gray">网盘</span></td>
+                    <td>设计</td><td>Windows</td>
+                    <td><span class="badge rose">投稿</span></td>
+                    <td><span class="status-line"><i class="status-dot"></i>可见</span></td>
+                    <td class="td-actions">
+                      <button class="btn xs" data-open="linkEditModal">编辑</button>
+                      <button class="btn xs" data-toast="演示：已隐藏">隐藏</button>
+                      <button class="btn xs" data-toast="演示：AI 补料单条">AI</button>
+                      <button class="btn xs danger" data-toast="演示：删除需二次确认">×</button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" class="check row-check"></td>
+                    <td>
+                      <div class="cell-main">
+                        <span class="cell-icon amber">BL</span>
+                        <span style="min-width:0">
+                          <a class="cell-title" href="#">Blender 4.3 LTS</a>
+                          <span class="cell-sub">开源三维建模与渲染套件</span>
+                        </span>
+                      </div>
+                    </td>
+                    <td><a class="cell-url" href="#">blender.org/download</a></td>
+                    <td><span class="badge gray">官网</span></td>
+                    <td>设计</td><td>Win / macOS</td>
+                    <td><span class="badge violet">AI</span></td>
+                    <td><span class="status-line"><i class="status-dot"></i>可见</span></td>
+                    <td class="td-actions">
+                      <button class="btn xs" data-open="linkEditModal">编辑</button>
+                      <button class="btn xs" data-toast="演示：已隐藏">隐藏</button>
+                      <button class="btn xs" data-toast="演示：AI 补料单条">AI</button>
+                      <button class="btn xs danger" data-toast="演示：删除需二次确认">×</button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" class="check row-check"></td>
+                    <td>
+                      <div class="cell-main">
+                        <span class="cell-icon teal">VS</span>
+                        <span style="min-width:0">
+                          <a class="cell-title" href="#">VS Code 1.96 便携版</a>
+                          <span class="cell-sub">内置常用插件与主题配置</span>
+                        </span>
+                      </div>
+                    </td>
+                    <td><a class="cell-url" href="#">cdn.example.com/vscode-1.96.zip</a></td>
+                    <td><span class="badge gray">直链</span></td>
+                    <td>开发</td><td>Windows</td>
+                    <td><span class="badge gray">人工</span></td>
+                    <td><span class="status-line"><i class="status-dot"></i>可见</span></td>
+                    <td class="td-actions">
+                      <button class="btn xs" data-open="linkEditModal">编辑</button>
+                      <button class="btn xs" data-toast="演示：已隐藏">隐藏</button>
+                      <button class="btn xs" data-toast="演示：AI 补料单条">AI</button>
+                      <button class="btn xs danger" data-toast="演示：删除需二次确认">×</button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" class="check row-check"></td>
+                    <td>
+                      <div class="cell-main">
+                        <span class="cell-icon">DK</span>
+                        <span style="min-width:0">
+                          <a class="cell-title" href="#">Docker Desktop 4.34</a>
+                          <span class="cell-sub">容器开发环境，含 WSL2 集成</span>
+                        </span>
+                      </div>
+                    </td>
+                    <td><a class="cell-url" href="#">docker.com/products/desktop</a></td>
+                    <td><span class="badge gray">官网</span></td>
+                    <td>开发</td><td>Win / macOS</td>
+                    <td><span class="badge violet">AI</span></td>
+                    <td><span class="status-line"><i class="status-dot"></i>可见</span></td>
+                    <td class="td-actions">
+                      <button class="btn xs" data-open="linkEditModal">编辑</button>
+                      <button class="btn xs" data-toast="演示：已隐藏">隐藏</button>
+                      <button class="btn xs" data-toast="演示：AI 补料单条">AI</button>
+                      <button class="btn xs danger" data-toast="演示：删除需二次确认">×</button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" class="check row-check"></td>
+                    <td>
+                      <div class="cell-main">
+                        <span class="cell-icon rose">剪</span>
+                        <span style="min-width:0">
+                          <a class="cell-title" href="#">剪映专业版 6.0</a>
+                          <span class="cell-sub">含 120 套转场与字幕模板</span>
+                        </span>
+                      </div>
+                    </td>
+                    <td><a class="cell-url" href="#">pan.quark.cn/s/9f2c1d</a></td>
+                    <td><span class="badge gray">网盘</span></td>
+                    <td>影视</td><td>Windows</td>
+                    <td><span class="badge rose">投稿</span></td>
+                    <td><span class="status-line" style="color:var(--ink-400)"><i class="status-dot" style="background:var(--ink-300)"></i>已隐藏</span></td>
+                    <td class="td-actions">
+                      <button class="btn xs" data-open="linkEditModal">编辑</button>
+                      <button class="btn xs" data-toast="演示：已显示">显示</button>
+                      <button class="btn xs" data-toast="演示：AI 补料单条">AI</button>
+                      <button class="btn xs danger" data-toast="演示：删除需二次确认">×</button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" class="check row-check"></td>
+                    <td>
+                      <div class="cell-main">
+                        <span class="cell-icon gray">字</span>
+                        <span style="min-width:0">
+                          <a class="cell-title" href="#">思源黑体 VF 字体包</a>
+                          <span class="cell-sub">7 字重可变字体，商用免费</span>
+                        </span>
+                      </div>
+                    </td>
+                    <td><a class="cell-url" href="#">pan.baidu.com/s/1FontPkg</a></td>
+                    <td><span class="badge gray">网盘</span></td>
+                    <td>素材</td><td>全平台</td>
+                    <td><span class="badge gray">人工</span></td>
+                    <td><span class="status-line"><i class="status-dot"></i>可见</span></td>
+                    <td class="td-actions">
+                      <button class="btn xs" data-open="linkEditModal">编辑</button>
+                      <button class="btn xs" data-toast="演示：已隐藏">隐藏</button>
+                      <button class="btn xs" data-toast="演示：AI 补料单条">AI</button>
+                      <button class="btn xs danger" data-toast="演示：删除需二次确认">×</button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" class="check row-check"></td>
+                    <td>
+                      <div class="cell-main">
+                        <span class="cell-icon violet">OB</span>
+                        <span style="min-width:0">
+                          <a class="cell-title" href="#">Obsidian 1.7.7</a>
+                          <span class="cell-sub">本地优先的 Markdown 笔记工具</span>
+                        </span>
+                      </div>
+                    </td>
+                    <td><a class="cell-url" href="#">obsidian.md/download</a></td>
+                    <td><span class="badge gray">官网</span></td>
+                    <td>效率</td><td>全平台</td>
+                    <td><span class="badge violet">AI</span></td>
+                    <td><span class="status-line"><i class="status-dot"></i>可见</span></td>
+                    <td class="td-actions">
+                      <button class="btn xs" data-open="linkEditModal">编辑</button>
+                      <button class="btn xs" data-toast="演示：已隐藏">隐藏</button>
+                      <button class="btn xs" data-toast="演示：AI 补料单条">AI</button>
+                      <button class="btn xs danger" data-toast="演示：删除需二次确认">×</button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" class="check row-check"></td>
+                    <td>
+                      <div class="cell-main">
+                        <span class="cell-icon">11</span>
+                        <span style="min-width:0">
+                          <a class="cell-title" href="#">Windows 11 24H2 官方镜像</a>
+                          <span class="cell-sub">原版 ISO，附 SHA256 校验值</span>
+                        </span>
+                      </div>
+                    </td>
+                    <td><a class="cell-url" href="#">cdn.example.com/win11-24h2.iso</a></td>
+                    <td><span class="badge gray">直链</span></td>
+                    <td>系统</td><td>Windows</td>
+                    <td><span class="badge gray">人工</span></td>
+                    <td><span class="status-line" style="color:var(--ink-400)"><i class="status-dot" style="background:var(--ink-300)"></i>已隐藏</span></td>
+                    <td class="td-actions">
+                      <button class="btn xs" data-open="linkEditModal">编辑</button>
+                      <button class="btn xs" data-toast="演示：已显示">显示</button>
+                      <button class="btn xs" data-toast="演示：AI 补料单条">AI</button>
+                      <button class="btn xs danger" data-toast="演示：删除需二次确认">×</button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" class="check row-check"></td>
+                    <td>
+                      <div class="cell-main">
+                        <span class="cell-icon violet">FG</span>
+                        <span style="min-width:0">
+                          <a class="cell-title" href="#">Figma 桌面版</a>
+                          <span class="cell-sub">实时协作的界面设计工具</span>
+                        </span>
+                      </div>
+                    </td>
+                    <td><a class="cell-url" href="#">figma.com/downloads</a></td>
+                    <td><span class="badge gray">官网</span></td>
+                    <td>设计</td><td>macOS</td>
+                    <td><span class="badge violet">AI</span></td>
+                    <td><span class="status-line"><i class="status-dot"></i>可见</span></td>
+                    <td class="td-actions">
+                      <button class="btn xs" data-open="linkEditModal">编辑</button>
+                      <button class="btn xs" data-toast="演示：已隐藏">隐藏</button>
+                      <button class="btn xs" data-toast="演示：AI 补料单条">AI</button>
+                      <button class="btn xs danger" data-toast="演示：删除需二次确认">×</button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" class="check row-check"></td>
+                    <td>
+                      <div class="cell-main">
+                        <span class="cell-icon gray">7z</span>
+                        <span style="min-width:0">
+                          <a class="cell-title" href="#">7-Zip 24.09</a>
+                          <span class="cell-sub">开源压缩工具，支持 7z / RAR 解压</span>
+                        </span>
+                      </div>
+                    </td>
+                    <td><a class="cell-url" href="#">7-zip.org/a/7z2409-x64.exe</a></td>
+                    <td><span class="badge gray">直链</span></td>
+                    <td>系统</td><td>Windows</td>
+                    <td><span class="badge gray">人工</span></td>
+                    <td><span class="status-line"><i class="status-dot"></i>可见</span></td>
+                    <td class="td-actions">
+                      <button class="btn xs" data-open="linkEditModal">编辑</button>
+                      <button class="btn xs" data-toast="演示：已隐藏">隐藏</button>
+                      <button class="btn xs" data-toast="演示：AI 补料单条">AI</button>
+                      <button class="btn xs danger" data-toast="演示：删除需二次确认">×</button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="pager">
+              <span>共 46 条 · 第 1 / 5 页 · 每页 10 条</span>
+              <div class="pages">
+                <button class="pg" disabled>«</button>
+                <button class="pg" disabled>上一页</button>
+                <button class="pg on">1</button>
+                <button class="pg">2</button>
+                <button class="pg">3</button>
+                <button class="pg">4</button>
+                <button class="pg">5</button>
+                <button class="pg">下一页</button>
+                <button class="pg">»</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 新建链接（批量草稿） -->
+<div class="modal-mask" id="linkNewModal">
+  <div class="modal xl">
+    <div class="modal-head"><span>新建链接</span><span class="sub">每行保存为一条，字段与导入模板一致</span><button class="modal-x" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="toolbar">
+        <button class="btn sm" data-toast="演示：新增一行">＋ 新增一行</button>
+        <span class="hint">链接形式选择「网盘」时会展开提取码与过期时间。</span>
+      </div>
+      <div class="table-wrap rounded">
+        <table class="data fixed" style="min-width:1000px">
+          <colgroup>
+            <col style="width:26px"><col style="width:102px"><col style="width:168px"><col style="width:190px">
+            <col style="width:86px"><col style="width:90px"><col style="width:108px"><col style="width:64px">
+            <col style="width:122px"><col style="width:44px">
+          </colgroup>
+          <thead>
+            <tr><th></th><th>链接形式</th><th>名称</th><th>URL</th><th>分组</th><th>平台</th><th>标签</th><th>版本</th><th>备注</th><th>操作</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="num" style="color:var(--ink-400)">1</td>
+              <td><select class="select sm"><option>网盘</option><option>官网</option><option>直链</option><option>页面</option></select></td>
+              <td><input class="input sm" value="Adobe Illustrator 2025"></td>
+              <td><input class="input sm" value="https://pan.baidu.com/s/1Illus"></td>
+              <td><input class="input sm" value="设计"></td>
+              <td><input class="input sm" value="Windows"></td>
+              <td><input class="input sm" value="免费, 中文"></td>
+              <td><input class="input sm" value="v29.1"></td>
+              <td><input class="input sm" value="含破解补丁"></td>
+              <td class="td-actions"><button class="btn xs danger" data-toast="演示：删除该行">×</button></td>
+            </tr>
+            <tr>
+              <td class="num" style="color:var(--ink-400)">2</td>
+              <td><select class="select sm"><option>直链</option><option>官网</option><option>网盘</option></select></td>
+              <td><input class="input sm" value="PotPlayer 1.7.22347"></td>
+              <td><input class="input sm" value="https://cdn.example.com/potplayer.exe"></td>
+              <td><input class="input sm" value="影视"></td>
+              <td><input class="input sm" value="Windows"></td>
+              <td><input class="input sm" value="免费, 绿色版"></td>
+              <td><input class="input sm" value="1.7.22347"></td>
+              <td><input class="input sm" value=""></td>
+              <td class="td-actions"><button class="btn xs danger" data-toast="演示：删除该行">×</button></td>
+            </tr>
+            <tr>
+              <td class="num" style="color:var(--ink-400)">3</td>
+              <td><select class="select sm"><option>官网</option><option>网盘</option><option>直链</option></select></td>
+              <td><input class="input sm" value=""></td>
+              <td><input class="input sm" value=""></td>
+              <td><input class="input sm" value=""></td>
+              <td><input class="input sm" value=""></td>
+              <td><input class="input sm" value=""></td>
+              <td><input class="input sm" value=""></td>
+              <td><input class="input sm" value=""></td>
+              <td class="td-actions"><button class="btn xs danger" data-toast="演示：删除该行">×</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="hint" style="margin-top:9px">标签用逗号分隔；AI 摘要可留空，之后用「AI 补料」批量生成。</p>
+    </div>
+    <div class="modal-foot"><span class="spacer"></span><button class="btn" data-close>取消</button><button class="btn primary" data-toast="演示：已保存 3 条链接">保存</button></div>
+  </div>
+</div>
+
+<!-- 编辑单条链接 -->
+<div class="modal-mask" id="linkEditModal">
+  <div class="modal lg">
+    <div class="modal-head"><span>编辑链接</span><span class="sub">#1042 · 投稿来源</span><button class="modal-x" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="form-grid">
+        <div class="field"><span class="label">链接形式</span>
+          <select class="select"><option>网盘</option><option>官网</option><option>直链</option><option>页面</option></select>
+        </div>
+        <div class="field"><span class="label">分组（可多选）</span>
+          <div class="chip-input"><span class="tag">设计</span><span class="tag">效率</span><input placeholder="输入后回车"></div>
+        </div>
+        <div class="field"><span class="label">名称</span><input class="input" value="Adobe Photoshop 2025 v26.1"></div>
+        <div class="field"><span class="label">URL</span><input class="input" value="https://pan.baidu.com/s/1AbCdEfGh"></div>
+        <div class="field"><span class="label">网盘提取码</span><input class="input" value="8k2p"></div>
+        <div class="field"><span class="label">网盘过期时间</span><input class="input" value="2027-06-30"></div>
+        <div class="field"><span class="label">平台（可多选）</span>
+          <div class="chip-input"><span class="tag">Windows</span><span class="tag">macOS</span><input placeholder="输入后回车"></div>
+        </div>
+        <div class="field"><span class="label">版本</span><input class="input" value="v26.1"></div>
+        <div class="field span-2"><span class="label">标签</span>
+          <div class="chip-input"><span class="tag">免费</span><span class="tag">中文</span><span class="tag">2025</span><input placeholder="输入后回车"></div>
+        </div>
+        <div class="field span-2"><span class="label">AI 摘要</span>
+          <textarea class="textarea" rows="2">含 Camera Raw 17.0，解压即用，支持 Win 10/11。</textarea>
+        </div>
+        <div class="field span-2"><span class="label">备注</span>
+          <textarea class="textarea" rows="2">投稿人补充：已实测安装成功，安装前需断网。</textarea>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn danger" data-toast="演示：删除需二次确认">删除</button>
+      <span class="spacer"></span>
+      <button class="btn" data-close>取消</button>
+      <button class="btn primary" data-toast="演示：已保存">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 导入 -->
+<div class="modal-mask" id="importModal">
+  <div class="modal">
+    <div class="modal-head"><span>导入链接 · 软件下载</span><button class="modal-x" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="tabs" data-tabs data-scope="importPane">
+        <button class="tab on" data-tab="paste">AI 接入</button>
+        <button class="tab" data-tab="excel">Excel 导入</button>
+      </div>
+      <div id="importPane">
+        <div data-panel="paste">
+          <p class="hint block">提交后在后台识别标题、摘要与标签；完成可到任务中心预览、修改再导入。</p>
+          <label class="label" style="display:block;margin-bottom:6px">粘贴链接（每行一条）</label>
+          <textarea class="textarea" rows="6">https://pan.baidu.com/s/1AbCdEfGh 提取码 8k2p
+https://www.blender.org/download/
+https://code.visualstudio.com/download</textarea>
+          <div class="form-actions"><button class="btn primary" data-toast="已提交识别任务">提交识别任务</button><button class="btn" data-close>取消</button></div>
+        </div>
+        <div data-panel="excel" hidden>
+          <div class="note" style="margin-bottom:12px">推荐先下载模板：第 1 列链接形式、第 10 列附属链接、第 13 列 AI 摘要。</div>
+          <div class="form-actions"><button class="btn" data-toast="演示：下载导入模板">↓ 下载导入模板</button><button class="btn primary" data-toast="演示：开始导入">上传并导入</button></div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot"><span class="hint">导入到「软件下载」</span><span class="spacer"></span><button class="btn" data-close>关闭</button></div>
+  </div>
+</div>
+
+<!-- 去重 -->
+<div class="modal-mask" id="dedupeModal">
+  <div class="modal sm">
+    <div class="modal-head"><span>链接去重</span><button class="modal-x" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="banner warn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.1"/></svg>
+        <div>按链接地址去重（忽略大小写、首尾空格与末尾斜杠），每组保留最早导入的一条，其余软删除。</div>
+      </div>
+      <div class="checks"><label><input type="checkbox" class="check"> 跨全部发布库（默认仅当前库）</label></div>
+      <div class="note" style="margin-top:12px">上次扫描：12-01 09:12 · 发现 7 组重复，已清理 7 条。</div>
+    </div>
+    <div class="modal-foot"><button class="btn" data-close>取消</button><span class="spacer"></span><button class="btn" data-toast="演示：扫描完成，发现 3 组重复">预览重复</button><button class="btn danger" data-toast="演示：已去重 3 组">确认去重</button></div>
+  </div>
+</div>
+
+<!-- 管理发布库 -->
+<div class="modal-mask" id="libManageModal">
+  <div class="modal lg">
+    <div class="modal-head"><span>管理发布库</span><span class="sub">拖动排序、改名、切换渠道</span><button class="modal-x" data-close>×</button></div>
+    <div class="modal-body">
+      <div style="display:flex;align-items:center;gap:10px;padding:9px 10px;border:1px solid var(--line);border-radius:9px;margin-bottom:10px;background:var(--surface-2)">
+        <span style="width:14px"></span>
+        <b style="font-size:12.5px">全部发布库</b>
+        <span class="badge gray" style="margin-left:auto">128 条</span>
+        <span class="seg"><button class="on">网页端</button><button class="on">客户端</button></span>
+      </div>
+      <div class="table-wrap rounded">
+        <table class="data fixed">
+          <colgroup><col style="width:26px"><col><col style="width:78px"><col style="width:136px"><col style="width:118px"></colgroup>
+          <tbody>
+            <tr>
+              <td style="color:var(--ink-300)">⠿</td>
+              <td><input class="input sm" value="软件下载"></td>
+              <td class="nowrap" style="width:64px;color:var(--ink-400)">46 条</td>
+              <td style="width:132px"><span class="seg"><button class="on">网页端</button><button class="on">客户端</button></span></td>
+              <td class="td-actions" style="width:96px"><button class="btn xs">↑</button><button class="btn xs">↓</button><button class="btn xs danger" data-toast="演示：删除发布库需输入密码">×</button></td>
+            </tr>
+            <tr>
+              <td style="color:var(--ink-300)">⠿</td>
+              <td><input class="input sm" value="设计资源"></td>
+              <td class="nowrap" style="color:var(--ink-400)">32 条</td>
+              <td><span class="seg"><button class="on">网页端</button><button>客户端</button></span></td>
+              <td class="td-actions"><button class="btn xs">↑</button><button class="btn xs">↓</button><button class="btn xs danger" data-toast="演示：删除发布库需输入密码">×</button></td>
+            </tr>
+            <tr>
+              <td style="color:var(--ink-300)">⠿</td>
+              <td><input class="input sm" value="学习资料"></td>
+              <td class="nowrap" style="color:var(--ink-400)">28 条</td>
+              <td><span class="seg"><button class="on">网页端</button><button class="on">客户端</button></span></td>
+              <td class="td-actions"><button class="btn xs">↑</button><button class="btn xs">↓</button><button class="btn xs danger" data-toast="演示：删除发布库需输入密码">×</button></td>
+            </tr>
+            <tr>
+              <td style="color:var(--ink-300)">⠿</td>
+              <td><input class="input sm" value="内部工具"></td>
+              <td class="nowrap" style="color:var(--ink-400)">22 条</td>
+              <td><span class="seg"><button>网页端</button><button class="on">客户端</button></span></td>
+              <td class="td-actions"><button class="btn xs">↑</button><button class="btn xs">↓</button><button class="btn xs danger" data-toast="演示：删除发布库需输入密码">×</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn soft" data-toast="演示：新建发布库">＋ 新建发布库</button>
+      <span class="spacer"></span>
+      <button class="btn" data-close>取消</button>
+      <button class="btn primary" data-toast="演示：顺序已保存">保存顺序</button>
+    </div>
+  </div>
+</div>
+
+<script src="assets/pages.js"></script>
+</body>
+</html>

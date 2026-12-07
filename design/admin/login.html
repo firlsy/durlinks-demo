@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>管理员登录 · durlinks 管理控制台</title>
+<link rel="stylesheet" href="assets/admin.css">
+</head>
+<body>
+<div class="login-body">
+  <!-- 品牌区 -->
+  <section class="login-brand">
+    <div class="brand">
+      <div class="brand-logo" style="background:rgba(255,255,255,.14);box-shadow:none">DL</div>
+      <div class="brand-text">
+        <div class="brand-name">durlinks-demo</div>
+        <div class="brand-sub">链接仓库 · 管理控制台</div>
+      </div>
+    </div>
+
+    <div class="login-hero">
+      <h1>把散落的链接<br>收进一个<em>可检索</em>的仓库</h1>
+      <p>发布库、AI 识别、投稿审核与多端分发，一套后台管完。前台只展示你希望被看到的那部分。</p>
+
+      <div class="login-feats">
+        <span><i>1</i>AI 识别链接标题、摘要与标签，批量补料</span>
+        <span><i>2</i>投稿经审核后入库，支持 IP 白名单与频率限制</span>
+        <span><i>3</i>按发布库控制网页端 / 客户端可见性</span>
+      </div>
+    </div>
+
+    <div class="login-foot">© 2026 durlinks · v0.9.4 演示环境</div>
+  </section>
+
+  <!-- 表单区 -->
+  <section class="login-pane">
+    <div class="login-lang">
+      <button class="btn xs primary">中文</button>
+      <button class="btn xs" disabled>EN</button>
+    </div>
+
+    <form class="login-form" onsubmit="event.preventDefault();toast('演示：登录校验通过，正在跳转');">
+      <h2>管理员登录</h2>
+      <p class="lead">请使用管理员账号登录，登录后可管理链接、分组与 LLM 设置。</p>
+
+      <div class="form-row">
+        <label class="label" for="username">账号</label>
+        <input class="input" id="username" name="username" autocomplete="username" value="admin" autofocus>
+      </div>
+
+      <div class="form-row">
+        <label class="label" for="password">密码</label>
+        <input class="input" id="password" name="password" type="password" autocomplete="current-password" value="durlinks2026">
+      </div>
+
+      <div class="form-row">
+        <label class="label" for="captcha">图形验证码</label>
+        <div class="captcha-row">
+          <input class="input" id="captcha" name="captcha" placeholder="输入右侧字符" autocomplete="off">
+          <div class="captcha-box" title="点击刷新" onclick="toast('演示：验证码已刷新')">
+            <svg viewBox="0 0 108 40" role="img" aria-label="验证码 K7M2">
+              <rect width="108" height="40" fill="#f5f8ff"/>
+              <path d="M0 27 Q20 12 40 24 T80 18 T108 26" stroke="#dbe7ff" stroke-width="2" fill="none"/>
+              <path d="M0 11 Q26 26 52 12 T108 14" stroke="#e8eefb" stroke-width="2" fill="none"/>
+              <text x="10" y="29" font-size="21" font-family="Georgia, serif" fill="#1d4ed8" transform="rotate(-6 10 29)">K</text>
+              <text x="34" y="30" font-size="22" font-family="Georgia, serif" fill="#7c3aed" transform="rotate(5 34 30)">7</text>
+              <text x="57" y="28" font-size="21" font-family="Georgia, serif" fill="#0d9488" transform="rotate(-4 57 28)">M</text>
+              <text x="82" y="30" font-size="21" font-family="Georgia, serif" fill="#d97706" transform="rotate(7 82 30)">2</text>
+              <g stroke="#c9dbff" stroke-width="1"><path d="M8 6l14 30M48 4l8 32M74 6l16 28"/></g>
+            </svg>
+          </div>
+        </div>
+        <p class="hint" style="margin-top:5px">看不清？点击图片刷新</p>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px">
+        <label class="inline-check" style="font-size:12px;color:var(--ink-600);display:inline-flex;align-items:center;gap:6px"><input type="checkbox" class="check" checked> 记住此设备 7 天</label>
+        <a href="#" style="font-size:12px" onclick="event.preventDefault();toast('演示：请联系超级管理员重置密码')">忘记密码？</a>
+      </div>
+
+      <button class="btn primary" type="submit">登 录</button>
+
+      <div class="note" style="margin-top:18px">
+        演示账号：<b>admin</b> / <b>durlinks2026</b>，验证码任意 4 位。开启 MFA 的账号会再要求输入 6 位动态码。
+      </div>
+
+      <p class="hint" style="text-align:center;margin-top:16px">登录即表示同意内部使用规范 · 所有操作留痕</p>
+    </form>
+  </section>
+</div>
+
+<script src="assets/pages.js"></script>
+</body>
+</html>

@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>管理端页面设计稿 · 索引</title>
+<link rel="stylesheet" href="assets/admin.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" data-sidebar data-active=""></aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title">管理端页面设计稿</div>
+        <div class="page-sub">由线上控制台拆分的独立静态页面 · 均含示例数据</div>
+      </div>
+      <div class="top-actions">
+        <a class="btn" href="login.html">查看登录页</a>
+        <a class="btn primary" href="dashboard.html">从数据看板开始 →</a>
+      </div>
+    </header>
+
+    <div class="content">
+      <div class="hero">
+        <h1>durlinks 管理控制台 · 页面设计稿</h1>
+        <p>原控制台是一个页面承载全部功能（单文件 70KB 模板 + 128KB 脚本），不便于逐页设计与评审。
+          这里按页面内容拆成 9 个独立 HTML，统一使用 <code style="color:#7dd3fc">assets/admin.css</code> 与
+          <code style="color:#7dd3fc">assets/pages.js</code>，每页都填入了贴近真实业务的示例资源。</p>
+        <div class="meta">
+          <span><b>9</b> 个页面</span>
+          <span><b>1</b> 套样式变量</span>
+          <span><b>0</b> 后端依赖</span>
+          <span>更新于 <b>2026-12-04</b></span>
+        </div>
+      </div>
+
+      <div class="page-grid">
+        <a class="page-card" href="dashboard.html">
+          <div class="pc-top"><span class="pc-no">01</span><span class="pc-name">数据看板</span></div>
+          <code>dashboard.html</code>
+          <div class="pc-desc">指标卡、7 日新增趋势、来源分布、投稿总览、最近动态与热门分组。</div>
+          <div class="pc-tags"><span class="tag">趋势图</span><span class="tag">柱状图</span><span class="tag">动态流</span></div>
+        </a>
+
+        <a class="page-card" href="publish-management.html">
+          <div class="pc-top"><span class="pc-no">02</span><span class="pc-name">发布管理</span></div>
+          <code>publish-management.html</code>
+          <div class="pc-desc">发布库分栏 + 链接主表，含搜索筛选、批量操作、AI 补料、导入、去重、分页。</div>
+          <div class="pc-tags"><span class="tag">主从布局</span><span class="tag">10 行示例</span><span class="tag">5 个弹窗</span></div>
+        </a>
+
+        <a class="page-card" href="task-center.html">
+          <div class="pc-top"><span class="pc-no">03</span><span class="pc-name">任务中心</span></div>
+          <code>task-center.html</code>
+          <div class="pc-desc">AI 识别任务队列，覆盖识别中 / 待导入 / 已导入 / 失败四种状态与预览导入。</div>
+          <div class="pc-tags"><span class="tag">状态机</span><span class="tag">进度条</span><span class="tag">预览弹窗</span></div>
+        </a>
+
+        <a class="page-card" href="submission-review.html">
+          <div class="pc-top"><span class="pc-no">04</span><span class="pc-name">投稿管理</span></div>
+          <code>submission-review.html</code>
+          <div class="pc-desc">投稿审核工作台，含五种状态标签页、整批/单条审核、IP 白黑名单与提交排行。</div>
+          <div class="pc-tags"><span class="tag">标签页</span><span class="tag">批量审核</span><span class="tag">IP 风控</span></div>
+        </a>
+
+        <a class="page-card" href="category-management.html">
+          <div class="pc-top"><span class="pc-no">05</span><span class="pc-name">分组管理</span></div>
+          <code>category-management.html</code>
+          <div class="pc-desc">分组 / 标签 / 平台 / 链接形式四类选项维护，右侧联动展示该分类下的链接。</div>
+          <div class="pc-tags"><span class="tag">分类切换</span><span class="tag">联动列表</span><span class="tag">待整理项</span></div>
+        </a>
+
+        <a class="page-card" href="user-management.html">
+          <div class="pc-top"><span class="pc-no">06</span><span class="pc-name">用户管理</span></div>
+          <code>user-management.html</code>
+          <div class="pc-desc">管理员账号、角色权限矩阵、登录安全策略与账号启停。</div>
+          <div class="pc-tags"><span class="tag">角色矩阵</span><span class="tag">安全策略</span><span class="tag">账号状态</span></div>
+        </a>
+
+        <a class="page-card" href="llm-settings.html">
+          <div class="pc-top"><span class="pc-no">07</span><span class="pc-name">LLM 设置</span></div>
+          <code>llm-settings.html</code>
+          <div class="pc-desc">多站点多模型配置，含默认/未配置/检测失败/离线四种服务商卡片与重试策略。</div>
+          <div class="pc-tags"><span class="tag">服务商卡片</span><span class="tag">模型切换</span><span class="tag">调用统计</span></div>
+        </a>
+
+        <a class="page-card" href="account-security.html">
+          <div class="pc-top"><span class="pc-no">08</span><span class="pc-name">账号设置</span></div>
+          <code>account-security.html</code>
+          <div class="pc-desc">账号信息、MFA 绑定、修改密码、数据导出、登录记录与投稿通知渠道。</div>
+          <div class="pc-tags"><span class="tag">安全设置</span><span class="tag">通知模板</span><span class="tag">登录审计</span></div>
+        </a>
+
+        <a class="page-card" href="login.html">
+          <div class="pc-top"><span class="pc-no">09</span><span class="pc-name">管理员登录</span></div>
+          <code>login.html</code>
+          <div class="pc-desc">品牌区 + 登录表单的双栏布局，含图形验证码、记住设备与演示账号提示。</div>
+          <div class="pc-tags"><span class="tag">双栏</span><span class="tag">验证码</span><span class="tag">深色品牌区</span></div>
+        </a>
+      </div>
+
+      <div class="grid-2" style="margin-top:16px">
+        <div class="card">
+          <div class="card-head tight">
+            <div class="card-title">设计变量</div>
+            <div class="card-desc">改 <code>assets/admin.css</code> 顶部的 :root 即可整站生效</div>
+          </div>
+          <div class="swatches">
+            <div class="swatch"><i style="background:#2563eb"></i><b>品牌蓝</b><span>--brand</span></div>
+            <div class="swatch"><i style="background:#7c3aed"></i><b>紫（AI）</b><span>--violet</span></div>
+            <div class="swatch"><i style="background:#0d9488"></i><b>青（通过）</b><span>--teal</span></div>
+            <div class="swatch"><i style="background:#d97706"></i><b>琥珀（待处理）</b><span>--amber</span></div>
+            <div class="swatch"><i style="background:#e11d48"></i><b>玫红（拒绝）</b><span>--rose</span></div>
+            <div class="swatch"><i style="background:#101828"></i><b>主文字</b><span>--ink-900</span></div>
+            <div class="swatch"><i style="background:#f4f7fb"></i><b>页面底色</b><span>--bg</span></div>
+            <div class="swatch"><i style="background:#ffffff;border-color:#e6ecf4"></i><b>卡片</b><span>--surface</span></div>
+          </div>
+          <div class="kv" style="margin-top:14px">
+            <div class="kv-row"><span>正文</span><b>13.5px / 1.55</b><span class="val-right hint">系统字体栈，中文优先 PingFang SC</span></div>
+            <div class="kv-row"><span>卡片圆角</span><b>14px</b><span class="val-right hint">控件 8–10px，弹窗 16px</span></div>
+            <div class="kv-row"><span>侧边栏</span><b>224px</b><span class="val-right hint">折叠后 64px</span></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head tight">
+            <div class="card-title">组件与交互</div>
+            <div class="card-desc">所有页面共用一套，可直接复制片段</div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px">
+            <button class="btn primary">主按钮</button>
+            <button class="btn">次按钮</button>
+            <button class="btn ghost">幽灵按钮</button>
+            <button class="btn danger">危险</button>
+            <button class="btn soft">柔色</button>
+            <button class="btn sm">小号</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px">
+            <span class="badge blue">待导入</span>
+            <span class="badge violet">AI 接入</span>
+            <span class="badge amber">待审核</span>
+            <span class="badge green">已通过</span>
+            <span class="badge rose">已拒绝</span>
+            <span class="badge gray">网盘</span>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px">
+            <span class="tag">免费</span><span class="tag">开源</span><span class="tag">中文</span>
+            <span class="chip on">分组 <b>8</b></span><span class="chip">标签 <b>34</b></span>
+          </div>
+          <div class="progress" style="margin-bottom:14px"><i style="width:62%"></i></div>
+          <div class="note">
+            <b>交互约定：</b>tab 切换用 <code>data-tab</code> + <code>data-panel</code>；弹窗用
+            <code>data-open="id"</code> 打开、<code>data-close</code> 关闭；表格全选用
+            <code>data-checkall</code>；演示提示用 <code>data-toast="文案"</code>。
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head tight"><div class="card-title">页面与线上功能的对应</div></div>
+        <div class="table-wrap">
+          <table class="data">
+            <thead><tr><th style="width:180px">页面文件</th><th style="width:120px">线上视图</th><th>覆盖的功能</th><th style="width:88px">示例数据</th></tr></thead>
+            <tbody>
+              <tr><td><code>dashboard.html</code></td><td>dashboard</td><td>统计卡、来源分布、投稿总览、快捷操作</td><td>128 条链接</td></tr>
+              <tr><td><code>publish-management.html</code></td><td>publish</td><td>发布库、链接 CRUD、导入、AI 补料、去重、移动/复制</td><td>4 库 / 10 行</td></tr>
+              <tr><td><code>task-center.html</code></td><td>tasks</td><td>识别任务下发、进度、预览改后导入、批量导入</td><td>6 个任务</td></tr>
+              <tr><td><code>submission-review.html</code></td><td>submissions</td><td>投稿审核、整批处理、IP 白黑名单与排行</td><td>6 次待审</td></tr>
+              <tr><td><code>category-management.html</code></td><td>categories</td><td>分组/标签/平台/形式维护、重命名、批量删除</td><td>8 个分组</td></tr>
+              <tr><td><code>user-management.html</code></td><td>users</td><td>账号创建、角色权限、安全策略</td><td>4 个账号</td></tr>
+              <tr><td><code>llm-settings.html</code></td><td>llm</td><td>服务商与模型、检测、默认项、重试策略</td><td>4 个服务商</td></tr>
+              <tr><td><code>account-security.html</code></td><td>account</td><td>MFA、改密、导出、通知渠道与模板</td><td>5 条登录</td></tr>
+              <tr><td><code>login.html</code></td><td>login</td><td>账号密码、图形验证码、记住设备</td><td>演示账号</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="assets/pages.js"></script>
+</body>
+</html>

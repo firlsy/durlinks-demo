@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>投稿管理 · durlinks 管理控制台</title>
+<link rel="stylesheet" href="assets/admin.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" data-sidebar data-active="submissions"></aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title">投稿管理</div>
+        <div class="page-sub">审核用户提交的链接 · 支持整批处理与 IP 风控</div>
+      </div>
+      <div class="top-actions">
+        <button class="btn ghost" data-toast="已刷新（演示）">⟳ 刷新</button>
+        <button class="btn" data-toast="演示：已开启投稿开关">投稿开关：开</button>
+      </div>
+    </header>
+
+    <div class="content">
+      <div class="stat-grid">
+        <div class="stat">
+          <div class="stat-icon amber">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.4"/><path d="M12 7.5V12l3 2"/></svg>
+          </div>
+          <div><div class="stat-label">待审核</div><div class="stat-value">6 <small>次投稿</small></div><div class="stat-foot">最早一条已等待 4.6 小时</div></div>
+        </div>
+        <div class="stat">
+          <div class="stat-icon teal">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.5 12.5l4.5 4.5 10-10"/></svg>
+          </div>
+          <div><div class="stat-label">已通过</div><div class="stat-value">74 <small>次</small></div><div class="stat-foot">本周新增 28 次</div></div>
+        </div>
+        <div class="stat">
+          <div class="stat-icon rose">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </div>
+          <div><div class="stat-label">已拒绝</div><div class="stat-value">12 <small>次</small></div><div class="stat-foot">主要原因：网盘失效 / 重复</div></div>
+        </div>
+        <div class="stat">
+          <div class="stat-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 19V9M10 19V5M16 19v-6M22 19H2"/></svg>
+          </div>
+          <div><div class="stat-label">通过率</div><div class="stat-value">86<small>%</small></div><div class="stat-foot">已审结 86 次 · 平均 3.4 小时</div></div>
+        </div>
+      </div>
+
+      <div class="card" style="padding-top:14px">
+        <div class="tabs" data-tabs data-scope="subPane">
+          <button class="tab on" data-tab="0">待审核 <span class="count">6</span></button>
+          <button class="tab" data-tab="1">已通过 <span class="count">74</span></button>
+          <button class="tab" data-tab="2">已拒绝 <span class="count">12</span></button>
+          <button class="tab" data-tab="3">部分通过 <span class="count">3</span></button>
+          <button class="tab" data-tab="ips">IP 管理</button>
+          <span class="spacer" style="flex:1"></span>
+          <span class="hint" style="align-self:center">共 95 次投稿 · 第 1 页</span>
+        </div>
+
+        <div id="subPane">
+          <!-- 待审核 -->
+          <div data-panel="0">
+            <div class="toolbar">
+              <div class="search-field">
+                <input class="input icon" placeholder="搜索投稿 ID / IP / 内容…">
+                <button class="clear" data-toast="已清空">×</button>
+              </div>
+              <select class="select" style="width:120px"><option>全部发布库</option><option>软件下载</option><option>设计资源</option><option>学习资料</option></select>
+              <span class="spacer"></span>
+              <button class="btn sm primary" data-toast="演示：已整批通过 2 次投稿">批量通过</button>
+              <button class="btn sm danger" data-toast="演示：已整批拒绝">批量拒绝</button>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data fixed">
+                <colgroup>
+                  <col style="width:32px"><col style="width:13%"><col style="width:10.5%"><col style="width:11%">
+                  <col style="width:52px"><col><col style="width:9.5%"><col style="width:8.5%"><col style="width:15%">
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th><input type="checkbox" class="check" data-checkall></th>
+                    <th>投稿 ID</th><th>提交时间</th><th>提交 IP</th><th>条数</th>
+                    <th>内容预览</th><th>发布库</th><th>状态</th><th style="text-align:right">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><input type="checkbox" class="check row-check"></td>
+                    <td><b>S-20261204-0187</b></td>
+                    <td class="nowrap">12-04 16:12</td>
+                    <td class="nowrap">203.0.113.42 <span class="badge blue" title="白名单">白</span></td>
+                    <td class="num">3</td>
+                    <td><div class="cell-title">Photoshop 2025 / Illustrator 2025 / Camera Raw</div><div class="cell-sub">pan.baidu.com/s/1AbCdE… · 附提取码</div></td>
+                    <td>软件下载</td>
+                    <td><span class="badge amber">待审核</span></td>
+                    <td class="td-actions">
+                      <button class="btn xs" data-open="batchModal">查看</button>
+                      <button class="btn xs primary" data-toast="已通过该次投稿">通过</button>
+                      <button class="btn xs danger" data-toast="已拒绝该次投稿">拒绝</button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" class="check row-check"></td>
+                    <td><b>S-20261204-0186</b></td>
+                    <td class="nowrap">12-04 15:38</td>
+                    <td class="nowrap">198.51.100.24</td>
+                    <td class="num">1</td>
+                    <td><div class="cell-title">Blender 4.3 LTS 官网下载</div><div class="cell-sub">blender.org/download</div></td>
+                    <td>软件下载</td>
+                    <td><span class="badge amber">待审核</span></td>
+                    <td class="td-actions">
+                      <button class="btn xs" data-open="batchModal">查看</button>
+                      <button class="btn xs primary" data-toast="已通过该次投稿">通过</button>
+                      <button class="btn xs danger" data-toast="已拒绝该次投稿">拒绝</button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" class="check row-check"></td>
+                    <td><b>S-20261204-0185</b></td>
+                    <td class="nowrap">12-04 14:02</td>
+                    <td class="nowrap">203.0.113.42 <span class="badge blue">白</span></td>
+                    <td class="num">5</td>
+                    <td><div class="cell-title">Figma 社区插件合集 / IconPark 图标库 / …</div><div class="cell-sub">figma.com/community · 5 条链接</div></td>
+                    <td>设计资源</td>
+                    <td><span class="badge amber">待审核</span></td>
+                    <td class="td-actions">
+                      <button class="btn xs" data-open="batchModal">查看</button>
+                      <button class="btn xs primary" data-toast="已通过该次投稿">通过</button>
+                      <button class="btn xs danger" data-toast="已拒绝该次投稿">拒绝</button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" class="check row-check"></td>
+                    <td><b>S-20261204-0184</b></td>
+                    <td class="nowrap">12-04 11:55</td>
+                    <td class="nowrap">192.0.2.88</td>
+                    <td class="num">2</td>
+                    <td><div class="cell-title">剪映模板包 / 转场素材 120 套</div><div class="cell-sub">pan.quark.cn/s/9f2c1d</div></td>
+                    <td>软件下载</td>
+                    <td><span class="badge amber">待审核</span></td>
+                    <td class="td-actions">
+                      <button class="btn xs" data-open="batchModal">查看</button>
+                      <button class="btn xs primary" data-toast="已通过该次投稿">通过</button>
+                      <button class="btn xs danger" data-toast="已拒绝该次投稿">拒绝</button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" class="check row-check"></td>
+                    <td><b>S-20261204-0183</b></td>
+                    <td class="nowrap">12-04 09:20</td>
+                    <td class="nowrap">203.0.113.77</td>
+                    <td class="num">1</td>
+                    <td><div class="cell-title">Windows 11 24H2 官方镜像</div><div class="cell-sub">cdn.example.com/win11-24h2.iso</div></td>
+                    <td>软件下载</td>
+                    <td><span class="badge amber">待审核</span></td>
+                    <td class="td-actions">
+                      <button class="btn xs" data-open="batchModal">查看</button>
+                      <button class="btn xs primary" data-toast="已通过该次投稿">通过</button>
+                      <button class="btn xs danger" data-toast="已拒绝该次投稿">拒绝</button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><input type="checkbox" class="check row-check"></td>
+                    <td><b>S-20261203-0182</b></td>
+                    <td class="nowrap">12-03 22:14</td>
+                    <td class="nowrap">198.51.100.9</td>
+                    <td class="num">4</td>
+                    <td><div class="cell-title">Obsidian 插件包 / 主题合集 / …</div><div class="cell-sub">4 条链接 · 无提取码</div></td>
+                    <td>学习资料</td>
+                    <td><span class="badge amber">待审核</span></td>
+                    <td class="td-actions">
+                      <button class="btn xs" data-open="batchModal">查看</button>
+                      <button class="btn xs primary" data-toast="已通过该次投稿">通过</button>
+                      <button class="btn xs danger" data-toast="已拒绝该次投稿">拒绝</button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="pager">
+              <span>共 6 次投稿 · 第 1 / 1 页</span>
+              <div class="pages"><button class="pg" disabled>«</button><button class="pg on">1</button><button class="pg" disabled>»</button></div>
+            </div>
+          </div>
+
+          <!-- 已通过 -->
+          <div data-panel="1" hidden>
+            <div class="table-wrap">
+              <table class="data" style="min-width:900px">
+                <thead><tr><th>投稿 ID</th><th>提交时间</th><th>提交 IP</th><th>条数</th><th>内容预览</th><th>发布库</th><th>状态</th><th style="text-align:right">操作</th></tr></thead>
+                <tbody>
+                  <tr>
+                    <td><b>S-20261204-0181</b></td><td class="nowrap">12-04 08:12</td><td>203.0.113.42</td><td class="num">2</td>
+                    <td><div class="cell-title">Everything 1.4.1 / 7-Zip 24.09</div></td><td>软件下载</td>
+                    <td><span class="badge green">已通过</span></td>
+                    <td class="td-actions"><button class="btn xs" data-open="batchModal">查看</button></td>
+                  </tr>
+                  <tr>
+                    <td><b>S-20261203-0180</b></td><td class="nowrap">12-03 20:41</td><td>198.51.100.24</td><td class="num">3</td>
+                    <td><div class="cell-title">Krita 5.2 / Inkscape 1.4 / GIMP 3.0</div></td><td>设计资源</td>
+                    <td><span class="badge green">已通过</span></td>
+                    <td class="td-actions"><button class="btn xs" data-open="batchModal">查看</button></td>
+                  </tr>
+                  <tr>
+                    <td><b>S-20261203-0179</b></td><td class="nowrap">12-03 17:08</td><td>192.0.2.88</td><td class="num">1</td>
+                    <td><div class="cell-title">思源黑体 VF 字体包</div></td><td>设计资源</td>
+                    <td><span class="badge green">已通过</span></td>
+                    <td class="td-actions"><button class="btn xs" data-open="batchModal">查看</button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- 已拒绝 -->
+          <div data-panel="2" hidden>
+            <div class="table-wrap">
+              <table class="data" style="min-width:900px">
+                <thead><tr><th>投稿 ID</th><th>提交时间</th><th>提交 IP</th><th>条数</th><th>拒绝原因</th><th>发布库</th><th>状态</th><th style="text-align:right">操作</th></tr></thead>
+                <tbody>
+                  <tr>
+                    <td><b>S-20261203-0178</b></td><td class="nowrap">12-03 15:26</td><td>192.0.2.201</td><td class="num">2</td>
+                    <td><div class="cell-title">网盘分享已失效</div></td><td>软件下载</td>
+                    <td><span class="badge rose">已拒绝</span></td>
+                    <td class="td-actions"><button class="btn xs" data-open="batchModal">查看</button></td>
+                  </tr>
+                  <tr>
+                    <td><b>S-20261203-0177</b></td><td class="nowrap">12-03 11:44</td><td>192.0.2.55</td><td class="num">1</td>
+                    <td><div class="cell-title">与已有链接重复（#0912）</div></td><td>学习资料</td>
+                    <td><span class="badge rose">已拒绝</span></td>
+                    <td class="td-actions"><button class="btn xs" data-open="batchModal">查看</button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- 部分通过 -->
+          <div data-panel="3" hidden>
+            <div class="table-wrap">
+              <table class="data" style="min-width:900px">
+                <thead><tr><th>投稿 ID</th><th>提交时间</th><th>提交 IP</th><th>条数</th><th>结果</th><th>发布库</th><th>状态</th><th style="text-align:right">操作</th></tr></thead>
+                <tbody>
+                  <tr>
+                    <td><b>S-20261202-0176</b></td><td class="nowrap">12-02 19:33</td><td>203.0.113.42</td><td class="num">4</td>
+                    <td><div class="cell-title">通过 3 条，拒绝 1 条</div><div class="cell-sub">拒绝：网盘需要访问密码且未提供</div></td>
+                    <td>设计资源</td>
+                    <td><span class="badge violet">部分通过</span></td>
+                    <td class="td-actions"><button class="btn xs" data-open="batchModal">查看</button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- IP 管理 -->
+          <div data-panel="ips" hidden>
+            <div class="card" style="border:0;padding:0;margin:0">
+              <div class="card-head tight">
+                <div class="card-title">IP 白名单 / 黑名单</div>
+                <div class="card-desc">白名单不受「每小时 10 次」限制；黑名单直接拒绝投稿</div>
+              </div>
+              <div class="toolbar">
+                <input class="input" style="width:230px" placeholder="IP 或网段，例如 203.0.113.7">
+                <select class="select" style="width:110px"><option>白名单</option><option>黑名单</option></select>
+                <input class="input" style="width:200px" placeholder="备注（选填）">
+                <button class="btn primary" data-toast="演示：规则已保存">保存</button>
+              </div>
+
+              <div class="table-wrap rounded" style="margin-top:4px">
+                <table class="data">
+                  <thead><tr><th>IP / 网段</th><th style="width:96px">类型</th><th>备注</th><th style="width:80px;text-align:right">操作</th></tr></thead>
+                  <tbody>
+                    <tr><td><b>203.0.113.42</b></td><td><span class="badge green">白名单</span></td><td>公司出口 IP</td><td class="td-actions"><button class="btn xs" data-toast="演示：已移除">移除</button></td></tr>
+                    <tr><td><b>198.51.100.0/24</b></td><td><span class="badge green">白名单</span></td><td>合作方办公网段</td><td class="td-actions"><button class="btn xs" data-toast="演示：已移除">移除</button></td></tr>
+                    <tr><td><b>192.0.2.201</b></td><td><span class="badge rose">黑名单</span></td><td>多次提交失效网盘</td><td class="td-actions"><button class="btn xs" data-toast="演示：已移除">移除</button></td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="card-head" style="margin-top:18px">
+                <div class="card-title">IP 提交次数排行</div>
+                <div class="card-tools"><label class="switch" style="font-size:11.5px;color:var(--ink-600)"><input type="checkbox"><span class="track"></span>仅看白名单 IP</label></div>
+              </div>
+              <div class="table-wrap rounded">
+                <table class="data">
+                  <thead><tr><th style="width:40px">#</th><th>IP</th><th style="width:92px">投稿次数</th><th style="width:88px">链接条数</th><th style="width:88px">标记</th><th style="width:120px">最近提交</th><th>备注</th></tr></thead>
+                  <tbody>
+                    <tr><td class="num">1</td><td><b>203.0.113.42</b></td><td class="num">14</td><td class="num">38</td><td><span class="badge green">白名单</span></td><td class="nowrap">12-04 16:12</td><td>公司出口 IP</td></tr>
+                    <tr><td class="num">2</td><td><b>198.51.100.24</b></td><td class="num">9</td><td class="num">17</td><td>—</td><td class="nowrap">12-04 15:38</td><td>—</td></tr>
+                    <tr><td class="num">3</td><td><b>192.0.2.88</b></td><td class="num">6</td><td class="num">11</td><td>—</td><td class="nowrap">12-04 11:55</td><td>—</td></tr>
+                    <tr><td class="num">4</td><td><b>203.0.113.77</b></td><td class="num">4</td><td class="num">5</td><td>—</td><td class="nowrap">12-04 09:20</td><td>—</td></tr>
+                    <tr><td class="num">5</td><td><b>192.0.2.201</b></td><td class="num">3</td><td class="num">6</td><td><span class="badge rose">黑名单</span></td><td class="nowrap">12-03 15:26</td><td>多次提交失效网盘</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 投稿明细 -->
+<div class="modal-mask" id="batchModal">
+  <div class="modal xl">
+    <div class="modal-head">
+      <span>投稿明细 · S-20261204-0187</span>
+      <span class="sub">12-04 16:12 · 203.0.113.42</span>
+      <button class="modal-x" data-close>×</button>
+    </div>
+    <div class="modal-body">
+      <div class="toolbar" style="margin-bottom:10px">
+        <span class="badge amber">待审核</span>
+        <span class="hint">共 3 条 · 目标发布库「软件下载」</span>
+        <span class="spacer"></span>
+        <button class="btn sm" data-toast="演示：已将该 IP 加入黑名单">拉黑该 IP</button>
+      </div>
+
+      <div class="table-wrap rounded">
+        <table class="data" style="min-width:820px">
+          <thead><tr><th style="width:38px">#</th><th>名称</th><th>URL</th><th>摘要</th><th style="width:120px">单条处理</th></tr></thead>
+          <tbody>
+            <tr>
+              <td class="num">1</td>
+              <td><div class="cell-title">Adobe Photoshop 2025 v26.1</div><div class="cell-sub">投稿人备注：已实测可用</div></td>
+              <td><a class="cell-url" href="#">pan.baidu.com/s/1AbCdEfGh</a><span class="hint">提取码 8k2p</span></td>
+              <td class="cell-sum">图像处理与合成，含 Camera Raw 17.0</td>
+              <td><span class="seg"><button class="on">通过</button><button>拒绝</button></span></td>
+            </tr>
+            <tr>
+              <td class="num">2</td>
+              <td><div class="cell-title">Adobe Illustrator 2025</div></td>
+              <td><a class="cell-url" href="#">pan.baidu.com/s/1Illus</a><span class="hint">提取码 3d7x</span></td>
+              <td class="cell-sum">矢量图形设计工具，含 2025 素材库</td>
+              <td><span class="seg"><button class="on">通过</button><button>拒绝</button></span></td>
+            </tr>
+            <tr>
+              <td class="num">3</td>
+              <td><div class="cell-title">Camera Raw 17.0 离线包</div></td>
+              <td><a class="cell-url" href="#">pan.baidu.com/s/1RawPkg</a><span class="hint">提取码 9m4k</span></td>
+              <td class="cell-sum">PS / LR 通用相机原始格式插件</td>
+              <td><span class="seg"><button>通过</button><button class="on">拒绝</button></span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="hint" style="margin-top:9px">拒绝的条目会在导入时跳过，其余条目正常入库；整批处理后状态置为「部分通过」。</p>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" data-close>关闭</button>
+      <span class="spacer"></span>
+      <button class="btn danger" data-toast="已整批拒绝">整批拒绝</button>
+      <button class="btn primary" data-toast="已整批通过，3 条链接入库">整批通过</button>
+    </div>
+  </div>
+</div>
+
+<script src="assets/pages.js"></script>
+</body>
+</html>

@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>分组管理 · durlinks 管理控制台</title>
+<link rel="stylesheet" href="assets/admin.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" data-sidebar data-active="categories"></aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title">分组管理</div>
+        <div class="page-sub">维护分组、标签、平台与链接形式，重命名会同步更新已有链接</div>
+      </div>
+      <div class="top-actions">
+        <button class="btn ghost" data-toast="演示：已同步分类">⟳ 同步</button>
+        <button class="btn primary" data-open="catNewModal">＋ 新建选项</button>
+      </div>
+    </header>
+
+    <div class="content">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px">
+        <div class="chip-row">
+          <button class="chip on">分组 <b>8</b></button>
+          <button class="chip" data-toast="演示：切换到标签">标签 <b>34</b></button>
+          <button class="chip" data-toast="演示：切换到平台">平台 <b>6</b></button>
+          <button class="chip" data-toast="演示：切换到链接形式">链接形式 <b>5</b></button>
+        </div>
+        <span class="spacer" style="flex:1"></span>
+        <button class="btn sm" data-toast="演示：整理标签（合并同义、清理噪声）">✦ 整理标签</button>
+      </div>
+
+      <div class="split wide-left">
+        <!-- 选项列表 -->
+        <div class="panel-col">
+          <div class="col-head">
+            分组选项 <span class="badge gray">8</span>
+            <span style="margin-left:auto;display:flex;gap:5px">
+              <button class="btn xs" data-toast="演示：搜索选项">搜索</button>
+              <button class="btn xs primary" data-open="catNewModal">＋ 新建</button>
+            </span>
+          </div>
+
+          <input class="input icon sm" placeholder="搜索分组选项…" style="margin-bottom:10px">
+
+          <div class="opt-head"><span></span><span>名称</span><span style="text-align:right">链接数</span><span style="text-align:right">操作</span></div>
+          <div class="opt-list">
+            <div class="opt-item on">
+              <input type="checkbox" class="check">
+              <span>设计</span>
+              <span class="opt-count">26</span>
+              <span class="opt-acts"><button data-toast="演示：重命名会同步更新 26 条链接">改名</button><button class="x" data-toast="演示：仍被链接使用，不能删除">×</button></span>
+            </div>
+            <div class="opt-item">
+              <input type="checkbox" class="check">
+              <span>AI 工具</span>
+              <span class="opt-count">32</span>
+              <span class="opt-acts"><button data-toast="演示：重命名会同步更新 32 条链接">改名</button><button class="x" data-toast="演示：仍被链接使用，不能删除">×</button></span>
+            </div>
+            <div class="opt-item">
+              <input type="checkbox" class="check">
+              <span>开发</span>
+              <span class="opt-count">21</span>
+              <span class="opt-acts"><button data-toast="演示：重命名会同步更新 21 条链接">改名</button><button class="x" data-toast="演示：仍被链接使用，不能删除">×</button></span>
+            </div>
+            <div class="opt-item">
+              <input type="checkbox" class="check">
+              <span>效率</span>
+              <span class="opt-count">18</span>
+              <span class="opt-acts"><button data-toast="演示：重命名会同步更新 18 条链接">改名</button><button class="x" data-toast="演示：仍被链接使用，不能删除">×</button></span>
+            </div>
+            <div class="opt-item">
+              <input type="checkbox" class="check">
+              <span>影视</span>
+              <span class="opt-count">12</span>
+              <span class="opt-acts"><button data-toast="演示：重命名会同步更新 12 条链接">改名</button><button class="x" data-toast="演示：仍被链接使用，不能删除">×</button></span>
+            </div>
+            <div class="opt-item">
+              <input type="checkbox" class="check">
+              <span>素材</span>
+              <span class="opt-count">9</span>
+              <span class="opt-acts"><button data-toast="演示：重命名会同步更新 9 条链接">改名</button><button class="x" data-toast="演示：仍被链接使用，不能删除">×</button></span>
+            </div>
+            <div class="opt-item">
+              <input type="checkbox" class="check">
+              <span>系统</span>
+              <span class="opt-count">6</span>
+              <span class="opt-acts"><button data-toast="演示：重命名会同步更新 6 条链接">改名</button><button class="x" data-toast="演示：仍被链接使用，不能删除">×</button></span>
+            </div>
+            <div class="opt-item">
+              <input type="checkbox" class="check">
+              <span>文档</span>
+              <span class="opt-count">4</span>
+              <span class="opt-acts"><button data-toast="演示：重命名会同步更新 4 条链接">改名</button><button class="x" data-toast="演示：仍被链接使用，不能删除">×</button></span>
+            </div>
+          </div>
+
+          <div class="toolbar" style="margin:10px 0 0;padding-top:10px;border-top:1px solid var(--line-soft)">
+            <span class="hint">已勾选 <b>0</b> 项</span>
+            <button class="btn xs danger" style="margin-left:auto" data-toast="演示：批量删除（仍被链接使用的不能删）">批量删除</button>
+          </div>
+
+          <div class="note" style="margin-top:12px">显示 8 / 8 项。仍被链接使用的选项不能删除，重命名会自动同步。</div>
+        </div>
+
+        <!-- 该分组下的链接 -->
+        <div class="card" style="margin-bottom:0">
+          <div class="card-head">
+            <div class="card-title">分组：设计 <span class="badge blue">26 条</span></div>
+            <div class="card-desc">已筛选 · 点左侧任意分组切换</div>
+            <div class="card-tools"><button class="btn sm" data-toast="演示：清除筛选，显示全部链接">查看全部</button></div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data" style="min-width:780px">
+              <colgroup>
+                <col style="width:34px"><col><col style="width:168px"><col style="width:66px"><col style="width:104px"><col style="width:70px"><col style="width:62px">
+              </colgroup>
+              <thead>
+                <tr>
+                  <th><input type="checkbox" class="check" data-checkall></th>
+                  <th>名称</th><th>链接</th><th>形式</th><th>平台</th><th>来源</th><th>状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><input type="checkbox" class="check row-check"></td>
+                  <td><div class="cell-main"><span class="cell-icon">PS</span><span><a class="cell-title" href="#">Adobe Photoshop 2025</a><span class="cell-sub">含 Camera Raw 17.0</span></span></div></td>
+                  <td><a class="cell-url" href="#">pan.baidu.com/s/1AbCdEfGh</a></td>
+                  <td><span class="badge gray">网盘</span></td><td>Windows</td>
+                  <td><span class="badge rose">投稿</span></td><td>可见</td>
+                </tr>
+                <tr>
+                  <td><input type="checkbox" class="check row-check"></td>
+                  <td><div class="cell-main"><span class="cell-icon amber">BL</span><span><a class="cell-title" href="#">Blender 4.3 LTS</a><span class="cell-sub">开源建模与渲染</span></span></div></td>
+                  <td><a class="cell-url" href="#">blender.org/download</a></td>
+                  <td><span class="badge gray">官网</span></td><td>Win / macOS</td>
+                  <td><span class="badge violet">AI</span></td><td>可见</td>
+                </tr>
+                <tr>
+                  <td><input type="checkbox" class="check row-check"></td>
+                  <td><div class="cell-main"><span class="cell-icon violet">FG</span><span><a class="cell-title" href="#">Figma 桌面版</a><span class="cell-sub">实时协作界面设计</span></span></div></td>
+                  <td><a class="cell-url" href="#">figma.com/downloads</a></td>
+                  <td><span class="badge gray">官网</span></td><td>macOS</td>
+                  <td><span class="badge violet">AI</span></td><td>可见</td>
+                </tr>
+                <tr>
+                  <td><input type="checkbox" class="check row-check"></td>
+                  <td><div class="cell-main"><span class="cell-icon gray">字</span><span><a class="cell-title" href="#">思源黑体 VF 字体包</a><span class="cell-sub">7 字重可变字体</span></span></div></td>
+                  <td><a class="cell-url" href="#">pan.baidu.com/s/1FontPkg</a></td>
+                  <td><span class="badge gray">网盘</span></td><td>全平台</td>
+                  <td><span class="badge gray">人工</span></td><td>可见</td>
+                </tr>
+                <tr>
+                  <td><input type="checkbox" class="check row-check"></td>
+                  <td><div class="cell-main"><span class="cell-icon teal">KR</span><span><a class="cell-title" href="#">Krita 5.2.6</a><span class="cell-sub">开源数字绘画</span></span></div></td>
+                  <td><a class="cell-url" href="#">krita.org/download</a></td>
+                  <td><span class="badge gray">官网</span></td><td>全平台</td>
+                  <td><span class="badge violet">AI</span></td><td>可见</td>
+                </tr>
+                <tr>
+                  <td><input type="checkbox" class="check row-check"></td>
+                  <td><div class="cell-main"><span class="cell-icon">IC</span><span><a class="cell-title" href="#">IconPark 图标库</a><span class="cell-sub">2600+ 可配置图标</span></span></div></td>
+                  <td><a class="cell-url" href="#">iconpark.oceanengine.com</a></td>
+                  <td><span class="badge gray">页面</span></td><td>Web</td>
+                  <td><span class="badge rose">投稿</span></td><td>可见</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="pager">
+            <span>共 26 条 · 第 1 / 3 页</span>
+            <div class="pages">
+              <button class="pg" disabled>«</button>
+              <button class="pg on">1</button><button class="pg">2</button><button class="pg">3</button>
+              <button class="pg">下一页</button><button class="pg">»</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2e" style="margin-top:16px">
+        <div class="card">
+          <div class="card-head tight"><div class="card-title">分类概况</div></div>
+          <div class="kv">
+            <div class="kv-row"><span>分组</span><b>8 个</b><span class="val-right hint">平均 16 条 / 组</span></div>
+            <div class="kv-row"><span>标签</span><b>34 个</b><span class="val-right hint">使用率 82%</span></div>
+            <div class="kv-row"><span>平台</span><b>6 个</b><span class="val-right hint">Windows 最多</span></div>
+            <div class="kv-row"><span>链接形式</span><b>5 种</b><span class="val-right hint">网盘 / 官网 / 直链 / 页面 / 其他</span></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head tight"><div class="card-title">待整理项</div></div>
+          <div class="feed">
+            <div class="feed-item">
+              <div class="feed-dot amber">!</div>
+              <div class="feed-body">
+                <div class="feed-title">标签「AI」「ai工具」「人工智能」疑似同义</div>
+                <div class="feed-time">合并后预计减少 3 个标签</div>
+              </div>
+            </div>
+            <div class="feed-item">
+              <div class="feed-dot gray">·</div>
+              <div class="feed-body">
+                <div class="feed-title">标签「2024」已过期，建议合并到「2025」</div>
+                <div class="feed-time">涉及 5 条链接</div>
+              </div>
+            </div>
+            <div class="feed-item">
+              <div class="feed-dot gray">·</div>
+              <div class="feed-body">
+                <div class="feed-title">分组「文档」仅 4 条，可考虑并入「效率」</div>
+                <div class="feed-time">低使用率</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 新建选项 -->
+<div class="modal-mask" id="catNewModal">
+  <div class="modal sm">
+    <div class="modal-head"><span>新建选项</span><button class="modal-x" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="form-row">
+        <label class="label" style="display:block;margin-bottom:6px">分类</label>
+        <select class="select"><option>分组</option><option>标签</option><option>平台</option><option>链接形式</option></select>
+      </div>
+      <div class="form-row">
+        <label class="label" style="display:block;margin-bottom:6px">名称</label>
+        <input class="input" placeholder="输入名称，回车创建">
+      </div>
+      <p class="hint">新选项创建后不会自动应用到已有链接。</p>
+    </div>
+    <div class="modal-foot"><span class="spacer"></span><button class="btn" data-close>取消</button><button class="btn primary" data-toast="演示：选项已创建">创建</button></div>
+  </div>
+</div>
+
+<script src="assets/pages.js"></script>
+</body>
+</html>

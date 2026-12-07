@@ -1,12 +1,13 @@
 {{ define "publishLinksTableHead" }}
               <colgroup>
-                <col style="width:26px"><col style="width:112px"><col style="width:148px"><col style="width:114px">
-                <col style="width:94px"><col style="width:68px"><col style="width:62px"><col style="width:72px">
-                <col style="width:56px"><col style="width:52px"><col style="width:92px"><col style="width:156px">
+                <col style="width:30px"><col><col style="width:124px"><col style="width:50px">
+                <col style="width:56px"><col style="width:76px"><col style="width:68px">
+                <col style="width:62px"><col style="width:56px"><col style="width:72px">
+                <col style="width:162px">
               </colgroup>
               <thead><tr>
                 <th title="全选/取消全选当前列表"><input type="checkbox" id="checkAll"></th>
-                <th>名称</th><th>链接</th><th>摘要</th><th>形式</th><th>分组</th>
+                <th>名称</th><th>链接</th><th>形式</th><th>分组</th>
                 <th>平台</th><th>发布库</th><th>来源</th><th>状态</th><th>检测</th><th>操作</th>
               </tr></thead>
 {{ end }}
@@ -15,9 +16,16 @@
   {{ range . }}
                 <tr>
                   <td><input type="checkbox" class="row-check" value="{{ .ID }}"></td>
-                  <td><a href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .Title }}">{{ .Title }}</a></td>
+                  <td>
+                    <div class="cell-main">
+                      <span class="cell-icon {{ if isAI .ImportSource }}violet{{ else if isSub .ImportSource }}rose{{ else }}blue{{ end }}">{{ if isAI .ImportSource }}AI{{ else if isSub .ImportSource }}投{{ else }}链{{ end }}</span>
+                      <span class="cell-name">
+                        <a class="cell-title" href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .Title }}">{{ .Title }}</a>
+                        <span class="cell-sub" title="{{ ptr .Summary }}">{{ ptr .Summary }}</span>
+                      </span>
+                    </div>
+                  </td>
                   <td><a class="url-cell" href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .URL }}">{{ .URL }}</a></td>
-                  <td><span class="summary-cell" title="{{ ptr .Summary }}">{{ ptr .Summary }}</span></td>
                   <td>{{ .LinkType }}</td>
                   <td><span class="multi-cell" title="{{ .GroupName }}">{{ .GroupName }}</span></td>
                   <td><span class="multi-cell" title="{{ ptr .Platform }}">{{ ptr .Platform }}</span></td>
@@ -39,13 +47,13 @@
 
 {{ define "linksTableHead" }}
               <colgroup>
-                <col style="width:26px"><col style="width:112px"><col style="width:148px"><col style="width:114px">
-                <col style="width:94px"><col style="width:68px"><col style="width:62px"><col style="width:72px">
-                <col style="width:56px"><col style="width:52px"><col style="width:116px">
+                <col style="width:30px"><col style="width:190px"><col style="width:150px"><col style="width:54px">
+                <col style="width:62px"><col style="width:84px"><col style="width:78px">
+                <col style="width:52px"><col style="width:56px"><col style="width:152px">
               </colgroup>
               <thead><tr>
                 <th title="全选/取消全选当前列表"><input type="checkbox" id="checkAll"></th>
-                <th>名称</th><th>链接</th><th>摘要</th><th>形式</th><th>分组</th>
+                <th>名称</th><th>链接</th><th>形式</th><th>分组</th>
                 <th>平台</th><th>发布库</th><th>来源</th><th>状态</th><th>操作</th>
               </tr></thead>
 {{ end }}
@@ -54,9 +62,16 @@
   {{ range . }}
                 <tr>
                   <td><input type="checkbox" class="row-check" value="{{ .ID }}"></td>
-                  <td><a href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .Title }}">{{ .Title }}</a></td>
+                  <td>
+                    <div class="cell-main">
+                      <span class="cell-icon {{ if isAI .ImportSource }}violet{{ else if isSub .ImportSource }}rose{{ else }}blue{{ end }}">{{ if isAI .ImportSource }}AI{{ else if isSub .ImportSource }}投{{ else }}链{{ end }}</span>
+                      <span class="cell-name">
+                        <a class="cell-title" href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .Title }}">{{ .Title }}</a>
+                        <span class="cell-sub" title="{{ ptr .Summary }}">{{ ptr .Summary }}</span>
+                      </span>
+                    </div>
+                  </td>
                   <td><a class="url-cell" href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .URL }}">{{ .URL }}</a></td>
-                  <td><span class="summary-cell" title="{{ ptr .Summary }}">{{ ptr .Summary }}</span></td>
                   <td>{{ .LinkType }}</td>
                   <td><span class="multi-cell" title="{{ .GroupName }}">{{ .GroupName }}</span></td>
                   <td><span class="multi-cell" title="{{ ptr .Platform }}">{{ ptr .Platform }}</span></td>
@@ -81,6 +96,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>durlinks-demo · 管理控制台</title>
 <link rel="stylesheet" href="/console/assets/admin.css?v={{ .AssetCSS }}">
+<link rel="stylesheet" href="/console/assets/admin.v2.css?v={{ .AssetCSS }}">
 <link rel="icon" type="image/png" href="/console/assets/favicon.png">
 </head>
 <body>
@@ -127,7 +143,10 @@
 
   <main class="main">
     <header class="topbar">
-      <h1>{{ .Title }}</h1>
+      <div>
+        <h1>{{ .Title }}</h1>
+        <div class="top-sub">{{ if eq .View "dashboard" }}链接仓库运行概览 · 数据实时统计{{ else if eq .View "publish" }}按发布库维护链接，支持批量补料、导入与去重{{ else if eq .View "tasks" }}AI 识别任务队列 · 后台执行，完成后入库{{ else if eq .View "submissions" }}审核用户提交的链接 · 支持整批处理与 IP 风控{{ else if eq .View "categories" }}维护分组、标签、平台与链接形式{{ else if eq .View "users" }}管理员账号、角色与登录安全策略{{ else if eq .View "llm" }}配置识别与补料使用的模型服务{{ else if eq .View "account" }}账号安全、数据导出与投稿通知{{ end }}</div>
+      </div>
       <div class="top-actions">
         <button class="ghost" onclick="location.reload()">⟳ 刷新</button>
         <button class="ghost" onclick="logout()">⇥ 退出</button>
@@ -137,33 +156,61 @@
     <div class="content">
     {{ if eq .View "dashboard" }}
       <div class="stats-grid">
-        <div class="stat-card"><div class="stat-icon blue">🔗</div><div><div class="stat-label">链接总数</div><div class="stat-value">{{ .Num "total" }}</div></div></div>
-        <div class="stat-card"><div class="stat-icon gray">◌</div><div><div class="stat-label">已隐藏</div><div class="stat-value">{{ .Num "hidden" }}</div></div></div>
-        <div class="stat-card"><div class="stat-icon purple">✦</div><div><div class="stat-label">AI 服务商</div><div class="stat-value">{{ .LlmUsable }}<span class="stat-note">可用</span>{{ if gt .LlmFailed 0 }}<span class="stat-sep">·</span><span class="stat-note err">失败 {{ .LlmFailed }}</span>{{ end }}</div></div></div>
-        <div class="stat-card"><div class="stat-icon orange">▦</div><div><div class="stat-label">分组数</div><div class="stat-value">{{ .Num "groups" }}</div></div></div>
+        <div class="stat-card">
+          <div class="stat-icon blue"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 13.5a4 4 0 0 0 5.7 0l2.6-2.6a4 4 0 0 0-5.7-5.7L11.4 6.4"/><path d="M14 10.5a4 4 0 0 0-5.7 0l-2.6 2.6a4 4 0 0 0 5.7 5.7l1.2-1.2"/></svg></div>
+          <div>
+            <div class="stat-label">链接总数</div>
+            <div class="stat-value">{{ .Num "total" }}</div>
+            <div class="stat-foot">全部发布库合计</div>
+          </div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon gray"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12s3.2-5.5 9-5.5S21 12 21 12s-3.2 5.5-9 5.5S3 12 3 12z"/><circle cx="12" cy="12" r="2.4"/><path d="M4 20l16-16"/></svg></div>
+          <div>
+            <div class="stat-label">已隐藏</div>
+            <div class="stat-value">{{ .Num "hidden" }}</div>
+            <div class="stat-foot">不在前台展示</div>
+          </div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 3.5l1.7 4.8 4.8 1.7-4.8 1.7L11 16.5 9.3 11.7 4.5 10l4.8-1.7z"/><path d="M18 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg></div>
+          <div>
+            <div class="stat-label">AI 服务商</div>
+            <div class="stat-value">{{ .LlmUsable }}<span class="stat-note">可用</span>{{ if gt .LlmFailed 0 }}<span class="stat-sep">·</span><span class="stat-note err">失败 {{ .LlmFailed }}</span>{{ end }}</div>
+            <div class="stat-foot">用于识别与批量补料</div>
+          </div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon orange"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2.2"/><path d="M7 9.5h10M7 14.5h6"/></svg></div>
+          <div>
+            <div class="stat-label">分组数</div>
+            <div class="stat-value">{{ .Num "groups" }}</div>
+            <div class="stat-foot">标签 {{ .Num "tags" }} 个</div>
+          </div>
+        </div>
       </div>
 
       <div class="panel-row">
         <div class="panel">
-          <div class="panel-title">来源分布</div>
+          <div class="panel-title">来源分布 <span class="badge manual">共 {{ .Num "total" }} 条</span></div>
           <div class="bar-chart">
-            <div class="bar-item"><div class="bar" style="height:{{ .BarManual }}%"></div><span>人工导入</span></div>
-            <div class="bar-item"><div class="bar purple" style="height:{{ .BarAI }}%"></div><span>AI接入</span></div>
-            <div class="bar-item"><div class="bar blue" style="height:{{ .BarSub }}%"></div><span>投稿</span></div>
-            <div class="bar-item"><div class="bar teal" style="height:{{ .BarNetdisk }}%"></div><span>网盘链接</span></div>
-            <div class="bar-item"><div class="bar orange" style="height:{{ .BarDownload }}%"></div><span>下载直链</span></div>
+            <div class="bar-item"><div class="bar-wrap"><span class="bar-val">{{ .BarManual }}%</span><div class="bar" style="height:{{ .BarManual }}%"></div></div><span>人工导入</span></div>
+            <div class="bar-item"><div class="bar-wrap"><span class="bar-val">{{ .BarAI }}%</span><div class="bar purple" style="height:{{ .BarAI }}%"></div></div><span>AI 接入</span></div>
+            <div class="bar-item"><div class="bar-wrap"><span class="bar-val">{{ .BarSub }}%</span><div class="bar blue" style="height:{{ .BarSub }}%"></div></div><span>投稿</span></div>
+            <div class="bar-item"><div class="bar-wrap"><span class="bar-val">{{ .BarNetdisk }}%</span><div class="bar teal" style="height:{{ .BarNetdisk }}%"></div></div><span>网盘链接</span></div>
+            <div class="bar-item"><div class="bar-wrap"><span class="bar-val">{{ .BarDownload }}%</span><div class="bar orange" style="height:{{ .BarDownload }}%"></div></div><span>下载直链</span></div>
           </div>
         </div>
         <div class="panel">
           <div class="panel-title">快捷操作</div>
           <div class="quick-actions">
-            <button onclick="openImport()">⇩ 去导入</button>
-            <button onclick="go('{{ .Link "view" "publish" }}')">🗂 发布管理</button>
+            <button onclick="openImport()">去导入</button>
+            <button onclick="go('{{ .Link "view" "publish" }}')">发布管理</button>
           </div>
           <div class="mini-stats">
-            <div>标签数<b>{{ .Num "tags" }}</b></div>
-            <div>网盘链接<b>{{ .Num "netdisk" }}</b></div>
-            <div>下载直链<b>{{ .Num "download" }}</b></div>
+            <div><span>标签数</span><b>{{ .Num "tags" }}</b></div>
+            <div><span>网盘链接</span><b>{{ .Num "netdisk" }}</b></div>
+            <div><span>下载直链</span><b>{{ .Num "download" }}</b></div>
           </div>
         </div>
       </div>
@@ -178,6 +225,10 @@
           <div class="sub-cell"><span>已通过</span><b class="approved">{{ .SubApproved }}</b></div>
           <div class="sub-cell"><span>已拒绝</span><b class="rejected">{{ .SubRejected }}</b></div>
           <div class="sub-cell"><span>通过率（已审结）</span><b>{{ .SubRate }}<i>%</i></b></div>
+        </div>
+        <div class="sub-rate">
+          <div class="progress"><i style="width:{{ .SubRate }}%"></i></div>
+          <span>已审结 {{ .SubApproved }} 通过 / {{ .SubRejected }} 拒绝</span>
         </div>
       </div>
 
@@ -488,6 +539,7 @@
       </div>
 
     {{ else if eq .View "submissions" }}
+      <div class="panel sub-main">
       <div class="sub-head">
         <div class="sub-tabs" id="subTabs">
           <button data-tab="0" class="on">待审核<b id="subCount0">{{ index .SubCounts 1 }}</b></button>
@@ -502,6 +554,7 @@
       <div id="subBatchPane">
         <div id="subBatchList" class="sub-batch-list"><div class="sub-empty">正在加载投稿…</div></div>
         <div id="subBatchPager" class="pager" style="display:none"></div>
+      </div>
       </div>
 
       <div id="subIpPane" style="display:none">
@@ -615,7 +668,7 @@
               {{ template "linksTableHead" }}
               <tbody>
               {{ template "linkRows" .CatLinks }}
-              {{ if eq .CatLinkTotal 0 }}<tr><td colspan="11"><span class="hint">没有匹配的链接</span></td></tr>{{ end }}
+              {{ if eq .CatLinkTotal 0 }}<tr><td colspan="10"><span class="hint">没有匹配的链接</span></td></tr>{{ end }}
               </tbody>
             </table>
           </div>
@@ -701,6 +754,7 @@
       </div>
 
     {{ else if eq .View "account" }}
+      <div class="acct-grid">
       <div class="panel">
         <div class="panel-title">账号信息</div>
         <div class="kv-row"><span>用户名</span><b>{{ .User }}</b></div>
@@ -803,6 +857,7 @@
           <button onclick="testNotify()">发送测试通知</button>
         </div>
         <p class="msg" id="notifyMsg" style="display:none"></p>
+      </div>
       </div>
     {{ end }}
     </div>
