@@ -196,23 +196,28 @@
   window.applyPage = function (v) { withParam('page', v, false); };
 
   // Checkbox selection
-  function selectedIds() {
-    var out = [], boxes = document.querySelectorAll('.row-check');
+  // 三个列表（发布/分组页、任务中心、检测面板）判断「哪些勾上了」和同步「全选框三态」
+  // 的规则完全一样，只有选择器不同，所以放在这里各写一次。
+  function checkedIds(sel) {
+    var out = [], boxes = document.querySelectorAll(sel);
     for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) out.push(Number(boxes[i].value));
     return out;
   }
+  function syncTriState(all, boxes) {
+    if (!all) return;
+    var on = 0;
+    for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) on++;
+    all.checked = boxes.length > 0 && on === boxes.length;
+    all.indeterminate = on > 0 && on < boxes.length;
+  }
+  function selectedIds() { return checkedIds('.row-check'); }
   function refreshSel() {
     var ids = selectedIds();
     var el = document.getElementById('selCount');
     if (el) el.textContent = String(ids.length);
     var scope = document.getElementById('enrichScope');
     if (scope) scope.textContent = ids.length ? ('✦ AI 补料（已选 ' + ids.length + ' 条）') : '✦ AI 补料';
-    var all = document.getElementById('checkAll');
-    if (!all) return;
-    var boxes = document.querySelectorAll('.row-check'), on = 0;
-    for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) on++;
-    all.checked = boxes.length > 0 && on === boxes.length;
-    all.indeterminate = on > 0 && on < boxes.length;
+    syncTriState(document.getElementById('checkAll'), document.querySelectorAll('.row-check'));
   }
   var checkAll = document.getElementById('checkAll');
   if (checkAll) checkAll.addEventListener('change', function () {
@@ -1473,25 +1478,17 @@
   }
   // Row selection survives the 2.5s poll: ids are kept here and re-applied on render.
   var taskSel = {};
-  function taskSelectedIds() {
-    var out = [], boxes = document.querySelectorAll('#taskList .task-check');
-    for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) out.push(Number(boxes[i].value));
-    return out;
-  }
+  function taskSelectedIds() { return checkedIds('#taskList .task-check'); }
   window.refreshTaskSel = function () {
     var ids = taskSelectedIds();
     var bar = document.getElementById('taskBulkBar');
     var cnt = document.getElementById('taskSelCount');
     if (cnt) cnt.textContent = String(ids.length);
     if (bar) bar.style.display = ids.length ? '' : 'none';
-    var all = document.getElementById('taskCheckAll');
-    if (!all) return;
     var boxes = document.querySelectorAll('#taskList .task-check:not(:disabled)');
-    var on = 0;
-    for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) on++;
-    all.checked = boxes.length > 0 && on === boxes.length;
-    all.indeterminate = on > 0 && on < boxes.length;
-    all.disabled = boxes.length === 0;
+    var all = document.getElementById('taskCheckAll');
+    syncTriState(all, boxes);
+    if (all) all.disabled = boxes.length === 0;
   };
   window.clearTaskSel = function () {
     taskSel = {};
@@ -1927,20 +1924,11 @@
     }).catch(function () { btn.disabled = false; btn.textContent = t0; flash('保存失败', true); });
   };
 
-  function checkSelectedIds() {
-    var out = [], boxes = document.querySelectorAll('#checkList .check-row');
-    for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) out.push(Number(boxes[i].value));
-    return out;
-  }
+  function checkSelectedIds() { return checkedIds('#checkList .check-row'); }
   function refreshCheckSel() {
     var groups = document.querySelectorAll('#checkList .check-group');
     for (var g = 0; g < groups.length; g++) {
-      var all = groups[g].querySelector('.check-group-all');
-      var boxes = groups[g].querySelectorAll('.check-row'), on = 0;
-      if (!all) continue;
-      for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) on++;
-      all.checked = boxes.length > 0 && on === boxes.length;
-      all.indeterminate = on > 0 && on < boxes.length;
+      syncTriState(groups[g].querySelector('.check-group-all'), groups[g].querySelectorAll('.check-row'));
     }
   }
   window.toggleCheckGroup = function (el) {

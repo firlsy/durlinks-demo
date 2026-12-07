@@ -53,40 +53,10 @@ func (a *App) handlePublicLibraries(w http.ResponseWriter, r *http.Request) {
 
 // handleAdminLibraries GET /api/admin/libraries (includes per-library link counts)
 func (a *App) handleAdminLibraries(w http.ResponseWriter, r *http.Request) {
-	counts := map[int]int{}
-	if rows, err := a.db.sql.Query(`SELECT "LibraryId", COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "LibraryId" IS NOT NULL GROUP BY "LibraryId"`); err == nil {
-		for rows.Next() {
-			var id, n int
-			if err := rows.Scan(&id, &n); err == nil {
-				counts[id] = n
-			}
-		}
-		rows.Close()
-	}
-	rows, err := a.db.sql.Query(`SELECT "Id","Name","Description","VisibleOnWeb","VisibleOnClient","SortOrder","CreatedAt" FROM "PublishLibraries" WHERE "IsDeleted" = ` + a.db.False() + ` ORDER BY "SortOrder","Id"`)
+	out, err := a.queryLibraries()
 	if err != nil {
 		writeInternalErr(w, err)
 		return
-	}
-	defer rows.Close()
-	out := []LibraryDto{}
-	for rows.Next() {
-		var (
-			id, sortOrder   int
-			name            string
-			desc            sql.NullString
-			onWeb, onClient any
-			createdAt       any
-		)
-		if err := rows.Scan(&id, &name, &desc, &onWeb, &onClient, &sortOrder, &createdAt); err != nil {
-			writeInternalErr(w, err)
-			return
-		}
-		out = append(out, LibraryDto{
-			ID: id, Name: name, Description: nullableString(desc),
-			VisibleOnWeb: scanBool(onWeb), VisibleOnClient: scanBool(onClient),
-			SortOrder: sortOrder, LinkCount: counts[id], CreatedAt: isoTime(scanTime(createdAt)),
-		})
 	}
 	writeOK(w, out)
 }

@@ -93,7 +93,7 @@ func TestIconBytesAreImage(t *testing.T) {
 // 端到端：页面里声明了图标 → 保存的就是那个绝对地址；页面没有声明时退回
 // /favicon.ico，且真的拿到图片字节才算成功。
 func TestResolveSiteIconFromPageAndFallback(t *testing.T) {
-	iconCacheReset()
+	siteIconCache.Reset()
 	withPlainHTTPClient(t)
 
 	var iconHits int
@@ -138,7 +138,7 @@ func TestResolveSiteIconFromPageAndFallback(t *testing.T) {
 
 	// 页面没有 icon 声明、favicon.ico 也是 404 → 没有图标，交给占位。
 	// 清缓存：主机级缓存（含成功结果）是刻意设计的，不清就还是上一个页面的图标。
-	iconCacheReset()
+	siteIconCache.Reset()
 	res = a.resolveSiteIcon(t.Context(), srv.URL+"/plain")
 	if res.Status != iconNone || res.URL != "" {
 		t.Fatalf("没有可用图标时应返回 none，实际 %+v", res)
@@ -147,7 +147,7 @@ func TestResolveSiteIconFromPageAndFallback(t *testing.T) {
 
 // 超时不能一直占着 goroutine，也不能把上次的图标当成这次的结果。
 func TestResolveSiteIconTimeout(t *testing.T) {
-	iconCacheReset()
+	siteIconCache.Reset()
 	withPlainHTTPClient(t)
 
 	block := make(chan struct{})
@@ -300,6 +300,6 @@ func withPlainHTTPClient(t *testing.T) {
 	iconHTTPClient = &http.Client{Timeout: 5 * time.Second}
 	t.Cleanup(func() {
 		iconHTTPClient = prev
-		iconCacheReset()
+		siteIconCache.Reset()
 	})
 }

@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -78,6 +80,33 @@ func queryStrings(r *http.Request, key string) []string {
 		}
 	}
 	return out
+}
+
+// queryLink builds the query string behind a filter link: the current base parameters,
+// minus drop, with the given key/value pairs applied afterwards (empty or "0" removes the
+// key). The console and the public site differ only in their path and default, so the
+// merge rule lives here once. drop is applied before kv on purpose — pagination passes
+// "page" explicitly and must win over the incoming value.
+func queryLink(base map[string][]string, drop []string, kv ...any) url.Values {
+	v := url.Values{}
+	for k, vals := range base {
+		for _, x := range vals {
+			v.Add(k, x)
+		}
+	}
+	for _, k := range drop {
+		v.Del(k)
+	}
+	for i := 0; i+1 < len(kv); i += 2 {
+		k := fmt.Sprint(kv[i])
+		val := fmt.Sprint(kv[i+1])
+		if val == "" || val == "0" {
+			v.Del(k)
+			continue
+		}
+		v.Set(k, val)
+	}
+	return v
 }
 
 func parseLinkQuery(r *http.Request) LinkQuery {

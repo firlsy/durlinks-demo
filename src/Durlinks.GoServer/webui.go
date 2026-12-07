@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"embed"
-	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -102,22 +101,7 @@ type webData struct {
 // Link builds a URL with the current query conditions; ("libraryId", 0) removes that
 // parameter, and page is always cleared then reset as needed.
 func (d webData) Link(kv ...any) string {
-	v := url.Values{}
-	for k, vals := range d.base {
-		for _, x := range vals {
-			v.Add(k, x)
-		}
-	}
-	v.Del("page")
-	for i := 0; i+1 < len(kv); i += 2 {
-		k := fmt.Sprint(kv[i])
-		val := fmt.Sprint(kv[i+1])
-		if val == "" || val == "0" {
-			v.Del(k)
-			continue
-		}
-		v.Set(k, val)
-	}
+	v := queryLink(d.base, []string{"page"}, kv...)
 	if len(v) == 0 {
 		return "/"
 	}
@@ -244,19 +228,5 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 
 // handleWebAssets serves embedded static assets under /assets/ (css / favicon).
 func (a *App) handleWebAssets(w http.ResponseWriter, r *http.Request) {
-	rel := strings.TrimPrefix(r.URL.Path, "/assets/")
-	rel = strings.TrimPrefix(rel, "/")
-	if rel == "" || strings.Contains(rel, "..") {
-		http.NotFound(w, r)
-		return
-	}
-	data, err := webAssets.ReadFile("web/static/" + rel)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", contentTypeFor(rel))
-	w.Header().Set("Cache-Control", "public, max-age=3600")
-	w.Header().Set("Content-Length", itoa(len(data)))
-	_, _ = w.Write(data)
+	serveEmbedded(w, r, webAssets, "web/static", "/assets/")
 }

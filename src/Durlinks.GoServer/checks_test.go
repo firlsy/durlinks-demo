@@ -614,10 +614,10 @@ func TestLinkListIncludesCheckResult(t *testing.T) {
 
 func TestPublishLinkRowsHaveCheckAction(t *testing.T) {
 	var out bytes.Buffer
-	err := adminTemplate.ExecuteTemplate(&out, "publishLinkRows", []LinkDto{{
+	err := adminTemplate.ExecuteTemplate(&out, "linkRows", linkRowsOf([]LinkDto{{
 		ID: 42, Title: "示例", URL: "https://example.com",
 		CheckStatus: checkUnreachable, CheckStatusLabel: "无法访问", CheckError: "域名解析失败",
-	}})
+	}}, true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -627,6 +627,59 @@ func TestPublishLinkRowsHaveCheckAction(t *testing.T) {
 	}
 	if !strings.Contains(html, "check-unreachable") || !strings.Contains(html, "无法访问") || !strings.Contains(html, "域名解析失败") {
 		t.Fatalf("publish row does not render the check result: %s", html)
+	}
+}
+
+// 分组页复用同一个行模板，只是不带检测列：漏了这个开关就会多出一个空 <td>，
+// 十列的表头和行就对不上。
+func TestGroupedLinkRowsOmitCheckColumn(t *testing.T) {
+	var out bytes.Buffer
+	err := adminTemplate.ExecuteTemplate(&out, "linkRows", linkRowsOf([]LinkDto{{
+		ID: 7, Title: "分组页", URL: "https://example.com",
+		CheckStatus: checkBroken, CheckStatusLabel: "失效",
+	}}, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := out.String()
+	// 「失效」本身会出现在 row-dead 的 title 提示里，所以只断言检测列特有的标记。
+	for _, absent := range []string{"publish-check-cell", "runCheckOne(", "check-broken"} {
+		if strings.Contains(html, absent) {
+			t.Fatalf("分组页不应渲染检测列，出现了 %q：%s", absent, html)
+		}
+	}
+	// 灰底与行内操作两组页面都要保留
+	for _, want := range []string{`class="row-dead"`, "openLinkEdit(", "setHidden(", "delOne("} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("分组页缺少 %s：%s", want, html)
+		}
+	}
+}
+
+// 表头与行共用同一个开关，但仍是两个 define：这里锁死列数一致，避免以后只改一边。
+func TestLinkTableColumnParity(t *testing.T) {
+	row := []LinkDto{{ID: 1, Title: "t", URL: "https://example.com", CheckStatusLabel: "未检测"}}
+	for _, tc := range []struct {
+		name      string
+		withCheck bool
+		columns   int
+	}{
+		{"发布库", true, 11},
+		{"分组页", false, 10},
+	} {
+		var head, body bytes.Buffer
+		if err := adminTemplate.ExecuteTemplate(&head, "linksTableHead", linkRowsOf(row, tc.withCheck)); err != nil {
+			t.Fatalf("%s 表头渲染失败：%v", tc.name, err)
+		}
+		if err := adminTemplate.ExecuteTemplate(&body, "linkRows", linkRowsOf(row, tc.withCheck)); err != nil {
+			t.Fatalf("%s 行渲染失败：%v", tc.name, err)
+		}
+		// "<thead" 也以 "<th" 开头，所以分开数带属性与不带属性的单元格
+		th := strings.Count(head.String(), "<th>") + strings.Count(head.String(), "<th ")
+		td := strings.Count(body.String(), "<td")
+		if th != tc.columns || td != tc.columns {
+			t.Fatalf("%s 列数应为 %d，实际 th=%d td=%d", tc.name, tc.columns, th, td)
+		}
 	}
 }
 
@@ -645,11 +698,11 @@ func TestCheckFailedDrivesDeadRow(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	err := adminTemplate.ExecuteTemplate(&out, "publishLinkRows", []LinkDto{
+	err := adminTemplate.ExecuteTemplate(&out, "linkRows", linkRowsOf([]LinkDto{
 		{ID: 1, Title: "坏链", URL: "https://dead.example.com", IconURL: "https://dead.example.com/favicon.ico",
 			CheckStatus: checkBroken, CheckStatusLabel: "失效"},
 		{ID: 2, Title: "好链", URL: "https://ok.example.com", CheckStatus: checkOK, CheckStatusLabel: "有效"},
-	})
+	}, true))
 	if err != nil {
 		t.Fatal(err)
 	}

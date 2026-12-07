@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/net/html/charset"
@@ -229,36 +228,11 @@ func (a *App) fetchPageMeta(ctx context.Context, rawURL string) *pageMeta {
 
 // pageMetaCache keeps repeated hosts from being fetched once per line; an import
 // of 100 links often points at the same site several times.
-var pageMetaCache = struct {
-	mu sync.Mutex
-	m  map[string]pageMetaItem
-}{m: map[string]pageMetaItem{}}
-
-type pageMetaItem struct {
-	meta  *pageMeta
-	until time.Time
-}
-
 const pageMetaCacheMax = 1024
 
-func pageMetaCached(key string) (*pageMeta, bool) {
-	pageMetaCache.mu.Lock()
-	defer pageMetaCache.mu.Unlock()
-	it, ok := pageMetaCache.m[key]
-	if !ok || time.Now().After(it.until) {
-		return nil, false
-	}
-	return it.meta, true
-}
-
-func pageMetaStore(key string, meta *pageMeta) {
-	pageMetaCache.mu.Lock()
-	defer pageMetaCache.mu.Unlock()
-	if len(pageMetaCache.m) >= pageMetaCacheMax {
-		pageMetaCache.m = map[string]pageMetaItem{}
-	}
-	pageMetaCache.m[key] = pageMetaItem{meta: meta, until: time.Now().Add(20 * time.Minute)}
-}
+var pageMetaCache = newTTLCache[*pageMeta](pageMetaCacheMax, func(*pageMeta) time.Duration {
+	return 20 * time.Minute
+})
 
 // pageMetaFor returns the cached page description, fetching it on first use.
 func (a *App) pageMetaFor(ctx context.Context, rawURL string) *pageMeta {
@@ -267,11 +241,11 @@ func (a *App) pageMetaFor(ctx context.Context, rawURL string) *pageMeta {
 		return nil
 	}
 	key := strings.ToLower(strings.TrimSuffix(target, "/"))
-	if m, ok := pageMetaCached(key); ok {
+	if m, ok := pageMetaCache.Get(key); ok {
 		return m
 	}
 	m := a.fetchPageMeta(ctx, target)
-	pageMetaStore(key, m)
+	pageMetaCache.Put(key, m)
 	return m
 }
 

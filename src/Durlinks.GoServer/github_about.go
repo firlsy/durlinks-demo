@@ -125,52 +125,20 @@ func parseGitHubRepo(raw string) (githubRepoRef, bool) {
 
 // ---------- short-lived cache ----------
 
-type githubCacheItem struct {
-	about *githubAbout
-	until time.Time
-}
-
-var githubAboutCache = struct {
-	sync.Mutex
-	m map[string]githubCacheItem
-}{m: map[string]githubCacheItem{}}
-
 const (
 	githubCacheHitTTL  = 30 * time.Minute
 	githubCacheMissTTL = 5 * time.Minute
 	githubCacheMax     = 512
 )
 
-func githubCacheGet(key string) (*githubAbout, bool) {
-	githubAboutCache.Lock()
-	defer githubAboutCache.Unlock()
-	it, ok := githubAboutCache.m[key]
-	if !ok || time.Now().After(it.until) {
-		return nil, false
-	}
-	return it.about, true
-}
-
-func githubCachePut(key string, about *githubAbout) {
-	githubAboutCache.Lock()
-	defer githubAboutCache.Unlock()
-	ttl := githubCacheHitTTL
+// githubAboutCache caches repo About lookups. A miss (nil) expires sooner than a hit, so a
+// repo that only becomes reachable later is not hidden for the full hit TTL.
+var githubAboutCache = newTTLCache[*githubAbout](githubCacheMax, func(about *githubAbout) time.Duration {
 	if about == nil {
-		ttl = githubCacheMissTTL
+		return githubCacheMissTTL
 	}
-	if len(githubAboutCache.m) >= githubCacheMax {
-		now := time.Now()
-		for k, v := range githubAboutCache.m {
-			if now.After(v.until) {
-				delete(githubAboutCache.m, k)
-			}
-		}
-		if len(githubAboutCache.m) >= githubCacheMax {
-			githubAboutCache.m = map[string]githubCacheItem{}
-		}
-	}
-	githubAboutCache.m[key] = githubCacheItem{about: about, until: time.Now().Add(ttl)}
-}
+	return githubCacheHitTTL
+})
 
 // githubAboutFor looks up the About of the first GitHub repo referenced by a
 // link. Returns nil for non-GitHub links, missing repos and network failures —
@@ -181,11 +149,11 @@ func (a *App) githubAboutFor(ctx context.Context, rawURL string) *githubAbout {
 		return nil
 	}
 	key := strings.ToLower(ref.FullName())
-	if about, ok := githubCacheGet(key); ok {
+	if about, ok := githubAboutCache.Get(key); ok {
 		return about
 	}
 	about := a.fetchGitHubAbout(ctx, ref)
-	githubCachePut(key, about)
+	githubAboutCache.Put(key, about)
 	return about
 }
 

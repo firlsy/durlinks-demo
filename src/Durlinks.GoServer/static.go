@@ -2,9 +2,11 @@ package main
 
 import (
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -35,6 +37,27 @@ func contentTypeFor(name string) string {
 		return ct
 	}
 	return "application/octet-stream"
+}
+
+// serveEmbedded serves one file out of an embedded tree. The admin console and the public
+// site differ only in their mount prefix and embed root, so both go through here — a
+// hardening fix (traversal, cache headers) then cannot land on just one of them.
+func serveEmbedded(w http.ResponseWriter, r *http.Request, fsys fs.FS, root, prefix string) {
+	rel := strings.TrimPrefix(r.URL.Path, prefix)
+	rel = strings.TrimPrefix(rel, "/")
+	if rel == "" || strings.Contains(rel, "..") {
+		http.NotFound(w, r)
+		return
+	}
+	data, err := fs.ReadFile(fsys, root+"/"+rel)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", contentTypeFor(rel))
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	_, _ = w.Write(data)
 }
 
 // serveStatic replicates the static hosting from the original Program.cs: per-port site
@@ -135,7 +158,7 @@ func serveFileMaybeCompressed(w http.ResponseWriter, r *http.Request, name strin
 		}
 		defer f.Close()
 		if st, err := f.Stat(); err == nil {
-			w.Header().Set("Content-Length", itoa64(st.Size()))
+			w.Header().Set("Content-Length", strconv.FormatInt(st.Size(), 10))
 		}
 		_, _ = io.Copy(w, f)
 		return
@@ -157,26 +180,4 @@ func serveFileMaybeCompressed(w http.ResponseWriter, r *http.Request, name strin
 func fileExists(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && !st.IsDir()
-}
-
-func itoa64(n int64) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var buf [24]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
 }

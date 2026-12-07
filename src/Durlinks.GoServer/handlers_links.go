@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -126,7 +127,7 @@ func (a *App) softDeleteLinks(ids []int) (int, error) {
 	if len(ids) > maxBatchIDs {
 		ids = ids[:maxBatchIDs]
 	}
-	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	ph := placeholders(len(ids))
 	idArgs := intsToArgs(ids)
 
 	tx, err := a.db.sql.Begin()
@@ -239,7 +240,7 @@ func (a *App) execOnIDs(ids []int, sqlFmt string, head ...any) (int, error) {
 	if len(ids) > maxBatchIDs {
 		ids = ids[:maxBatchIDs]
 	}
-	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	ph := placeholders(len(ids))
 	args := append([]any{}, head...)
 	for _, id := range ids {
 		args = append(args, id)
@@ -644,32 +645,52 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleMoveLinks POST /api/admin/links/move
-func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
+// parseMoveCopy validates the request prologue shared by move and copy: JSON body, a
+// non-empty selection, a per-operation size cap, and an explicit target library (never
+// silently falling back to the default library). When it returns false the response has
+// already been written.
+func (a *App) parseMoveCopy(w http.ResponseWriter, r *http.Request, limit int, limitMsg string) (MoveCopyLinksRequest, int, bool) {
 	var req MoveCopyLinksRequest
 	if err := decodeJSON(r, &req, 8<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
-		return
+		return req, 0, false
 	}
 	if len(req.IDs) == 0 {
 		writeErr(w, http.StatusBadRequest, "请先选择链接")
-		return
+		return req, 0, false
 	}
-	if len(req.IDs) > 500 {
-		writeErr(w, http.StatusBadRequest, "单次最多 500 条")
-		return
+	if len(req.IDs) > limit {
+		writeErr(w, http.StatusBadRequest, limitMsg)
+		return req, 0, false
 	}
-	// Move/copy must specify the target library explicitly; never silently fall back to the default library
 	if req.TargetLibraryID <= 0 {
 		writeErr(w, http.StatusBadRequest, "请选择目标发布库")
-		return
+		return req, 0, false
 	}
 	target, err := a.db.resolveLibraryID(&req.TargetLibraryID)
 	if err != nil {
 		writeInternalErr(w, err)
-		return
+		return req, 0, false
 	}
 	if target == nil {
 		writeErr(w, http.StatusBadRequest, "目标发布库不存在")
+		return req, 0, false
+	}
+	return req, *target, true
+}
+
+// maxSortOrder returns the highest SortOrder in a library (0 when the library is empty).
+// Callers append after it so a moved/copied row lands at the end of the list.
+func (a *App) maxSortOrder(tx *sql.Tx, libID int) int {
+	var maxSort sql.NullInt64
+	_ = tx.QueryRow(a.db.Rebind(`SELECT MAX("SortOrder") FROM "Links" WHERE "LibraryId" = ? AND "IsDeleted" = `+a.db.False()), libID).Scan(&maxSort)
+	return int(maxSort.Int64)
+}
+
+// handleMoveLinks POST /api/admin/links/move (reassigns LibraryId, appends at the end)
+func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
+	req, target, ok := a.parseMoveCopy(w, r, 500, "单次最多 500 条")
+	if !ok {
 		return
 	}
 
@@ -680,15 +701,13 @@ func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
-	ph := strings.TrimSuffix(strings.Repeat("?,", len(req.IDs)), ",")
-	args := make([]any, 0, len(req.IDs))
-	allInTarget := true
-	rows, err := tx.Query(a.db.Rebind(`SELECT "Id","LibraryId" FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "Id" IN (`+ph+`)`), intsToArgs(req.IDs)...)
+	rows, err := tx.Query(a.db.Rebind(`SELECT "Id","LibraryId" FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "Id" IN (`+placeholders(len(req.IDs))+`)`), intsToArgs(req.IDs)...)
 	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
 	var ids []int
+	allInTarget := true
 	for rows.Next() {
 		var (
 			id  int
@@ -700,7 +719,7 @@ func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ids = append(ids, id)
-		if !lib.Valid || int(lib.Int64) != *target {
+		if !lib.Valid || int(lib.Int64) != target {
 			allInTarget = false
 		}
 	}
@@ -719,14 +738,10 @@ func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var maxSort sql.NullInt64
-	_ = tx.QueryRow(a.db.Rebind(`SELECT MAX("SortOrder") FROM "Links" WHERE "LibraryId" = ? AND "IsDeleted" = `+a.db.False()), *target).Scan(&maxSort)
-	next := int(maxSort.Int64)
+	next := a.maxSortOrder(tx, target)
 	for _, id := range ids {
 		next++
-		args = args[:0]
-		args = append(args, *target, next, id)
-		if _, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "LibraryId" = ?, "SortOrder" = ? WHERE "Id" = ?`), args...); err != nil {
+		if _, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "LibraryId" = ?, "SortOrder" = ? WHERE "Id" = ?`), target, next, id); err != nil {
 			writeInternalErr(w, err)
 			return
 		}
@@ -740,31 +755,8 @@ func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
 
 // handleCopyLinks POST /api/admin/links/copy (deep-copies URL / sub-links / tags)
 func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
-	var req MoveCopyLinksRequest
-	if err := decodeJSON(r, &req, 8<<20); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if len(req.IDs) == 0 {
-		writeErr(w, http.StatusBadRequest, "请先选择链接")
-		return
-	}
-	if len(req.IDs) > 200 {
-		writeErr(w, http.StatusBadRequest, "单次最多复制 200 条")
-		return
-	}
-	// Move/copy must specify the target library explicitly; never silently fall back to the default library
-	if req.TargetLibraryID <= 0 {
-		writeErr(w, http.StatusBadRequest, "请选择目标发布库")
-		return
-	}
-	target, err := a.db.resolveLibraryID(&req.TargetLibraryID)
-	if err != nil {
-		writeInternalErr(w, err)
-		return
-	}
-	if target == nil {
-		writeErr(w, http.StatusBadRequest, "目标发布库不存在")
+	req, target, ok := a.parseMoveCopy(w, r, 200, "单次最多复制 200 条")
+	if !ok {
 		return
 	}
 
@@ -775,9 +767,8 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
-	ph := strings.TrimSuffix(strings.Repeat("?,", len(req.IDs)), ",")
 	rows, err := tx.Query(a.db.Rebind(`SELECT "Id","SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","ImportSource","IsHidden","IsDeleted"
-		FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "Id" IN (`+ph+`)`), intsToArgs(req.IDs)...)
+		FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "Id" IN (`+placeholders(len(req.IDs))+`)`), intsToArgs(req.IDs)...)
 	if err != nil {
 		writeInternalErr(w, err)
 		return
@@ -818,15 +809,12 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var maxSort sql.NullInt64
-	_ = tx.QueryRow(a.db.Rebind(`SELECT MAX("SortOrder") FROM "Links" WHERE "LibraryId" = ? AND "IsDeleted" = `+a.db.False()), *target).Scan(&maxSort)
-	next := int(maxSort.Int64)
-
+	next := a.maxSortOrder(tx, target)
 	for _, src := range srcs {
 		next++
 		cp := *src
 		cp.SortOrder = next
-		cp.LibraryID = target
+		cp.LibraryID = &target
 		newID, err := a.insertLink(tx, &cp)
 		if err != nil {
 			writeInternalErr(w, err)
@@ -1158,6 +1146,15 @@ func intsToArgs(ids []int) []any {
 	return out
 }
 
+// placeholders returns n comma-separated "?" markers for an IN (...) clause. Keeping it
+// in one place means the seven batch queries cannot drift into different spellings.
+func placeholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
+}
+
 func ptrStr(p *string) string {
 	if p == nil {
 		return ""
@@ -1172,27 +1169,9 @@ func strPtrOrNil(s string) *string {
 	return &s
 }
 
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
-}
+// itoa keeps the call sites that build strings by concatenation readable; the formatting
+// itself is strconv's job (the previous hand-rolled loop mishandled math.MinInt).
+func itoa(n int) string { return strconv.Itoa(n) }
 
 // extractDomain extracts the host and strips www.
 func extractDomain(raw string) string {

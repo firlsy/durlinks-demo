@@ -87,24 +87,20 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (string, []any) {
 	}
 
 	if len(q.ImportSources) > 0 {
-		ph := make([]string, len(q.ImportSources))
-		for i, s := range q.ImportSources {
-			ph[i] = "?"
+		for _, s := range q.ImportSources {
 			args = append(args, int(s))
 		}
-		conds = append(conds, `l."ImportSource" IN (`+strings.Join(ph, ",")+`)`)
+		conds = append(conds, `l."ImportSource" IN (`+placeholders(len(q.ImportSources))+`)`)
 	} else if q.ImportSource != nil {
 		conds = append(conds, `l."ImportSource" = ?`)
 		args = append(args, int(*q.ImportSource))
 	}
 
 	if len(q.Tags) > 0 {
-		ph := make([]string, len(q.Tags))
-		for i, t := range q.Tags {
-			ph[i] = "?"
+		for _, t := range q.Tags {
 			args = append(args, t)
 		}
-		conds = append(conds, `EXISTS (SELECT 1 FROM "LinkTags" lt JOIN "Tags" tg ON tg."Id"=lt."TagId" WHERE lt."LinkId"=l."Id" AND tg."Name" IN (`+strings.Join(ph, ",")+`))`)
+		conds = append(conds, `EXISTS (SELECT 1 FROM "LinkTags" lt JOIN "Tags" tg ON tg."Id"=lt."TagId" WHERE lt."LinkId"=l."Id" AND tg."Name" IN (`+placeholders(len(q.Tags))+`))`)
 	} else if q.Tag != "" {
 		conds = append(conds, `EXISTS (SELECT 1 FROM "LinkTags" lt JOIN "Tags" tg ON tg."Id"=lt."TagId" WHERE lt."LinkId"=l."Id" AND tg."Name" = ?)`)
 		args = append(args, q.Tag)
@@ -286,7 +282,7 @@ func (d *DB) attachDetails(items []LinkDto) error {
 		ids[i] = items[i].ID
 		index[items[i].ID] = &items[i]
 	}
-	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	ph := placeholders(len(ids))
 
 	rows, err := d.sql.Query(d.Rebind(`SELECT "LinkId","Url" FROM "LinkUrls" WHERE "LinkId" IN (`+ph+`) ORDER BY "SortOrder","Id"`), ids...)
 	if err != nil {

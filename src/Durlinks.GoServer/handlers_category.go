@@ -393,7 +393,7 @@ func (a *App) handleBatchDeleteCategories(w http.ResponseWriter, r *http.Request
 		// Batch deletion also follows "skip if in use": that's the semantics stated in the confirm dialog.
 		// For forced deletion, go one-by-one through the two-step flow (?force=1), so one
 		// misclick can't wipe tags from dozens of links.
-		ph := strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")
+		ph := placeholders(len(names))
 		args := strArgs(names)
 		rows, err := a.db.sql.Query(a.db.Rebind(`SELECT t."Id", t."Name", COUNT(lt."LinkId")
 			FROM "Tags" t LEFT JOIN "LinkTags" lt ON lt."TagId" = t."Id"
@@ -480,7 +480,7 @@ func (a *App) handleBatchDeleteCategories(w http.ResponseWriter, r *http.Request
 			}
 		}
 	} else {
-		ph := strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")
+		ph := placeholders(len(names))
 		rows, err := a.db.sql.Query(a.db.Rebind(`SELECT DISTINCT "`+k.linkCol+`" FROM "Links" WHERE "`+k.linkCol+`" IN (`+ph+`)`), strArgs(names)...)
 		if err != nil {
 			writeInternalErr(w, err)

@@ -5,7 +5,6 @@ import (
 	"crypto/sha1"
 	"embed"
 	"encoding/hex"
-	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -33,6 +32,18 @@ func shortHash(name string) string {
 	return hex.EncodeToString(sum[:])[:10]
 }
 
+// linkRowsData drives the shared link table. The publish page shows the check column
+// (status badge + per-row 检测 button), the grouped page does not; everything else is the
+// same markup, so one define serves both and the two lists cannot drift apart.
+type linkRowsData struct {
+	Links     []LinkDto
+	WithCheck bool
+}
+
+func linkRowsOf(links []LinkDto, withCheck bool) linkRowsData {
+	return linkRowsData{Links: links, WithCheck: withCheck}
+}
+
 var adminTemplate = template.Must(template.New("admin.html").Funcs(template.FuncMap{
 	"ptr":   func(p *string) string { return ptrStr(p) },
 	"isAI":  func(s ImportSource) bool { return s == ImportAI },
@@ -40,6 +51,9 @@ var adminTemplate = template.Must(template.New("admin.html").Funcs(template.Func
 	// dead marks rows whose link check failed (404 / unreachable / timeout ...), so
 	// the list can grey them out without the template knowing the status vocabulary.
 	"dead": checkFailed,
+	// rows builds the shared link-table context; head and rows must receive the same
+	// value so the column count cannot drift apart.
+	"rows": linkRowsOf,
 	"join": strings.Join,
 	"sub":  func(a, b int) int { return a - b },
 	// ver renders the console footer version from the single AppVersion constant, so the
@@ -231,21 +245,7 @@ func (d adminData) Num(key string) int {
 // Link same as the public site: keeps current query params with optional overrides
 // (a value of 0/empty removes the parameter).
 func (d adminData) Link(kv ...any) string {
-	v := url.Values{}
-	for k, vals := range d.base {
-		for _, x := range vals {
-			v.Add(k, x)
-		}
-	}
-	for i := 0; i+1 < len(kv); i += 2 {
-		k := fmt.Sprint(kv[i])
-		val := fmt.Sprint(kv[i+1])
-		if val == "" || val == "0" {
-			v.Del(k)
-			continue
-		}
-		v.Set(k, val)
-	}
+	v := queryLink(d.base, nil, kv...)
 	if len(v) == 0 {
 		v.Set("view", "publish")
 	}
@@ -369,7 +369,7 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		// Task rows are rendered by admin.js (they poll while recognition runs);
 		// the page only needs the library list for the import target selector and
 		// the category dictionaries for the reused 新建链接 editor.
-		if libs, err := a.queryLibrariesForExport(); err == nil {
+		if libs, err := a.queryLibraries(); err == nil {
 			data.Libs = libs
 		}
 		if id, err := a.db.resolveLibraryID(nil); err == nil && id != nil {
@@ -530,7 +530,7 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		data.LlmFailed = data.LlmTotal - data.LlmUsable
 
 	case "publish":
-		libs, err := a.queryLibrariesForExport()
+		libs, err := a.queryLibraries()
 		if err != nil {
 			writeInternalErr(w, err)
 			return
@@ -673,20 +673,7 @@ func (a *App) handleConsoleLogout(w http.ResponseWriter, r *http.Request) {
 
 // handleAdminAssets serves embedded static assets under /console/assets/.
 func (a *App) handleAdminAssets(w http.ResponseWriter, r *http.Request) {
-	rel := strings.TrimPrefix(r.URL.Path, "/console/assets/")
-	if rel == "" || strings.Contains(rel, "..") {
-		http.NotFound(w, r)
-		return
-	}
-	data, err := adminAssets.ReadFile("webadmin/static/" + rel)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", contentTypeFor(rel))
-	w.Header().Set("Cache-Control", "public, max-age=3600")
-	w.Header().Set("Content-Length", itoa(len(data)))
-	_, _ = w.Write(data)
+	serveEmbedded(w, r, adminAssets, "webadmin/static", "/console/assets/")
 }
 
 // findLinkDto fetches a single link by id (so editing works even when the item is not

@@ -103,9 +103,7 @@ func withGitHubTestServer(t *testing.T, h http.Handler) *httptest.Server {
 	githubAPIBase = srv.URL
 	githubHTMLBase = srv.URL
 	githubHTTPClient = srv.Client()
-	githubAboutCache.Lock()
-	githubAboutCache.m = map[string]githubCacheItem{}
-	githubAboutCache.Unlock()
+	githubAboutCache.Reset()
 	githubGate.mu.Lock()
 	githubGate.blockedUntil = time.Time{}
 	githubGate.mu.Unlock()
@@ -116,9 +114,7 @@ func withGitHubTestServer(t *testing.T, h http.Handler) *httptest.Server {
 	t.Cleanup(func() {
 		githubAPIBase, githubHTMLBase, githubHTTPClient = oldAPI, oldHTML, oldClient
 		srv.Close()
-		githubAboutCache.Lock()
-		githubAboutCache.m = map[string]githubCacheItem{}
-		githubAboutCache.Unlock()
+		githubAboutCache.Reset()
 		githubGate.mu.Lock()
 		githubGate.blockedUntil = time.Time{}
 		githubGate.mu.Unlock()
@@ -270,9 +266,7 @@ func TestGitHubAboutNetworkFailureBackoff(t *testing.T) {
 
 	oldAPI, oldClient := githubAPIBase, githubHTTPClient
 	githubAPIBase, githubHTTPClient = deadURL, &http.Client{Timeout: 2 * time.Second}
-	githubAboutCache.Lock()
-	githubAboutCache.m = map[string]githubCacheItem{}
-	githubAboutCache.Unlock()
+	githubAboutCache.Reset()
 	githubFailures.mu.Lock()
 	githubFailures.count, githubFailures.until = 0, time.Time{}
 	githubFailures.mu.Unlock()

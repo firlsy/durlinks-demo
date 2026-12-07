@@ -47,7 +47,7 @@ func (a *App) handleExportPackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	libs, err := a.queryLibrariesForExport()
+	libs, err := a.queryLibraries()
 	if err != nil {
 		writeInternalErr(w, err)
 		return
@@ -113,8 +113,8 @@ func (a *App) handleExportPackage(w http.ResponseWriter, r *http.Request) {
 	a.logf("已导出数据包：%s，链接 %d 条", claims.UniqueName, len(items))
 }
 
-// queryLibrariesForExport library list for export (including link counts).
-func (a *App) queryLibrariesForExport() ([]LibraryDto, error) {
+// queryLibraries library list for export (including link counts).
+func (a *App) queryLibraries() ([]LibraryDto, error) {
 	counts := map[int]int{}
 	if rows, err := a.db.sql.Query(`SELECT "LibraryId", COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "LibraryId" IS NOT NULL GROUP BY "LibraryId"`); err == nil {
 		for rows.Next() {

@@ -86,41 +86,13 @@ func (r iconResult) ok() bool { return r.Status == iconOK && r.URL != "" }
 
 // ---------- Host cache ----------
 
-type iconCacheEntry struct {
-	icon  string
-	until time.Time
-}
+// siteIconCache remembers what each host answered (failures included), so a 7000-link
+// library does not hammer the same domain once per row.
+const siteIconCacheMax = 2048
 
-var siteIconCache = struct {
-	mu sync.Mutex
-	m  map[string]iconCacheEntry
-}{m: map[string]iconCacheEntry{}}
-
-func iconCacheGet(host string) (string, bool) {
-	siteIconCache.mu.Lock()
-	defer siteIconCache.mu.Unlock()
-	it, ok := siteIconCache.m[host]
-	if !ok || time.Now().After(it.until) {
-		return "", false
-	}
-	return it.icon, true
-}
-
-func iconCachePut(host, icon string) {
-	siteIconCache.mu.Lock()
-	defer siteIconCache.mu.Unlock()
-	// Keep the map from growing without bound on a long-running instance.
-	if len(siteIconCache.m) >= 2048 {
-		siteIconCache.m = map[string]iconCacheEntry{}
-	}
-	siteIconCache.m[host] = iconCacheEntry{icon: icon, until: time.Now().Add(iconCacheTTL)}
-}
-
-func iconCacheReset() {
-	siteIconCache.mu.Lock()
-	defer siteIconCache.mu.Unlock()
-	siteIconCache.m = map[string]iconCacheEntry{}
-}
+var siteIconCache = newTTLCache[string](siteIconCacheMax, func(string) time.Duration {
+	return iconCacheTTL
+})
 
 // ---------- Resolution ----------
 
@@ -166,7 +138,7 @@ func (a *App) resolveSiteIcon(ctx context.Context, rawURL string) iconResult {
 		return iconResult{Status: iconInvalid}
 	}
 	host := strings.ToLower(target.Hostname())
-	if cached, ok := iconCacheGet(host); ok {
+	if cached, ok := siteIconCache.Get(host); ok {
 		if cached == "" {
 			return iconResult{Status: iconNone}
 		}
@@ -202,12 +174,12 @@ func (a *App) resolveSiteIcon(ctx context.Context, rawURL string) iconResult {
 			break
 		}
 		if a.iconRespondsWithImage(ctx, candidate) {
-			iconCachePut(host, candidate)
+			siteIconCache.Put(host, candidate)
 			return iconResult{URL: candidate, Status: iconOK}
 		}
 	}
 
-	iconCachePut(host, "")
+	siteIconCache.Put(host, "")
 	if ctx.Err() != nil {
 		a.logf("站点图标解析超时（%s）", host)
 		return iconResult{Status: iconTimeout}
@@ -590,12 +562,10 @@ func (a *App) iconCandidates(ids []int, scope string, limit int) ([]iconTarget, 
 		if len(ids) > limit {
 			ids = ids[:limit]
 		}
-		ph := make([]string, len(ids))
-		for i, id := range ids {
-			ph[i] = "?"
+		for _, id := range ids {
 			args = append(args, id)
 		}
-		condition += ` AND "Id" IN (` + strings.Join(ph, ",") + `)`
+		condition += ` AND "Id" IN (` + placeholders(len(ids)) + `)`
 		// Explicit selection keeps the user's own order instead of the retry order.
 		order = ` ORDER BY "SortOrder", "Id"` + fmt.Sprintf(` LIMIT %d`, limit)
 	}
@@ -657,39 +627,27 @@ func (a *App) runIconJob(targets []iconTarget, scope string) {
 		mu                sync.Mutex
 		done, okCnt, fail int
 	)
-	sem := make(chan struct{}, iconWorkers)
-	var wg sync.WaitGroup
-	for _, t := range targets {
-		if globalIconJob.isCancelled() {
-			break
-		}
-		wg.Add(1)
-		go func(t iconTarget) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			ctx, cancel := context.WithTimeout(context.Background(), iconFetchTimeout+2*time.Second)
-			defer cancel()
-			res := a.resolveSiteIcon(ctx, t.URL)
-			// Failures are written too: IconAt then rotates this row behind the
-			// never-attempted ones on the next run.
-			a.saveLinkIcon(t.ID, t.URL, res.URL)
+	runBounded(targets, iconWorkers, globalIconJob.isCancelled, func(t iconTarget) {
+		ctx, cancel := context.WithTimeout(context.Background(), iconFetchTimeout+2*time.Second)
+		defer cancel()
+		res := a.resolveSiteIcon(ctx, t.URL)
+		// Failures are written too: IconAt then rotates this row behind the
+		// never-attempted ones on the next run.
+		a.saveLinkIcon(t.ID, t.URL, res.URL)
 
-			mu.Lock()
-			done++
-			if res.ok() {
-				okCnt++
-			} else {
-				fail++
-			}
-			n, good, bad := done, okCnt, fail
-			mu.Unlock()
-			globalIconJob.update(func(s *IconJobStatus) {
-				s.Done, s.Ok, s.Failed = n, good, bad
-			})
-		}(t)
-	}
-	wg.Wait()
+		mu.Lock()
+		done++
+		if res.ok() {
+			okCnt++
+		} else {
+			fail++
+		}
+		n, good, bad := done, okCnt, fail
+		mu.Unlock()
+		globalIconJob.update(func(s *IconJobStatus) {
+			s.Done, s.Ok, s.Failed = n, good, bad
+		})
+	})
 
 	cancelled := globalIconJob.isCancelled()
 	message := fmt.Sprintf("补图标完成：%d 条，成功 %d，失败 %d", done, okCnt, fail)
@@ -724,13 +682,7 @@ func (a *App) linkIconsByIDs(ids []int) ([]iconLookupDto, error) {
 	if len(ids) > iconLookupMax {
 		ids = ids[:iconLookupMax]
 	}
-	ph := make([]string, len(ids))
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		ph[i] = "?"
-		args[i] = id
-	}
-	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id", COALESCE("IconUrl", '') FROM "Links" WHERE "Id" IN (`+strings.Join(ph, ",")+`)`), args...)
+	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id", COALESCE("IconUrl", '') FROM "Links" WHERE "Id" IN (`+placeholders(len(ids))+`)`), intsToArgs(ids)...)
 	if err != nil {
 		return nil, err
 	}

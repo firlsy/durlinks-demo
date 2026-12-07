@@ -501,43 +501,30 @@ func (a *App) runCheckJob(targets []checkTarget, scope string) {
 		failedIDs                             []int
 	)
 
-	sem := make(chan struct{}, checkWorkers)
-	var wg sync.WaitGroup
-	for _, t := range targets {
-		if globalCheckJob.isCancelled() {
-			break
-		}
-		wg.Add(1)
-		go func(t checkTarget) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			ctx, cancel := context.WithTimeout(context.Background(), checkTimeoutPerLink+2*time.Second)
-			defer cancel()
-			res := a.checkOneLink(ctx, t.URL)
-			a.storeCheckResult(t.ID, res)
+	runBounded(targets, checkWorkers, globalCheckJob.isCancelled, func(t checkTarget) {
+		ctx, cancel := context.WithTimeout(context.Background(), checkTimeoutPerLink+2*time.Second)
+		defer cancel()
+		res := a.checkOneLink(ctx, t.URL)
+		a.storeCheckResult(t.ID, res)
 
-			mu.Lock()
-			done++
-			if res.Status == checkUnsupported {
-				unsupported++
-			} else if res.Status == checkOK {
-				okCount++
-			} else {
-				failCount++
-				if len(failedIDs) < checkMaxPerRun {
-					failedIDs = append(failedIDs, t.ID)
-				}
+		mu.Lock()
+		done++
+		if res.Status == checkUnsupported {
+			unsupported++
+		} else if res.Status == checkOK {
+			okCount++
+		} else {
+			failCount++
+			if len(failedIDs) < checkMaxPerRun {
+				failedIDs = append(failedIDs, t.ID)
 			}
-			n, good, bad, skip := done, okCount, failCount, unsupported
-			mu.Unlock()
-			globalCheckJob.update(func(s *CheckJobStatus) {
-				s.Done, s.Ok, s.Failed, s.Unsupported = n, good, bad, skip
-			})
-		}(t)
-	}
-	wg.Wait()
-
+		}
+		n, good, bad, skip := done, okCount, failCount, unsupported
+		mu.Unlock()
+		globalCheckJob.update(func(s *CheckJobStatus) {
+			s.Done, s.Ok, s.Failed, s.Unsupported = n, good, bad, skip
+		})
+	})
 	cancelled := globalCheckJob.isCancelled()
 	finalOK := okCount
 	msg := fmt.Sprintf("检测完成：%d 条，有效 %d，异常 %d", done, finalOK, failCount)

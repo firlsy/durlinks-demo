@@ -2,68 +2,31 @@
                       <span class="cell-icon{{ if isAI .ImportSource }} violet{{ else if isSub .ImportSource }} rose{{ else }} blue{{ end }}" data-icon-pending="{{ if .IconURL }}0{{ else }}1{{ end }}" title="{{ if .IconURL }}站点图标{{ else }}未取到站点图标，显示来源标识{{ end }}"><span class="cell-icon-txt">{{ if isAI .ImportSource }}AI{{ else if isSub .ImportSource }}投{{ else }}链{{ end }}</span>{{ if .IconURL }}<img class="cell-favicon" src="{{ .IconURL }}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">{{ end }}</span>
 {{ end }}
 
-{{ define "publishLinksTableHead" }}
+{{ define "linksTableHead" }}
+  {{ if .WithCheck }}
               <colgroup>
                 <col style="width:30px"><col><col style="width:124px"><col style="width:50px">
                 <col style="width:56px"><col style="width:76px"><col style="width:68px">
                 <col style="width:62px"><col style="width:56px"><col style="width:72px">
                 <col style="width:162px">
               </colgroup>
-              <thead><tr>
-                <th title="全选/取消全选当前列表"><input type="checkbox" id="checkAll"></th>
-                <th>名称</th><th>链接</th><th>形式</th><th>分组</th>
-                <th>平台</th><th>发布库</th><th>来源</th><th>状态</th><th>检测</th><th>操作</th>
-              </tr></thead>
-{{ end }}
-
-{{ define "publishLinkRows" }}
-  {{ range . }}
-                <tr data-link-id="{{ .ID }}"{{ if dead .CheckStatus }} class="row-dead" title="检测未通过：该链接可能已失效"{{ end }}>
-                  <td><input type="checkbox" class="row-check" value="{{ .ID }}"></td>
-                  <td>
-                    <div class="cell-main">
-                      {{ template "linkIconBadge" . }}
-                      <span class="cell-name">
-                        <a class="cell-title" href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .Title }}">{{ .Title }}</a>
-                        <span class="cell-sub" title="{{ ptr .Summary }}">{{ ptr .Summary }}</span>
-                      </span>
-                    </div>
-                  </td>
-                  <td><a class="url-cell" href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .URL }}">{{ .URL }}</a></td>
-                  <td>{{ .LinkType }}</td>
-                  <td><span class="multi-cell" title="{{ .GroupName }}">{{ .GroupName }}</span></td>
-                  <td><span class="multi-cell" title="{{ ptr .Platform }}">{{ ptr .Platform }}</span></td>
-                  <td><span class="multi-cell" title="{{ ptr .LibraryName }}">{{ ptr .LibraryName }}</span></td>
-                  <td><span class="badge {{ if isAI .ImportSource }}ai{{ else if isSub .ImportSource }}sub{{ else }}manual{{ end }}">{{ if isAI .ImportSource }}AI{{ else if isSub .ImportSource }}投稿{{ else }}人工{{ end }}</span></td>
-                  <td>{{ if .IsHidden }}已隐藏{{ else }}可见{{ end }}</td>
-                  <td class="publish-check-cell"><span class="badge {{ if .CheckStatus }}check-{{ .CheckStatus }}{{ else }}check-none{{ end }}" title="{{ .CheckError }}">{{ .CheckStatusLabel }}</span></td>
-                  <td class="row-actions">
-                    <button onclick="runCheckOne({{ .ID }},this)" title="检测这条链接是否有效">检测</button>
-                    <button onclick="openLinkEdit({{ .ID }})">编辑</button>
-                    <button onclick="setHidden({{ .ID }},{{ if .IsHidden }}false{{ else }}true{{ end }})">{{ if .IsHidden }}显示{{ else }}隐藏{{ end }}</button>
-                    <button onclick="enrichOne({{ .ID }})">AI</button>
-                    <button class="danger" onclick="delOne({{ .ID }})">×</button>
-                  </td>
-                </tr>
-
-  {{ end }}
-{{ end }}
-
-{{ define "linksTableHead" }}
+  {{ else }}
               <colgroup>
                 <col style="width:30px"><col style="width:190px"><col style="width:150px"><col style="width:54px">
                 <col style="width:62px"><col style="width:84px"><col style="width:78px">
                 <col style="width:52px"><col style="width:56px"><col style="width:152px">
               </colgroup>
+  {{ end }}
               <thead><tr>
                 <th title="全选/取消全选当前列表"><input type="checkbox" id="checkAll"></th>
                 <th>名称</th><th>链接</th><th>形式</th><th>分组</th>
-                <th>平台</th><th>发布库</th><th>来源</th><th>状态</th><th>操作</th>
+                <th>平台</th><th>发布库</th><th>来源</th><th>状态</th>{{ if .WithCheck }}<th>检测</th>{{ end }}<th>操作</th>
               </tr></thead>
 {{ end }}
 
 {{ define "linkRows" }}
-  {{ range . }}
+  {{ $withCheck := .WithCheck }}
+  {{ range .Links }}
                 <tr data-link-id="{{ .ID }}"{{ if dead .CheckStatus }} class="row-dead" title="检测未通过：该链接可能已失效"{{ end }}>
                   <td><input type="checkbox" class="row-check" value="{{ .ID }}"></td>
                   <td>
@@ -82,7 +45,9 @@
                   <td><span class="multi-cell" title="{{ ptr .LibraryName }}">{{ ptr .LibraryName }}</span></td>
                   <td><span class="badge {{ if isAI .ImportSource }}ai{{ else if isSub .ImportSource }}sub{{ else }}manual{{ end }}">{{ if isAI .ImportSource }}AI{{ else if isSub .ImportSource }}投稿{{ else }}人工{{ end }}</span></td>
                   <td>{{ if .IsHidden }}已隐藏{{ else }}可见{{ end }}</td>
+                  {{ if $withCheck }}<td class="publish-check-cell"><span class="badge {{ if .CheckStatus }}check-{{ .CheckStatus }}{{ else }}check-none{{ end }}" title="{{ .CheckError }}">{{ .CheckStatusLabel }}</span></td>{{ end }}
                   <td class="row-actions">
+                    {{ if $withCheck }}<button onclick="runCheckOne({{ .ID }},this)" title="检测这条链接是否有效">检测</button>{{ end }}
                     <button onclick="openLinkEdit({{ .ID }})">编辑</button>
                     <button onclick="setHidden({{ .ID }},{{ if .IsHidden }}false{{ else }}true{{ end }})">{{ if .IsHidden }}显示{{ else }}隐藏{{ end }}</button>
                     <button onclick="enrichOne({{ .ID }})">AI</button>
@@ -424,9 +389,10 @@
 
             <div class="table-scroll">
             <table class="grid links-grid publish-links-grid">
-              {{ template "publishLinksTableHead" }}
+              {{ $rows := rows .Links true }}
+              {{ template "linksTableHead" $rows }}
               <tbody>
-              {{ template "publishLinkRows" .Links }}
+              {{ template "linkRows" $rows }}
               </tbody>
             </table>
             </div>
@@ -671,9 +637,10 @@
           </p>
           <div class="table-scroll">
             <table class="grid links-grid">
-              {{ template "linksTableHead" }}
+              {{ $rows := rows .CatLinks false }}
+              {{ template "linksTableHead" $rows }}
               <tbody>
-              {{ template "linkRows" .CatLinks }}
+              {{ template "linkRows" $rows }}
               {{ if eq .CatLinkTotal 0 }}<tr><td colspan="10"><span class="hint">没有匹配的链接</span></td></tr>{{ end }}
               </tbody>
             </table>
