@@ -34,12 +34,33 @@ type App struct {
 	// a wrong captcha must not lock out the target account, but scripts must not be able to
 	// try captchas without limit either.
 	captchaGuard *queryLimiter
-	mfaGuard     *queryLimiter
+	// captchaGenGuard caps captcha generation per real IP: generation was
+	// unlimited, so a script could mint captchas (and store entries)
+	// without bound. The bucket stays per-IP (a User-Agent component would
+	// be attacker-controlled — rotating the header would defeat the cap
+	// entirely, while identical-UA fleets behind one NAT would still
+	// collide), so NAT headroom comes from the quota instead: 90/min
+	// covers dozens of users behind one egress IP loading/refreshing the
+	// login page in the same minute, while a single IP still cannot fill
+	// the bounded captcha store on its own within one TTL.
+	captchaGenGuard *queryLimiter
+	mfaGuard        *queryLimiter
+	// stepUpGuard is the shared failure limiter for step-up password
+	// checks (MFA setup/verify/disable, change password), keyed by
+	// account + real IP. Separate instance from loginGuard so the two
+	// budgets never consume each other. stepUpGuardMu only guards lazy
+	// init for tests constructing App by hand.
+	stepUpGuard   *loginLimiter
+	stepUpGuardMu sync.Mutex
 	// mfaChallenges holds in-flight second-step login challenges: opaque,
 	// single-use, 5-minute tokens issued after the password step passed.
 	// They are not JWTs and can never be used as session credentials.
 	mfaMu         sync.Mutex
 	mfaChallenges map[string]*mfaChallenge
+	// mfaGen is the per-account challenge generation: every issue bumps it,
+	// so a challenge taken out of the map (second step in flight) cannot
+	// succeed or re-insert itself once a newer challenge exists.
+	mfaGen map[int]uint64
 	// llmProbeGuard caps LLM probe/model-list calls per real IP (P3-3):
 	// 10 per minute. Probes can take 35s each and their bare
 	// success/failure already distinguishes intranet port liveness.
@@ -187,19 +208,21 @@ func main() {
 		// Global per-real-IP rate limit: limiting only by IP+username lets an attacker
 		// bypass by switching usernames, gaining 9 free guesses per name. Cap the total
 		// volume per IP instead.
-		loginIPGuard:  newQueryLimiter(5*time.Minute, 60),
-		captchaGuard:  newQueryLimiter(5*time.Minute, 20),
-		mfaGuard:      newQueryLimiter(10*time.Minute, 30),
-		llmProbeGuard: newQueryLimiter(time.Minute, 10),
-		submitGuard:   newQueryLimiter(10*time.Minute, 5),
-		cfg:           cfg,
-		webMode:       cfg.Web.Mode,
-		adminWebMode:  cfg.Web.AdminMode,
-		baseDir:       base,
-		userSite:      ResolvePath(base, cfg.StaticFiles.UserDir),
-		adminSite:     ResolvePath(base, cfg.StaticFiles.AdminDir),
-		publicPort:    cfg.Ports.Public,
-		adminPort:     cfg.Ports.Admin,
+		loginIPGuard:    newQueryLimiter(5*time.Minute, 60),
+		captchaGuard:    newQueryLimiter(5*time.Minute, 20),
+		captchaGenGuard: newQueryLimiter(time.Minute, 90),
+		mfaGuard:        newQueryLimiter(10*time.Minute, 30),
+		stepUpGuard:     newLoginLimiter(),
+		llmProbeGuard:   newQueryLimiter(time.Minute, 10),
+		submitGuard:     newQueryLimiter(10*time.Minute, 5),
+		cfg:             cfg,
+		webMode:         cfg.Web.Mode,
+		adminWebMode:    cfg.Web.AdminMode,
+		baseDir:         base,
+		userSite:        ResolvePath(base, cfg.StaticFiles.UserDir),
+		adminSite:       ResolvePath(base, cfg.StaticFiles.AdminDir),
+		publicPort:      cfg.Ports.Public,
+		adminPort:       cfg.Ports.Admin,
 	}
 
 	listenHost := cfg.Kestrel.Host
@@ -375,12 +398,17 @@ func (a *App) authMiddleware(next http.Handler) http.Handler {
 			writeInternalErr(w, err)
 			return
 		}
-		if u == nil || u.TokenVersion != claims.TokenVersion {
+		// NameID must match the row found by username: after an account is
+		// deleted and the same name re-created, the new row has a different
+		// Id (and possibly the same TokenVersion), and the old token must
+		// not revive against it. Disabled accounts are rejected here too,
+		// so a token minted before suspension dies at the next request
+		// even if the disable-time TokenVersion bump was somehow missed.
+		if u == nil || u.Disabled || u.TokenVersion != claims.TokenVersion || claims.NameID != itoa(u.ID) {
 			writeErr(w, http.StatusUnauthorized, "登录状态已失效，请重新登录")
 			return
 		}
 		claims.Role = u.Role.String()
-		claims.NameID = itoa(u.ID)
 		ctx := context.WithValue(r.Context(), claimsKey, claims)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

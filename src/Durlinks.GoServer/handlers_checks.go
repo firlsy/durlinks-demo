@@ -27,6 +27,9 @@ type CheckRowDto struct {
 	CheckedAt *string `json:"checkedAt"`
 	Ai        string  `json:"ai"`
 	AiAt      *string `json:"aiAt"`
+	// AutoHiddenAt is set when Phase 3 auto-hide hid the row; the
+	// checks table shows it next to the grey-link state.
+	AutoHiddenAt *string `json:"autoHiddenAt"`
 }
 
 type CheckGroup struct {
@@ -119,7 +122,7 @@ func (a *App) handleListChecks(w http.ResponseWriter, r *http.Request) {
 	}
 	offset := (page - 1) * size
 	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT l."Id", l."Title", l."Url", l."LinkType", lib."Id", lib."Name",
-		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckAi", l."CheckAiAt", l."CheckSource"
+		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckAi", l."CheckAiAt", l."CheckSource", l."AutoHiddenAt"
 		FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"
 		WHERE `+where+` ORDER BY lib."SortOrder", lib."Id", l."SortOrder", l."Id" LIMIT ? OFFSET ?`), append(args, size, offset)...)
 	if err != nil {
@@ -135,10 +138,11 @@ func (a *App) handleListChecks(w http.ResponseWriter, r *http.Request) {
 			libID             sql.NullInt64
 			libName           sql.NullString
 			checkedAt, aiAt   any
+			autoHiddenAt      any
 			httpCode, latency int
 		)
 		if err := rows.Scan(&it.ID, &it.Title, &it.URL, &it.LinkType, &libID, &libName,
-			&it.Status, &httpCode, &it.Error, &latency, &checkedAt, &it.Ai, &aiAt, &it.Source); err != nil {
+			&it.Status, &httpCode, &it.Error, &latency, &checkedAt, &it.Ai, &aiAt, &it.Source, &autoHiddenAt); err != nil {
 			writeInternalErr(w, err)
 			return
 		}
@@ -154,6 +158,10 @@ func (a *App) handleListChecks(w http.ResponseWriter, r *http.Request) {
 		if t := scanTime(aiAt); !t.IsZero() {
 			s := isoTime(t)
 			it.AiAt = &s
+		}
+		if t := scanTime(autoHiddenAt); !t.IsZero() {
+			s := isoTime(t)
+			it.AutoHiddenAt = &s
 		}
 		items = append(items, it)
 	}
@@ -245,7 +253,7 @@ func (a *App) checkGroupItems(where string, args []any, libraryID *int, limit in
 		groupWhere += ` AND l."LibraryId" IS NULL`
 	}
 	query := `SELECT l."Id", l."Title", l."Url", l."LinkType", lib."Id", lib."Name",
-		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckAi", l."CheckAiAt", l."CheckSource"
+		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckAi", l."CheckAiAt", l."CheckSource", l."AutoHiddenAt"
 		FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"
 		WHERE ` + groupWhere + `
 		ORDER BY CASE WHEN ` + checkFailedSQL(`l."CheckStatus"`) + ` THEN 0
@@ -265,10 +273,11 @@ func (a *App) checkGroupItems(where string, args []any, libraryID *int, limit in
 			libID             sql.NullInt64
 			libName           sql.NullString
 			checkedAt, aiAt   any
+			autoHiddenAt      any
 			httpCode, latency int
 		)
 		if err := rows.Scan(&it.ID, &it.Title, &it.URL, &it.LinkType, &libID, &libName,
-			&it.Status, &httpCode, &it.Error, &latency, &checkedAt, &it.Ai, &aiAt, &it.Source); err != nil {
+			&it.Status, &httpCode, &it.Error, &latency, &checkedAt, &it.Ai, &aiAt, &it.Source, &autoHiddenAt); err != nil {
 			return nil, err
 		}
 		it.LibraryID = nullableInt(libID)
@@ -283,6 +292,10 @@ func (a *App) checkGroupItems(where string, args []any, libraryID *int, limit in
 		if t := scanTime(aiAt); !t.IsZero() {
 			s := isoTime(t)
 			it.AiAt = &s
+		}
+		if t := scanTime(autoHiddenAt); !t.IsZero() {
+			s := isoTime(t)
+			it.AutoHiddenAt = &s
 		}
 		out = append(out, it)
 	}
@@ -324,18 +337,23 @@ func groupCheckRows(items []CheckRowDto) []CheckGroup {
 }
 
 // checkCounts powers the summary chips: total / ok / failed / unchecked,
-// plus the grey-link count behind the 重检灰链 button.
+// plus the grey-link count behind the 重检灰链 button. Pending submissions
+// (SubmissionState = 1) are excluded from every count, exactly like the
+// check list above and the probe candidates: they are never probed, so
+// counting them (mostly as "unchecked") would inflate the chips beyond
+// what the list can show.
 func (a *App) checkCounts() (map[string]int, error) {
 	out := map[string]int{}
-	var total, ok, failed, unchecked, unsupported, autohidden int
+	var total, ok, failed, unchecked, unsupported, autohidden, browserFailed int
 	err := a.db.sql.QueryRow(`
 		SELECT COUNT(*),
 			COALESCE(SUM(CASE WHEN l."CheckStatus" = 'ok' THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN `+checkFailedSQL(`l."CheckStatus"`)+` THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN l."CheckStatus" = '' THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN l."CheckStatus" = 'unsupported' THEN 1 ELSE 0 END),0),
-			COALESCE(SUM(CASE WHEN l."AutoHiddenAt" IS NOT NULL AND l."SubmissionState" <> 1 THEN 1 ELSE 0 END),0)
-		FROM "Links" l WHERE l."IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond("l")).Scan(&total, &ok, &failed, &unchecked, &unsupported, &autohidden)
+			COALESCE(SUM(CASE WHEN l."AutoHiddenAt" IS NOT NULL THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN `+checkFailedSQL(`l."CheckStatus"`)+` AND COALESCE(l."CheckSource",'') = 'browser' THEN 1 ELSE 0 END),0)
+		FROM "Links" l WHERE l."IsDeleted" = `+a.db.False()+` AND l."SubmissionState" <> 1 AND `+a.db.siteVisibleLinkCond("l")).Scan(&total, &ok, &failed, &unchecked, &unsupported, &autohidden, &browserFailed)
 	if err != nil {
 		return nil, err
 	}
@@ -345,6 +363,10 @@ func (a *App) checkCounts() (map[string]int, error) {
 	out["unchecked"] = unchecked
 	out["unsupported"] = unsupported
 	out["autohidden"] = autohidden
+	// browserFailed: the subset of failed judged by the browser probe
+	// (same failed-state set and scope, CheckSource='browser'), so the
+	// UI can separate "浏览器判定异常" from server-confirmed failures.
+	out["browserFailed"] = browserFailed
 	return out, nil
 }
 

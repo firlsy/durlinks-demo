@@ -1149,7 +1149,7 @@ func (a *App) runCheckTask(task *CheckTask) {
 				// in-flight results are still kept.
 				return
 			}
-			a.storeCheckResult(t.ID, res)
+			a.storeCheckResultForURL(t.ID, res, t.URL)
 			if err := r.recordResult(t.ID, res); err != nil {
 				pmu.Lock()
 				if recordErr == nil {
@@ -1540,7 +1540,23 @@ func (r *checkTaskRun) finish(status, message string) {
 	// Notify / AI-auto keep the old runCheckJob behaviour: only for finished
 	// tasks, only when something actually failed, never for selected scope
 	// (shared tail with finishBrowserCheckTask).
-	r.a.finishCheckTaskTail(r.task.ID, r.task.Scope, message, c.done, c.failed, snapshotFailed, r.failedIDs)
+	r.a.finishCheckTaskTail(r.task.ID, r.task.Scope, r.task.Source, message, c.done, c.failed, snapshotFailed, r.failedIDs)
+}
+
+// checkTaskTailSuppressed decides whether a finished task sends no
+// failure notification and runs no AI analysis:
+//   - browser source: browser verdicts are display-only weak evidence
+//     (no-cors opaque responses, the admin's own network) — they never
+//     drive the streak, auto-hide or the digest, and must not raise a
+//     failure alarm or spend an AI analysis either; the admin who ran
+//     the browser check already has the result on screen. Only server
+//     failures notify/analyze, matching the digest's browser exclusion.
+//   - selected / autohidden scope: a hand-picked set, or a re-check of
+//     a known-failed grey set — still failing is the expected outcome,
+//     not news.
+//   - nothing failed.
+func checkTaskTailSuppressed(scope, source string, failed int) bool {
+	return source == checkTaskSourceBrowser || scope == "selected" || scope == "autohidden" || failed == 0
 }
 
 // finishCheckTaskTail runs the shared "notify + AI analysis" tail for a
@@ -1551,11 +1567,8 @@ func (r *checkTaskRun) finish(status, message string) {
 // drop pre-restart failures, and a parallel task's failures never leak in
 // (the old CheckedAt-window recompute did both). memFailedIDs is only a
 // fallback when the snapshot read failed or came back empty.
-func (a *App) finishCheckTaskTail(taskID int, scope, message string, done, failed int, snapshotFailedIDs, memFailedIDs []int) {
-	// autohidden re-checks a known-failed set on purpose: still-failing
-	// grey links are the expected outcome, not news — no failure alarm,
-	// no AI re-analysis of the same rows.
-	if scope == "selected" || scope == "autohidden" || failed == 0 {
+func (a *App) finishCheckTaskTail(taskID int, scope, source, message string, done, failed int, snapshotFailedIDs, memFailedIDs []int) {
+	if checkTaskTailSuppressed(scope, source, failed) {
 		return
 	}
 	settings, err := a.loadCheckSettings()

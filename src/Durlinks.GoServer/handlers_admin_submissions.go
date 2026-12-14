@@ -312,14 +312,25 @@ func (a *App) decideSubmissionBatch(id int, approve bool, adopt *aiAdopt) (int, 
 		return 0, 0, err
 	}
 	defer tx.Rollback()
+	if err := a.lockLinkWriteOrder(tx); err != nil {
+		return 0, 0, err
+	}
 
 	// Batch approval must also apply user-entered categories: first fetch the
 	// original fields of pending entries, then apply categories/tags uniformly
 	// after the update and clear PendingTags (same logic as single-entry review).
 	var pendings []pendingMeta
 	if approve {
-		rows, err := tx.Query(a.db.Rebind(`SELECT "Id","GroupName",COALESCE("Platform",''),COALESCE("PendingTags",''),"Url"
-			FROM "Links" WHERE "SubmissionId" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()), id, SubmissionPending)
+		// Lock the pending rows (PG, Id order) before snapshotting
+		// their metadata: a concurrent admin edit of tags/group either
+		// commits first (snapshot sees it) or waits for the review —
+		// approval never applies a stale PendingTags over manual tags.
+		pendingQuery := `SELECT "Id","GroupName",COALESCE("Platform",''),COALESCE("PendingTags",''),"Url"
+			FROM "Links" WHERE "SubmissionId" = ? AND "SubmissionState" = ? AND "IsDeleted" = ` + a.db.False() + ` ORDER BY "Id"`
+		if a.db.pg {
+			pendingQuery += ` FOR UPDATE`
+		}
+		rows, err := tx.Query(a.db.Rebind(pendingQuery), id, SubmissionPending)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -330,6 +341,27 @@ func (a *App) decideSubmissionBatch(id int, approve bool, adopt *aiAdopt) (int, 
 				return 0, 0, err
 			}
 			pendings = append(pendings, m)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return 0, 0, err
+		}
+	}
+
+	if !approve && a.db.pg {
+		// Same row locks on the reject path (Id order): an edit in
+		// flight finishes first instead of writing into a rejected row.
+		rows, err := tx.Query(a.db.Rebind(`SELECT "Id" FROM "Links"
+			WHERE "SubmissionId" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()+` ORDER BY "Id" FOR UPDATE`), id, SubmissionPending)
+		if err != nil {
+			return 0, 0, err
+		}
+		for rows.Next() {
+			var linkID int
+			if err := rows.Scan(&linkID); err != nil {
+				rows.Close()
+				return 0, 0, err
+			}
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
@@ -392,6 +424,16 @@ func (a *App) decideSubmissionBatch(id int, approve bool, adopt *aiAdopt) (int, 
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, 0, err
+	}
+	if approve && len(pendings) > 0 {
+		// Newly published rows queue for icon resolution (pending rows
+		// never got any); async like the import tail, and rows already
+		// carrying an icon are skipped by iconCandidates.
+		ids := make([]int, 0, len(pendings))
+		for _, m := range pendings {
+			ids = append(ids, m.id)
+		}
+		a.startIconsForIDs(ids)
 	}
 	return int(n), adopted, nil
 }
@@ -635,9 +677,10 @@ func (a *App) handleSaveNotifyConfig(w http.ResponseWriter, r *http.Request) {
 		MailFrom: strings.TrimSpace(req.MailFrom), MailTo: strings.TrimSpace(req.MailTo),
 		UseTLS: req.UseTLS, Template: strings.TrimSpace(req.Template),
 		DigestEnabled: req.DigestEnabled, DigestCron: digestCronOrDefault(req.DigestCron),
-		// The digest watermark and last-delivered time are never reset by
-		// saving settings: toggling the switch off and on resumes where it
-		// left off instead of re-sending the whole past week.
+		// The digest watermark is carried over, then advanced below when
+		// this save (re-)enables the digest or changes its schedule, so
+		// neither ever backfills failures from before the save. The
+		// last-delivered time is never reset by saving settings.
 		DigestLastSentAt:      old.DigestLastSentAt,
 		DigestLastDeliveredAt: old.DigestLastDeliveredAt,
 	}
@@ -673,6 +716,22 @@ func (a *App) handleSaveNotifyConfig(w http.ResponseWriter, r *http.Request) {
 	} else if !sched.everFires() {
 		writeErr(w, http.StatusBadRequest, "推送时间 cron 表达式没有触发点（如 2 月 31 日不存在），请检查日期与月份的组合")
 		return
+	} else if err := validateDigestCronInterval(sched); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// (Re-)enabling or rescheduling starts the digest clock now: advance
+	// the watermark to the save moment (never backwards) so the first
+	// digest after this save covers only failures from now on, instead
+	// of immediately backfilling the past interval at the next tick.
+	// Saving with the digest already on and the schedule unchanged
+	// (channel edits etc.) leaves the watermark alone.
+	cronChanged := strings.Join(strings.Fields(digestCronOrDefault(old.DigestCron)), " ") != strings.Join(strings.Fields(cfg.DigestCron), " ")
+	if cfg.DigestEnabled && (!old.DigestEnabled || cronChanged) {
+		now := time.Now()
+		if cfg.DigestLastSentAt == nil || cfg.DigestLastSentAt.Before(now) {
+			cfg.DigestLastSentAt = &now
+		}
 	}
 	if cfg.DingEnabled && cfg.DingWebhook == "" {
 		writeErr(w, http.StatusBadRequest, "启用钉钉通知时请填写 webhook 地址")

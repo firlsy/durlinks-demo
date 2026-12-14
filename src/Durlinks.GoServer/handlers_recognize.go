@@ -29,6 +29,8 @@ type linkInfo struct {
 
 // recognizeLink asks the model to extract a block of text into structured fields.
 func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string) linkInfo {
+	// One pasted line is bounded before it reaches page fetch / prompt.
+	rawText = clampRunes(rawText, maxTaskRawTextRunes)
 	// A pasted GitHub link is often just a URL: without the repo About the model
 	// cannot tell what the project does and the summary comes back empty or generic.
 	about := a.githubAboutFor(ctx, extractURL(rawText))
@@ -85,7 +87,7 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 		} else if page != nil {
 			title = page.Title
 		}
-		return linkInfo{Title: title, Summary: summary, SummaryFrom: from, Reason: reason}
+		return clampLinkInfo(linkInfo{Title: title, Summary: summary, SummaryFrom: from, Reason: reason})
 	}
 	schema := `{"title":"标题","linkType":"下载直链|普通网址|网盘|磁力","groupName":"分类","platform":"平台(Windows/Android/iOS/Mac/Linux/Web/跨平台等,不确定留空)","tags":["标签1","标签2"],"summary":"一句话摘要"}`
 	prompt := "你是链接信息整理助手。根据下面的文本，输出 JSON（只输出 JSON，不要解释）：\n" +
@@ -175,19 +177,31 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 			out.SummaryFrom = "ai" // 来自模型自身知识/URL 推断，而非页面抓取
 		}
 	}
-	seen := map[string]bool{}
-	for _, t := range parsed.Tags {
-		name := strings.TrimSpace(t)
-		if name == "" || seen[strings.ToLower(name)] {
-			continue
-		}
-		seen[strings.ToLower(name)] = true
-		out.Tags = append(out.Tags, name)
-		if len(out.Tags) >= 5 {
-			break
-		}
+	// Bounded tag scan (model output is untrusted): examine at most
+	// maxTaskTagsInput raw tags, keep maxRecognizeTags deduped.
+	rawTags := parsed.Tags
+	if len(rawTags) > maxTaskTagsInput {
+		rawTags = rawTags[:maxTaskTagsInput]
 	}
-	return out
+	out.Tags = dedupeFoldStrings(rawTags, maxRecognizeTags)
+	return clampLinkInfo(out)
+}
+
+// clampLinkInfo applies the task-row clamp (clampTaskItemCaps with the
+// recognition caps) to a recognition result, so the synchronous
+// recognize endpoint and the task center bound model/page output
+// identically: title/linkType/group/platform/summary/tag lengths and
+// counts, group/platform atom counts.
+func clampLinkInfo(info linkInfo) linkInfo {
+	it := TaskItem{
+		Title: info.Title, LinkType: info.LinkType, GroupName: info.GroupName,
+		Platform: info.Platform, Summary: info.Summary, Tags: info.Tags,
+		Reason: info.Reason,
+	}
+	clampTaskItem(&it)
+	info.Title, info.LinkType, info.GroupName = it.Title, it.LinkType, it.GroupName
+	info.Platform, info.Summary, info.Tags, info.Reason = it.Platform, it.Summary, it.Tags, it.Reason
+	return info
 }
 
 // handleParseLinks POST /api/admin/import/links/parse
@@ -240,12 +254,12 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]map[string]any, len(cleaned))
 	fallback := func(i int) map[string]any {
-		raw := cleaned[i]
+		raw := clampRunes(cleaned[i], maxTaskRawTextRunes)
 		urlText := extractURL(raw)
 		if urlText == "" {
 			urlText = raw
 		}
-		title := fallbackTitle(urlText)
+		title := clampRunes(fallbackTitle(urlText), linkCapTitle)
 		return map[string]any{
 			"rawText": raw, "title": title, "linkType": "普通网址",
 			"groupName": "未分类", "platform": "", "summary": "",

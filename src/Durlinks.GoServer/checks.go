@@ -731,7 +731,7 @@ func (a *App) runCheckJob(targets []checkTarget, scope string) {
 		ctx, cancel := context.WithTimeout(context.Background(), checkTimeoutPerLink+2*time.Second)
 		defer cancel()
 		res := a.checkOneLink(ctx, t.URL)
-		a.storeCheckResult(t.ID, res)
+		a.storeCheckResultForURL(t.ID, res, t.URL)
 
 		mu.Lock()
 		done++
@@ -791,6 +791,14 @@ func (a *App) storeCheckResult(id int, res checkResult) {
 	a.storeCheckResultSource(id, res, checkTaskSourceServer)
 }
 
+// storeCheckResultForURL is storeCheckResult bound to the URL the probe
+// actually fetched: if the row's URL changed while the probe was in
+// flight, the verdict describes the old URL and must not land on the new
+// one (see storeCheckResultTxForURL).
+func (a *App) storeCheckResultForURL(id int, res checkResult, expectedURL string) {
+	a.storeCheckResultSourceForURL(id, res, checkTaskSourceServer, expectedURL)
+}
+
 // storeCheckResultSource writes one probe outcome onto a link row. The source
 // marks which probe produced the current CheckStatus ('server' or 'browser'):
 // a browser probe never writes an HTTP code (a no-cors fetch cannot see one),
@@ -815,14 +823,32 @@ func (a *App) storeCheckResult(id int, res checkResult) {
 // a browser result overwrites an older browser result or an empty row. The
 // row is read first, so this is a deliberate last-write-wins with strength
 // ordering, not an unconditional overwrite.
+//
+// Browser verdicts are display-only weak signals: they update
+// CheckStatus/CheckSource/CheckedAt (and the task counters, which the
+// caller owns), but they never drive the failure streak, the auto-hide or
+// CheckFailedAt — only server failures do. A browser failure therefore
+// cannot hide a link (mixed-content false negatives must not grey out
+// working http links), does not start a digest "newly failed" streak, and
+// a browser ok does not clear a server streak either: streak,
+// CheckFailedAt and the hidden flags keep their previous values across
+// any browser write. The next server probe decides from that preserved
+// state.
 func (a *App) storeCheckResultSource(id int, res checkResult, source string) {
+	a.storeCheckResultSourceForURL(id, res, source, "")
+}
+
+// storeCheckResultSourceForURL is storeCheckResultSource with the probed
+// URL bound to the write (empty expectedURL = unbound legacy callers; the
+// deleted/pending guard still applies).
+func (a *App) storeCheckResultSourceForURL(id int, res checkResult, source, expectedURL string) {
 	tx, err := a.db.sql.Begin()
 	if err != nil {
 		a.logf("写入检测结果失败 #%d：%v", id, err)
 		return
 	}
 	defer tx.Rollback()
-	if err := a.storeCheckResultTx(tx, id, res, source); err != nil {
+	if err := a.storeCheckResultTxForURL(tx, id, res, source, expectedURL); err != nil {
 		a.logf("写入检测结果失败 #%d：%v", id, err)
 		return
 	}
@@ -838,6 +864,22 @@ func (a *App) storeCheckResultSource(id int, res checkResult, source string) {
 // or rolls back tx. A missing/unreadable link row only stamps CheckedAt,
 // exactly like the standalone path.
 func (a *App) storeCheckResultTx(tx *sql.Tx, id int, res checkResult, source string) error {
+	return a.storeCheckResultTxForURL(tx, id, res, source, "")
+}
+
+// storeCheckResultTxForURL additionally binds the verdict to the URL the
+// probe captured when it was dispatched (expectedURL, the row's Url at
+// fetch/claim time). Inside the write transaction the row must still be
+// live (not deleted), not a pending submission, and its current first URL
+// must still match the probed one (normalizeURLKey over extractFirstURL,
+// the same key dedup uses). On any mismatch the verdict is dropped
+// entirely — not even CheckedAt is stamped, because stamping would mark
+// the NEW url as freshly checked (scheduler rotation, "unchecked" chips)
+// on the strength of a probe that never fetched it; the next run probes
+// the current URL for real. Task progress is unaffected: the caller still
+// counts the probe it ran. A manual hide is never touched by a probe
+// either way (existing rule, kept in the streak logic below).
+func (a *App) storeCheckResultTxForURL(tx *sql.Tx, id int, res checkResult, source, expectedURL string) error {
 	// Read-modify-write under a row lock (PG: SELECT ... FOR UPDATE;
 	// SQLite: the single-connection pool serialises the tx), so a server
 	// and a browser probe landing concurrently on the same link cannot
@@ -845,27 +887,42 @@ func (a *App) storeCheckResultTx(tx *sql.Tx, id int, res checkResult, source str
 	// the server one it read before the server write landed. The browser
 	// UPDATE additionally carries AND CheckSource<>'server' as a
 	// conditional-write guard, checked via RowsAffected.
-	selectSQL := `SELECT "CheckStatus","CheckSource","CheckFailedAt","CheckFailStreak","AutoHiddenAt","IsHidden" FROM "Links" WHERE "Id" = ?`
+	selectSQL := `SELECT "Url","IsDeleted","SubmissionState","CheckStatus","CheckSource","CheckFailedAt","CheckFailStreak","AutoHiddenAt","IsHidden" FROM "Links" WHERE "Id" = ?`
 	if a.db.pg {
 		selectSQL += ` FOR UPDATE`
 	}
-	var oldStatus, oldSource string
-	var oldFailedAtRaw, oldAutoHiddenRaw, oldHiddenRaw any
-	var oldStreak int
+	var curURL, oldStatus, oldSource string
+	var oldFailedAtRaw, oldAutoHiddenRaw, oldHiddenRaw, deletedRaw any
+	var oldStreak, submissionState int
 	readErr := tx.QueryRow(a.db.Rebind(selectSQL), id).
-		Scan(&oldStatus, &oldSource, &oldFailedAtRaw, &oldStreak, &oldAutoHiddenRaw, &oldHiddenRaw)
+		Scan(&curURL, &deletedRaw, &submissionState, &oldStatus, &oldSource, &oldFailedAtRaw, &oldStreak, &oldAutoHiddenRaw, &oldHiddenRaw)
 	stampOnly := func() error {
 		// Stamp CheckedAt (the probe happened) without touching the
-		// verdict or its streak.
-		_, werr := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "CheckedAt" = ? WHERE "Id" = ?`), isoTime(time.Now()), id)
+		// verdict or its streak. Deleted/pending rows are never stamped:
+		// they are outside the check universe (candidates, list, counts).
+		_, werr := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "CheckedAt" = ? WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1`), isoTime(time.Now()), id)
 		return werr
 	}
-	if readErr != nil && readErr != sql.ErrNoRows {
+	if readErr == sql.ErrNoRows {
+		return nil // row is gone; nothing to write a verdict onto
+	}
+	if readErr != nil {
 		// Unreadable row: writing on zero values would reset the streak
 		// and CheckFailedAt, and a browser verdict might overwrite a
 		// server verdict it cannot see. Stamp only; next probe retries.
 		a.logf("读取链接 #%d 旧检测状态失败：%v", id, readErr)
 		return stampOnly()
+	}
+	// URL/state binding: the verdict only describes the URL captured at
+	// dispatch, on a live, reviewed row. Deleted, turned-pending or
+	// URL-changed since dispatch → drop the verdict entirely (no stamp:
+	// see storeCheckResultTxForURL).
+	if scanBool(deletedRaw) || submissionState == 1 {
+		return nil
+	}
+	if strings.TrimSpace(expectedURL) != "" &&
+		normalizeURLKey(extractFirstURL(curURL)) != normalizeURLKey(extractFirstURL(expectedURL)) {
+		return nil
 	}
 	oldFailedAt := scanTime(oldFailedAtRaw)
 	oldAutoHidden := scanTime(oldAutoHiddenRaw)
@@ -877,49 +934,73 @@ func (a *App) storeCheckResultTx(tx *sql.Tx, id int, res checkResult, source str
 		return stampOnly()
 	}
 	checked := isoTime(time.Now())
-	// CheckFailedAt is the start of the current failure streak:
-	//   - new failure (was healthy) → now;
-	//   - still failing (was already failed) → keep the streak start, so a
-	//     re-probe does not re-count the link as "newly failed" next week
-	//     (a legacy row whose streak start is unknown starts it now);
-	//   - healthy again → NULL, the streak ends.
-	var newFailedAt any
-	if checkFailed(res.Status) {
-		if checkFailed(oldStatus) && !oldFailedAt.IsZero() {
-			newFailedAt = isoTime(oldFailedAt)
-		} else {
-			newFailedAt = checked
-		}
-	}
-	// Phase 3 auto-hide: the streak counts consecutive failed probes
-	// (any failed status). The 3rd in a row hides the link from the
-	// public list (IsHidden) and stamps AutoHiddenAt so the hide can be
-	// told apart from a manual one; further failures keep the original
-	// hide time. A healthy verdict ends the streak, and if this row was
-	// auto-hidden it comes back (IsHidden off, marker cleared). A manual
-	// hide (marker NULL) is never touched by a probe either way. The row
-	// lock above makes the streak increment atomic against a parallel
-	// probe of the same link.
-	newStreak := 0
+	// Streak / auto-hide / CheckFailedAt are server-only state (see the
+	// storeCheckResultSource doc): a browser verdict preserves all three
+	// exactly, whatever it says. In particular a browser failure does not
+	// set CheckFailedAt, so it never counts as a digest "newly failed"
+	// link, and mixed browser+server failures never add up toward the
+	// auto-hide threshold.
+	newStreak := oldStreak
 	newHidden := oldHidden
 	var newAutoHidden any
-	if checkFailed(res.Status) {
-		newStreak = oldStreak + 1
-		if !oldAutoHidden.IsZero() {
-			newHidden = true
-			newAutoHidden = isoTime(oldAutoHidden)
-		} else if newStreak >= 3 && !oldHidden {
-			// The 3rd consecutive failure hides a visible link. A link
-			// the admin hid by hand (oldHidden) keeps its manual hide:
-			// stamping the auto-hide marker here would let a later
-			// healthy probe undo the admin's own choice.
-			newHidden = true
-			newAutoHidden = checked
-		}
-	} else if !oldAutoHidden.IsZero() {
-		newHidden = false
+	if !oldAutoHidden.IsZero() {
+		newAutoHidden = isoTime(oldAutoHidden)
 	}
-	updateSQL := `UPDATE "Links" SET "CheckStatus" = ?, "CheckHttp" = ?, "CheckError" = ?, "CheckLatency" = ?, "CheckedAt" = ?, "CheckSource" = ?, "CheckFailedAt" = ?, "CheckFailStreak" = ?, "IsHidden" = ?, "AutoHiddenAt" = ?, "CheckAi" = '', "CheckAiAt" = NULL WHERE "Id" = ?`
+	var newFailedAt any
+	if !oldFailedAt.IsZero() {
+		newFailedAt = isoTime(oldFailedAt)
+	}
+	if source != checkTaskSourceBrowser {
+		// CheckFailedAt is the start of the current (server) failure
+		// streak:
+		//   - new failure (was healthy, or only browser-failed) → now;
+		//   - still failing under a server verdict → keep the streak
+		//     start, so a re-probe does not re-count the link as "newly
+		//     failed" next week (a legacy row whose streak start is
+		//     unknown starts it now; a browser-era FailedAt does not
+		//     backdate the server streak);
+		//   - healthy again → NULL, the streak ends.
+		newFailedAt = nil
+		if checkFailed(res.Status) {
+			if checkFailed(oldStatus) && oldSource != checkTaskSourceBrowser && !oldFailedAt.IsZero() {
+				newFailedAt = isoTime(oldFailedAt)
+			} else {
+				newFailedAt = checked
+			}
+		}
+		// Phase 3 auto-hide: the streak counts consecutive failed
+		// SERVER probes (any failed status). The 3rd in a row hides the
+		// link from the public list (IsHidden) and stamps AutoHiddenAt
+		// so the hide can be told apart from a manual one; further
+		// failures keep the original hide time. A healthy server
+		// verdict ends the streak, and if this row was auto-hidden it
+		// comes back (IsHidden off, marker cleared). A manual hide
+		// (marker NULL) is never touched by a probe either way. The row
+		// lock above makes the streak increment atomic against a
+		// parallel probe of the same link.
+		newStreak = 0
+		newAutoHidden = nil
+		if checkFailed(res.Status) {
+			newStreak = oldStreak + 1
+			if !oldAutoHidden.IsZero() {
+				newHidden = true
+				newAutoHidden = isoTime(oldAutoHidden)
+			} else if newStreak >= 3 && !oldHidden {
+				// The 3rd consecutive failure hides a visible link. A
+				// link the admin hid by hand (oldHidden) keeps its
+				// manual hide: stamping the auto-hide marker here
+				// would let a later healthy probe undo the admin's
+				// own choice.
+				newHidden = true
+				newAutoHidden = checked
+			}
+		} else if !oldAutoHidden.IsZero() {
+			newHidden = false
+		}
+	}
+	// The deleted/pending predicate rides on the UPDATE too (not just the
+	// locked read), so the guard holds even where row locks do not.
+	updateSQL := `UPDATE "Links" SET "CheckStatus" = ?, "CheckHttp" = ?, "CheckError" = ?, "CheckLatency" = ?, "CheckedAt" = ?, "CheckSource" = ?, "CheckFailedAt" = ?, "CheckFailStreak" = ?, "IsHidden" = ?, "AutoHiddenAt" = ?, "CheckAi" = '', "CheckAiAt" = NULL WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False() + ` AND "SubmissionState" <> 1`
 	if source == checkTaskSourceBrowser {
 		updateSQL += ` AND COALESCE("CheckSource",'') <> 'server'`
 	}
@@ -928,9 +1009,11 @@ func (a *App) storeCheckResultTx(tx *sql.Tx, id int, res checkResult, source str
 	if err != nil {
 		return err
 	}
-	if n, _ := wres.RowsAffected(); n == 0 && source == checkTaskSourceBrowser && readErr == nil {
+	if n, _ := wres.RowsAffected(); n == 0 && source == checkTaskSourceBrowser {
 		// Guard tripped: a server verdict landed first. Keep it; stamp
-		// CheckedAt only, like the read-side branch above.
+		// CheckedAt only, like the read-side branch above (the stamp's
+		// own deleted/pending guard makes it a no-op if the row left
+		// the check universe instead).
 		return stampOnly()
 	}
 	return nil

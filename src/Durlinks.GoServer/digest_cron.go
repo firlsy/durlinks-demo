@@ -147,6 +147,23 @@ func (s cronSchedule) everFires() bool {
 	return false
 }
 
+// validateDigestCronInterval rejects schedules that fire more often than
+// once a day. The digest is a periodic summary, not an alert stream: a
+// minutely/hourly cron would re-send overlapping windows all day. The
+// check is structural, and exact: every fire day carries the same set of
+// times-of-day, so more than one distinct time-of-day means two fires on
+// the same day (gap < 24h), while a single time-of-day means every gap
+// is a whole number of days (>= 24h; DST shifts a local day by an hour,
+// which must not reject a plain daily schedule). Sparser-than-weekly
+// schedules (monthly, leap-day) are allowed; the digest window follows
+// the actual interval, capped at digestMaxWindowDays.
+func validateDigestCronInterval(s cronSchedule) error {
+	if len(s.minute.values)*len(s.hour.values) > 1 {
+		return fmt.Errorf("推送间隔不能小于 1 天（每天最多推送一次），请把分钟与小时各设为单个值")
+	}
+	return nil
+}
+
 // matches reports whether t (minute precision) is a fire time.
 func (s cronSchedule) matches(t time.Time) bool {
 	if !s.minute.values[t.Minute()] || !s.hour.values[t.Hour()] || !s.month.values[int(t.Month())] {

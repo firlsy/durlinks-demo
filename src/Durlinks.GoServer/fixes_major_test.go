@@ -116,17 +116,19 @@ func TestInitialPasswordWrittenToFile(t *testing.T) {
 // M-012: logout must bump TokenVersion+1 in the DB and clear the same-named cookie.
 func TestLogoutRevokesTokenAndClearsCookie(t *testing.T) {
 	a := newTestApp(t)
-	if _, err := a.db.sql.Exec(a.db.Rebind(`INSERT INTO "Users"
+	res, err := a.db.sql.Exec(a.db.Rebind(`INSERT INTO "Users"
 		("Username","PasswordHash","Role","MfaEnabled","TokenVersion","CreatedAt")
 		VALUES (?,?,?,?,?,?)`),
 		"logout-user", HashPassword("long-enough-123"), int(RoleAdmin),
-		a.db.BoolValue(false), 4, a.db.now()); err != nil {
+		a.db.BoolValue(false), 4, a.db.now())
+	if err != nil {
 		t.Fatal(err)
 	}
+	logoutID, _ := res.LastInsertId()
 
 	req := httptest.NewRequest("POST", "/api/auth/logout", nil)
 	req = req.WithContext(context.WithValue(req.Context(), claimsKey,
-		&JWTClaims{UniqueName: "logout-user", TokenVersion: 4}))
+		&JWTClaims{NameID: strconv.FormatInt(logoutID, 10), UniqueName: "logout-user", TokenVersion: 4}))
 	rec := httptest.NewRecorder()
 	a.handleLogout(rec, req)
 	if rec.Code != http.StatusOK {

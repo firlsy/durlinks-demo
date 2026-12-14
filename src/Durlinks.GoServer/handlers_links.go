@@ -367,6 +367,15 @@ func (a *App) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 	}
 	linkType := nz(ptrStr(dto.LinkType), "普通网址")
 	groupName := nz(ptrStr(dto.GroupName), "未分类")
+	// Shared collection caps (tags/sub-links/URL lines/group/platform
+	// atoms, deduped counts) — the same set edit, review-edit, the
+	// 409 replace below and import enforce. Explicit 400, never
+	// silent truncation (replaceSubLinks would otherwise drop the
+	// overflow quietly).
+	if msg := collectionCapViolation(dto.Tags, dto.SubLinks, urlText, groupName, ptrStr(dto.Platform)); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
 
 	// Phase 3 replace prompt: adding a URL that already exists as an
 	// auto-hidden failed link must not silently create a duplicate row.
@@ -406,6 +415,13 @@ func (a *App) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	// Global lock order (Links, LinkTags, then dictionary/library rows):
+	// taken before the library row lock and ensureLinkCategories so a
+	// concurrent category write can only wait, never deadlock.
+	if err := a.lockLinkWriteOrder(tx); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
 
 	// Re-check the target inside the transaction (locking its row on PG):
 	// a library hidden between resolve and write must not receive the row.
@@ -485,6 +501,16 @@ func (a *App) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleUpdateLink PUT /api/admin/links/{id}
+//
+// Lock order is the global one: library rows (Id order) -> link row ->
+// dictionary (ensureLinkCategories/replaceTags), after
+// lockLinkWriteOrder's table locks. The current/target library ids are
+// read without locks first, both library rows are locked in Id order,
+// then the link row is locked and LibraryId/SubmissionState re-checked
+// against the unlocked read; a change rolls back and retries a bounded
+// number of times, so a concurrent move/review/delete serializes
+// instead of deadlocking against a library-first writer or surfacing
+// as a 500.
 func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r, "id")
 	if !ok {
@@ -529,66 +555,195 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "链接形式不能包含英文逗号")
 		return
 	}
+	// Shared collection caps for the supplied fields only (an edit that
+	// does not touch tags must not fail on legacy over-cap tags): the
+	// same deduped-count set create/import/replace enforce, explicit
+	// 400. This is also the review-edit path for pending submissions.
+	if dto.Tags != nil {
+		if msg := tagCapViolation(dto.Tags); msg != "" {
+			writeErr(w, http.StatusBadRequest, msg)
+			return
+		}
+	}
+	if dto.SubLinks != nil {
+		if msg := subLinkCapViolation(*dto.SubLinks); msg != "" {
+			writeErr(w, http.StatusBadRequest, msg)
+			return
+		}
+	}
+	if dto.URL != nil {
+		if msg := urlLineCapViolation(*dto.URL); msg != "" {
+			writeErr(w, http.StatusBadRequest, msg)
+			return
+		}
+	}
+	if dto.GroupName != nil {
+		if msg := atomCapViolation("分组", *dto.GroupName, maxImportGroupAtoms, linkCapGroup); msg != "" {
+			writeErr(w, http.StatusBadRequest, msg)
+			return
+		}
+	}
+	if dto.Platform != nil {
+		if msg := atomCapViolation("平台", *dto.Platform, maxImportPlatformAtoms, linkCapPlatform); msg != "" {
+			writeErr(w, http.StatusBadRequest, msg)
+			return
+		}
+	}
+
+	for attempt := 0; attempt < 5; attempt++ {
+		if a.updateLinkOnce(w, id, dto) {
+			return
+		}
+	}
+	writeErr(w, http.StatusConflict, "链接正在被其他操作修改，请刷新后重试")
+}
+
+// updateLinkOnce is one attempt of handleUpdateLink. It returns true
+// when the response has been written (success or a definitive error)
+// and false when the row changed under the locks and the caller should
+// retry with a fresh unlocked read.
+func (a *App) updateLinkOnce(w http.ResponseWriter, id int, dto LinkUpdateRequest) bool {
+	// Unlocked pre-read: which library rows to lock, and the state the
+	// locked re-check must still see.
+	var preLibID sql.NullInt64
+	var preSubState int
+	err := a.db.sql.QueryRow(a.db.Rebind(`SELECT "LibraryId", "SubmissionState" FROM "Links" WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND ("SubmissionState" = 1 OR `+a.db.siteVisibleLinkCond(`"Links"`)+`)`), id).
+		Scan(&preLibID, &preSubState)
+	if err == sql.ErrNoRows {
+		writeErr(w, http.StatusNotFound, "链接不存在")
+		return true
+	}
+	if err != nil {
+		writeInternalErr(w, err)
+		return true
+	}
+	// Resolve the move target (if any) before locking. Naming the
+	// pending submission's current library is a no-op keep, not a move.
+	var targetLibID *int
+	if dto.LibraryID != nil && !(preSubState == SubmissionPending && preLibID.Valid && int64(*dto.LibraryID) == preLibID.Int64) {
+		resolved, err := a.db.resolveLibraryID(dto.LibraryID)
+		if err != nil {
+			writeInternalErr(w, err)
+			return true
+		}
+		if resolved == nil {
+			writeErr(w, http.StatusBadRequest, "发布库不存在")
+			return true
+		}
+		targetLibID = resolved
+	}
 
 	tx, err := a.db.sql.Begin()
 	if err != nil {
 		writeInternalErr(w, err)
-		return
+		return true
 	}
 	defer tx.Rollback()
-
-	var exists int
-	if err := tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND ("SubmissionState" = 1 OR `+a.db.siteVisibleLinkCond(`"Links"`)+`)`), id).Scan(&exists); err != nil {
+	if err := a.lockLinkWriteOrder(tx); err != nil {
 		writeInternalErr(w, err)
-		return
+		return true
 	}
-	if exists == 0 {
-		writeErr(w, http.StatusNotFound, "链接不存在")
-		return
+	// Lock current + target library rows in Id order.
+	libIDs := map[int]bool{}
+	if preLibID.Valid {
+		libIDs[int(preLibID.Int64)] = true
 	}
-	// Current URL, icon and auto-hide marker decide whether the icon and
-	// the probe state have to be reset: an edit that only touches the
-	// title must not blast a needless request at the site, and must not
-	// touch the probe state either.
+	if targetLibID != nil {
+		libIDs[*targetLibID] = true
+	}
+	sortedLibIDs := make([]int, 0, len(libIDs))
+	for libID := range libIDs {
+		sortedLibIDs = append(sortedLibIDs, libID)
+	}
+	sort.Ints(sortedLibIDs)
+	type libState struct{ exists, deleted, hidden bool }
+	libStates := map[int]libState{}
+	for _, libID := range sortedLibIDs {
+		libQuery := `SELECT "IsDeleted", "IsSiteHidden" FROM "PublishLibraries" WHERE "Id" = ?`
+		if a.db.pg {
+			libQuery += ` FOR UPDATE`
+		}
+		var deleted, hidden any
+		err := tx.QueryRow(a.db.Rebind(libQuery), libID).Scan(&deleted, &hidden)
+		if err == sql.ErrNoRows {
+			libStates[libID] = libState{}
+			continue
+		}
+		if err != nil {
+			writeInternalErr(w, err)
+			return true
+		}
+		libStates[libID] = libState{exists: true, deleted: scanBool(deleted), hidden: scanBool(hidden)}
+	}
+	// Then the link row itself.
 	var storedURL, storedIcon sql.NullString
 	var storedAutoHiddenRaw any
 	var storedSubState int
 	var storedLibID sql.NullInt64
-	if err := tx.QueryRow(a.db.Rebind(`SELECT "Url", COALESCE("IconUrl", ''), "AutoHiddenAt", "SubmissionState", "LibraryId" FROM "Links" WHERE "Id" = ?`), id).
+	storedQuery := `SELECT "Url", COALESCE("IconUrl", ''), "AutoHiddenAt", "SubmissionState", "LibraryId" FROM "Links" WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False()
+	if a.db.pg {
+		storedQuery += ` FOR UPDATE`
+	}
+	if err := tx.QueryRow(a.db.Rebind(storedQuery), id).
 		Scan(&storedURL, &storedIcon, &storedAutoHiddenRaw, &storedSubState, &storedLibID); err != nil {
+		if err == sql.ErrNoRows {
+			// Deleted concurrently (or never existed): 404, not 500.
+			writeErr(w, http.StatusNotFound, "链接不存在")
+			return true
+		}
 		writeInternalErr(w, err)
-		return
+		return true
+	}
+	// Re-check against the unlocked read: a concurrent move or review
+	// means the locked library set may be wrong — roll back, retry.
+	if storedSubState != preSubState || storedLibID.Valid != preLibID.Valid ||
+		(storedLibID.Valid && storedLibID.Int64 != preLibID.Int64) {
+		return false
 	}
 	storedAutoHidden := scanTime(storedAutoHiddenRaw)
-	// Current library site-hidden? Only reachable for a pending submission
-	// (the exists check above admits SubmissionState=1); used to reject
-	// IsHidden edits and to skip icon refresh for hidden libraries.
 	curLibHidden := false
 	if storedLibID.Valid {
-		// Inside the transaction: must go through tx (SQLite single
-		// connection — a pool query here deadlocks).
-		var hidden any
-		err := tx.QueryRow(a.db.Rebind(`SELECT "IsSiteHidden" FROM "PublishLibraries" WHERE "Id" = ?`), storedLibID.Int64).Scan(&hidden)
-		if err != nil && err != sql.ErrNoRows {
-			writeInternalErr(w, err)
-			return
-		}
-		curLibHidden = err == nil && scanBool(hidden)
+		curLibHidden = libStates[int(storedLibID.Int64)].hidden
+	}
+	if storedSubState != SubmissionPending && curLibHidden {
+		writeErr(w, http.StatusNotFound, "链接不存在")
+		return true
 	}
 	if storedSubState == SubmissionPending && dto.IsHidden != nil {
 		// Pending rows share IsHidden with the review state; flipping it
 		// here would corrupt the review queue.
 		writeErr(w, http.StatusBadRequest, "待审核链接不能修改隐藏状态，请先完成审核")
-		return
+		return true
+	}
+	if dto.LibraryID != nil && storedSubState == SubmissionPending &&
+		!(storedLibID.Valid && int64(*dto.LibraryID) == storedLibID.Int64) {
+		// A pending submission keeps the library it was submitted to until
+		// review decides it; moving it via the edit form would bypass the
+		// review queue's library accounting. Naming the current library
+		// (the review edit form does) stays a no-op.
+		writeErr(w, http.StatusBadRequest, "待审核链接不能更改发布库，请先完成审核")
+		return true
+	}
+	if targetLibID != nil {
+		// Target visibility was read under its row lock above: a hide
+		// committing concurrently either landed before that read or
+		// waits for this edit.
+		if st := libStates[*targetLibID]; !st.exists || st.deleted || st.hidden {
+			writeErr(w, http.StatusBadRequest, "发布库不存在或已全站隐藏")
+			return true
+		}
+		if storedLibID.Valid && int64(*targetLibID) == storedLibID.Int64 && storedSubState == SubmissionPending {
+			targetLibID = nil // naming the current library: keep, even if hidden
+		}
 	}
 
 	// Same normalization as create: the row stores the dictionary spelling,
 	// so saving "web" over a "Web" dictionary does not leave a case variant
-	// behind on the row.
+	// behind on the row. Dictionary writes come last in the lock order.
 	canon, err := a.ensureLinkCategories(tx, ptrStr(dto.LinkType), ptrStr(dto.GroupName), ptrStr(dto.Platform))
 	if err != nil {
 		writeInternalErr(w, err)
-		return
+		return true
 	}
 
 	sets := []string{}
@@ -601,31 +756,8 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 	// be resolved against exactly that address.
 	finalURL := storedURL.String
 	iconStale := false
-	if dto.LibraryID != nil && storedSubState == SubmissionPending &&
-		!(storedLibID.Valid && int64(*dto.LibraryID) == storedLibID.Int64) {
-		// A pending submission keeps the library it was submitted to until
-		// review decides it; moving it via the edit form would bypass the
-		// review queue's library accounting. Naming the current library
-		// (the review edit form does) stays a no-op below.
-		writeErr(w, http.StatusBadRequest, "待审核链接不能更改发布库，请先完成审核")
-		return
-	}
-	if dto.LibraryID != nil && !(storedSubState == SubmissionPending && storedLibID.Valid && int64(*dto.LibraryID) == storedLibID.Int64) {
-		// Pending-review exception: naming the submission's current
-		// (possibly site-hidden) library keeps it there; moving to a
-		// different hidden library still rejects via the resolver.
-		// Must query inside the transaction: SQLite has a single connection; a query
-		// outside tx would wait forever for the connection and block permanently
-		libID, err := a.db.resolveLibraryIDQ(tx, dto.LibraryID)
-		if err != nil {
-			writeInternalErr(w, err)
-			return
-		}
-		if libID == nil {
-			writeErr(w, http.StatusBadRequest, "发布库不存在")
-			return
-		}
-		add("LibraryId", *libID)
+	if targetLibID != nil {
+		add("LibraryId", *targetLibID)
 	}
 	if dto.Title != nil {
 		add("Title", strings.TrimSpace(*dto.Title))
@@ -669,7 +801,7 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 		u, err := sanitizeMultilineURL(*dto.URL)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
-			return
+			return true
 		}
 		add("Url", u)
 		finalURL = u
@@ -707,37 +839,38 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "LinkUrls" WHERE "LinkId" = ?`), id); err != nil {
 			writeInternalErr(w, err)
-			return
+			return true
 		}
 		for i, one := range splitLines(u) {
 			if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "LinkUrls" ("LinkId","Url","SortOrder") VALUES (?,?,?)`), id, one, i); err != nil {
 				writeInternalErr(w, err)
-				return
+				return true
 			}
 		}
 	}
 	if len(sets) > 0 {
-		args = append(args, id)
-		// Predicate re-check at write time: a library hidden after the
-		// existence check must not accept the edit (pending-review rows
-		// in a hidden library remain editable — 3B).
-		res, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET `+strings.Join(sets, ", ")+` WHERE "Id" = ? AND ("SubmissionState" = 1 OR `+a.db.siteVisibleLinkCond(`"Links"`)+`)`), args...)
+		args = append(args, id, storedSubState)
+		// Pin the state the edit was based on: not soft-deleted, and the
+		// same SubmissionState (a review landing first must not be
+		// overwritten by a stale edit form). The visibility predicate
+		// stays as a second guard for the original library.
+		res, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET `+strings.Join(sets, ", ")+` WHERE "Id" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()+` AND ("SubmissionState" = 1 OR `+a.db.siteVisibleLinkCond(`"Links"`)+`)`), args...)
 		if err != nil {
 			writeInternalErr(w, err)
-			return
+			return true
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			writeErr(w, http.StatusNotFound, "链接不存在")
-			return
+			return true
 		}
 	} else if storedSubState != SubmissionPending && curLibHidden {
 		writeErr(w, http.StatusNotFound, "链接不存在")
-		return
+		return true
 	}
 	if dto.Tags != nil {
 		if err := a.replaceTags(tx, id, dto.Tags); err != nil {
 			writeInternalErr(w, err)
-			return
+			return true
 		}
 		// L3 (global logic 2026-12-10): a pending row's tags live in
 		// PendingTags until approval — applyPendingMetaQ overwrites LinkTags
@@ -745,21 +878,26 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 		// edit here, or the edit is silently lost at approval time.
 		if storedSubState == SubmissionPending {
 			tagsJSON, _ := json.Marshal(dto.Tags)
-			if _, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "PendingTags" = ? WHERE "Id" = ?`), string(tagsJSON), id); err != nil {
+			res, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "PendingTags" = ? WHERE "Id" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()), string(tagsJSON), id, SubmissionPending)
+			if err != nil {
 				writeInternalErr(w, err)
-				return
+				return true
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				writeErr(w, http.StatusConflict, "这条投稿已被处理过了，请刷新后重试")
+				return true
 			}
 		}
 	}
 	if dto.SubLinks != nil {
 		if err := a.replaceSubLinks(tx, id, *dto.SubLinks); err != nil {
 			writeInternalErr(w, err)
-			return
+			return true
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		writeInternalErr(w, err)
-		return
+		return true
 	}
 	// Only resolve again when the address changed to a site we have no icon for; a
 	// title/remark-only edit keeps the icon it already had (and stays offline).
@@ -767,6 +905,7 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 		a.refreshLinkIcon(id, finalURL)
 	}
 	writeOK(w, map[string]string{"message": "已保存"})
+	return true
 }
 
 // handleMoveLinks POST /api/admin/links/move
@@ -817,6 +956,10 @@ func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	if err := a.lockLinkWriteOrder(tx); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
 	if ok, err := a.db.lockVisibleLibraryQ(tx, target); err != nil {
 		writeInternalErr(w, err)
 		return
@@ -904,6 +1047,10 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	if err := a.lockLinkWriteOrder(tx); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
 	if ok, err := a.db.lockVisibleLibraryQ(tx, target); err != nil {
 		writeInternalErr(w, err)
 		return
@@ -1048,8 +1195,8 @@ func (a *App) handleImportLinks(w http.ResponseWriter, r *http.Request) {
 			Platform: strPtrOrNil(item.Platform), Summary: strPtrOrNil(item.Summary), Tags: item.Tags,
 		})
 	}
-	imported, skipped, failed, replaceable := a.importParsedLinks(parsed, *libID, ImportAI, nil, nil)
-	writeOK(w, map[string]any{"imported": imported, "skipped": skipped, "failed": failed, "replaceable": replaceable, "source": "AI接入"})
+	report := a.importParsedLinksReport(parsed, *libID, ImportAI, nil, nil)
+	writeOK(w, map[string]any{"imported": report.Imported, "skipped": report.Skipped, "failed": report.Failed, "replaceable": report.Replaceable, "failures": report.Failures, "source": "AI接入"})
 }
 
 // handleDedupe POST /api/admin/links/dedupe
@@ -1079,6 +1226,22 @@ func (a *App) handleDedupe(w http.ResponseWriter, r *http.Request) {
 		cond += ` AND "LibraryId" = ?`
 		args = append(args, *req.LibraryID)
 	}
+	// Pending submissions never take part in dedupe: they are not published
+	// links yet, and deleting one here would silently discard a submission
+	// the review queue still owns (its duplicate, if any, is for the
+	// reviewer to reject). Count them for the report, then exclude them
+	// from the candidate scan entirely.
+	var pendingSkipped int
+	if err := a.db.sql.QueryRow(a.db.Rebind(
+		`SELECT COUNT(*) FROM "Links" WHERE `+cond+` AND "SubmissionState" = 1`), args...).Scan(&pendingSkipped); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	pendingNote := ""
+	if pendingSkipped > 0 {
+		pendingNote = fmt.Sprintf("（另有 %d 条待审核投稿未参与去重）", pendingSkipped)
+	}
+	cond += ` AND "SubmissionState" <> 1`
 	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id","Url","Title","LibraryId" FROM "Links" WHERE `+cond), args...)
 	if err != nil {
 		writeInternalErr(w, err)
@@ -1131,7 +1294,7 @@ func (a *App) handleDedupe(w http.ResponseWriter, r *http.Request) {
 	//   Groups     = number of groups with duplicates (not total group count)
 	//   Duplicates = cleanable count (sum of count-1 per group)
 	//   Kept       = number of groups retained (one entry kept per group)
-	result := DedupeResult{Scanned: len(all_rows)}
+	result := DedupeResult{Scanned: len(all_rows), PendingSkipped: pendingSkipped}
 	var dupGroups [][]row
 	for _, g := range groups {
 		if len(g) > 1 {
@@ -1172,22 +1335,33 @@ func (a *App) handleDedupe(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.DryRun {
 		// Kept semantics stay consistent with actual execution: both mean "number of groups retained"
-		result.Message = fmt.Sprintf("预览：扫描 %d 条，发现 %d 组重复，可清理 %d 条（保留 %d 条）", result.Scanned, result.Groups, result.Duplicates, result.Kept)
+		result.Message = fmt.Sprintf("预览：扫描 %d 条，发现 %d 组重复，可清理 %d 条（保留 %d 条）%s", result.Scanned, result.Groups, result.Duplicates, result.Kept, pendingNote)
 		writeOK(w, result)
 		return
 	}
 	if len(toRemove) > 0 {
-		removed, err := a.softDeleteInChunks(toRemove, maxBatchIDs)
-		if err != nil {
-			writeInternalErr(w, err)
-			return
+		// The delete UPDATE re-pins SubmissionState <> 1 (instead of the
+		// shared softDeleteInChunks) so a row that entered pending review
+		// between the scan and the delete still cannot be removed here.
+		removed := 0
+		for start := 0; start < len(toRemove); start += maxBatchIDs {
+			end := min(start+maxBatchIDs, len(toRemove))
+			n, err := a.execOnIDs(toRemove[start:end],
+				`UPDATE "Links" SET "IsDeleted" = ? WHERE "IsDeleted" = `+a.db.False()+
+					` AND "SubmissionState" <> 1 AND `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (%s)`,
+				a.db.BoolValue(true))
+			if err != nil {
+				writeInternalErr(w, err)
+				return
+			}
+			removed += n
 		}
 		result.Removed = removed
 	}
 	if result.Removed > 0 {
-		result.Message = fmt.Sprintf("去重完成：保留 %d 条，删除重复 %d 条", result.Kept, result.Removed)
+		result.Message = fmt.Sprintf("去重完成：保留 %d 条，删除重复 %d 条%s", result.Kept, result.Removed, pendingNote)
 	} else {
-		result.Message = "没有发现重复链接"
+		result.Message = "没有发现重复链接" + pendingNote
 	}
 	writeOK(w, result)
 }

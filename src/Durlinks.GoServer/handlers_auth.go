@@ -41,9 +41,14 @@ const captchaCookie = "durlinks_captcha"
 // the per-IP loginIPGuard (60 requests / 5 min). A wrong code is never free:
 // it costs one attempt on the challenge that issued it.
 type mfaChallenge struct {
-	userID    int
-	username  string
-	tokenVer  int
+	userID   int
+	username string
+	tokenVer int
+	// gen is the account challenge generation at issue time. A newer
+	// issue bumps the generation, which strands this challenge even if
+	// its second step already took it out of the map (in flight): it can
+	// neither succeed nor re-insert itself after a wrong code.
+	gen       uint64
 	expiresAt time.Time
 	attempts  int
 }
@@ -121,9 +126,19 @@ func totpBudgetLocked(st *totpGuardState, now time.Time) bool {
 // handler can answer 429 instead of "wrong code". Wrong codes (including
 // replays of a once-valid code) consume budget.
 func claimTotpLogin(userID int, secret, code string) (ok, overBudget bool) {
-	counter, valid := verifyTotpCounter(secret, code)
 	totpGuardMu.Lock()
 	defer totpGuardMu.Unlock()
+	return claimTotpLoginLocked(userID, secret, code)
+}
+
+// claimTotpLoginLocked is claimTotpLogin with totpGuardMu already held. The
+// second-step login calls it while also holding mfaMu, so the generation
+// check, the counter burn, and the challenge claim/reinsert are one atomic
+// unit. Lock order is always mfaMu -> totpGuardMu; nothing holding
+// totpGuardMu ever takes mfaMu (the one-step login and MFA-disable paths
+// take totpGuardMu alone via claimTotpLogin).
+func claimTotpLoginLocked(userID int, secret, code string) (ok, overBudget bool) {
+	counter, valid := verifyTotpCounter(secret, code)
 	st := totpStateLocked(userID, secret)
 	now := time.Now()
 	if totpBudgetLocked(st, now) {
@@ -154,8 +169,13 @@ func (a *App) newMfaChallenge(u *User) string {
 			delete(a.mfaChallenges, k)
 		}
 	}
+	if a.mfaGen == nil {
+		a.mfaGen = map[int]uint64{}
+	}
+	a.mfaGen[u.ID]++
 	a.mfaChallenges[tok] = &mfaChallenge{
 		userID: u.ID, username: u.Username, tokenVer: u.TokenVersion,
+		gen:       a.mfaGen[u.ID],
 		expiresAt: now.Add(mfaChallengeTTL),
 	}
 	return tok
@@ -187,7 +207,18 @@ func (a *App) takeMfaChallenge(tok string) *mfaChallenge {
 func (a *App) reinsertMfaChallenge(tok string, ch *mfaChallenge) bool {
 	a.mfaMu.Lock()
 	defer a.mfaMu.Unlock()
+	return a.reinsertMfaChallengeLocked(tok, ch)
+}
+
+// reinsertMfaChallengeLocked is reinsertMfaChallenge with mfaMu already held.
+func (a *App) reinsertMfaChallengeLocked(tok string, ch *mfaChallenge) bool {
 	if ch.attempts >= mfaChallengeMaxTries || time.Now().After(ch.expiresAt) {
+		return false
+	}
+	// A newer challenge was issued while this one was taken out for its
+	// second step: re-inserting would resurrect it alongside the new one
+	// (two live challenges, double the guess budget). Refuse.
+	if a.mfaGen[ch.userID] != ch.gen {
 		return false
 	}
 	if a.mfaChallenges == nil {
@@ -197,7 +228,180 @@ func (a *App) reinsertMfaChallenge(tok string, ch *mfaChallenge) bool {
 	return true
 }
 
+// mfaChallengeCurrent reports whether ch is still the account's live
+// generation.
+func (a *App) mfaChallengeCurrent(ch *mfaChallenge) bool {
+	a.mfaMu.Lock()
+	defer a.mfaMu.Unlock()
+	return a.mfaChallengeCurrentLocked(ch)
+}
+
+// mfaChallengeCurrentLocked is mfaChallengeCurrent with mfaMu already held.
+func (a *App) mfaChallengeCurrentLocked(ch *mfaChallenge) bool {
+	return a.mfaGen[ch.userID] == ch.gen
+}
+
+// claimMfaChallenge atomically settles a successful second step: it fails
+// when a newer challenge superseded ch while the code was being verified,
+// and on success bumps the generation so no other in-flight copy of any
+// older challenge can also complete.
+func (a *App) claimMfaChallenge(ch *mfaChallenge) bool {
+	a.mfaMu.Lock()
+	defer a.mfaMu.Unlock()
+	return a.claimMfaChallengeLocked(ch)
+}
+
+// claimMfaChallengeLocked is claimMfaChallenge with mfaMu already held.
+func (a *App) claimMfaChallengeLocked(ch *mfaChallenge) bool {
+	if a.mfaGen[ch.userID] != ch.gen {
+		return false
+	}
+	if a.mfaGen == nil {
+		a.mfaGen = map[int]uint64{}
+	}
+	a.mfaGen[ch.userID]++
+	return true
+}
+
+// invalidateMfaChallenges revokes every challenge issued for the account:
+// the generation bump strands any copy already taken out of the map (second
+// step in flight), and the map sweep drops the still-parked one. Used when
+// a one-step login (password + totpCode in one call) succeeds — a challenge
+// minted earlier must not remain redeemable after the account has already
+// completed a full login.
+func (a *App) invalidateMfaChallenges(userID int) {
+	a.mfaMu.Lock()
+	defer a.mfaMu.Unlock()
+	if a.mfaGen == nil {
+		a.mfaGen = map[int]uint64{}
+	}
+	a.mfaGen[userID]++
+	for k, ch := range a.mfaChallenges {
+		if ch.userID == userID {
+			delete(a.mfaChallenges, k)
+		}
+	}
+}
+
+type mfaSettleOutcome int
+
+const (
+	mfaSettleSuccess mfaSettleOutcome = iota
+	// mfaSettleWrong: wrong code, challenge re-inserted, attemptsLeft valid.
+	mfaSettleWrong
+	// mfaSettleDead: superseded/expired/exhausted — challenge_dead, and no
+	// attemptsLeft may be reported (the challenge is gone, not retryable).
+	mfaSettleDead
+	// mfaSettleOverBudget: account wrong-code budget exhausted (429); the
+	// challenge is not re-inserted.
+	mfaSettleOverBudget
+)
+
+// settleMfaChallenge resolves one second-step attempt as a single atomic
+// unit under mfaMu: generation check, TOTP claim (counter burn / wrong-code
+// budget, under totpGuardMu — lock order mfaMu -> totpGuardMu), and the
+// challenge claim (success) or reinsert (wrong code) all happen inside the
+// same critical section. A newer challenge therefore cannot slip in
+// between the check and the burn: a superseded challenge neither burns the
+// TOTP counter nor consumes wrong-code budget, and a wrong code whose
+// reinsert is refused (superseded/expired) reports dead, never a
+// misleading attemptsLeft for a challenge that no longer exists.
+// ch must already have been taken out of the map (takeMfaChallenge).
+func (a *App) settleMfaChallenge(tok string, ch *mfaChallenge, secret, code string) (mfaSettleOutcome, int) {
+	a.mfaMu.Lock()
+	defer a.mfaMu.Unlock()
+	if !a.mfaChallengeCurrentLocked(ch) || ch.attempts >= mfaChallengeMaxTries ||
+		time.Now().After(ch.expiresAt) {
+		return mfaSettleDead, 0
+	}
+	totpGuardMu.Lock()
+	ok, over := claimTotpLoginLocked(ch.userID, secret, code)
+	totpGuardMu.Unlock()
+	if !ok {
+		if over {
+			return mfaSettleOverBudget, 0
+		}
+		ch.attempts++
+		if ch.attempts >= mfaChallengeMaxTries {
+			return mfaSettleDead, 0
+		}
+		if !a.reinsertMfaChallengeLocked(tok, ch) {
+			return mfaSettleDead, 0
+		}
+		return mfaSettleWrong, mfaChallengeMaxTries - ch.attempts
+	}
+	if !a.claimMfaChallengeLocked(ch) {
+		// Unreachable while mfaMu is held across the generation check
+		// (no newer challenge can be issued in between); kept so the
+		// outcome stays explicit if the locking ever changes.
+		return mfaSettleDead, 0
+	}
+	return mfaSettleSuccess, 0
+}
+
+// Step-up password verification (MFA setup/verify/disable, change
+// password) shares one failure limiter keyed by account + real IP, so the
+// four endpoints cannot be rotated to multiply the guess budget for a
+// stolen session. It is a separate loginLimiter instance from loginGuard:
+// login failures never consume step-up quota and vice versa, and the TOTP
+// wrong-code budget (claimTotpLogin) is untouched — only password failures
+// count here, and a correct password clears the counter. reserve() counts
+// the attempt atomically before the (slow) PBKDF2 verify, so concurrent
+// guesses cannot all pass the check first; the 10th failure locks the key
+// for 5 minutes and further attempts answer 429 without verifying.
+type stepUpResult int
+
+const (
+	stepUpOK stepUpResult = iota
+	stepUpWrong
+	stepUpLocked
+)
+
+func (a *App) stepUpLimiter() *loginLimiter {
+	a.stepUpGuardMu.Lock()
+	defer a.stepUpGuardMu.Unlock()
+	if a.stepUpGuard == nil {
+		// Tests constructing App by hand; production sets it in main.
+		a.stepUpGuard = newLoginLimiter()
+	}
+	return a.stepUpGuard
+}
+
+// verifyStepUpPassword checks password as a step-up factor for user,
+// applying the shared failure limiter. left is the remaining lock time
+// when the result is stepUpLocked.
+func (a *App) verifyStepUpPassword(r *http.Request, user *User, password string) (stepUpResult, time.Duration) {
+	guard := a.stepUpLimiter()
+	key := a.realClientIP(r) + "|" + strconv.Itoa(user.ID)
+	if blocked, left := guard.reserve(key); blocked {
+		return stepUpLocked, left
+	}
+	if !a.verifyPassword(user, password) {
+		// reserve() already counted this failure.
+		return stepUpWrong, 0
+	}
+	guard.success(key)
+	return stepUpOK, 0
+}
+
+// writeStepUpLocked answers 429 for a step-up attempt over the failure
+// limit, mirroring the login lockout message.
+func writeStepUpLocked(w http.ResponseWriter, left time.Duration) {
+	minutes := int(left.Minutes()) + 1
+	writeJSON(w, http.StatusTooManyRequests, APIError{Message: fmt.Sprintf("密码错误次数过多，请 %d 分钟后再试", minutes)})
+}
+
+// captchaGenAllowed caps captcha generation per real IP (both the JSON
+// and image endpoints). Nil guard (tests constructing App by hand) allows.
+func (a *App) captchaGenAllowed(r *http.Request) bool {
+	return a.captchaGenGuard == nil || a.captchaGenGuard.allow(a.realClientIP(r))
+}
+
 func (a *App) handleCaptcha(w http.ResponseWriter, r *http.Request) {
+	if !a.captchaGenAllowed(r) {
+		writeErr(w, http.StatusTooManyRequests, "验证码请求过于频繁，请稍后再试")
+		return
+	}
 	id, svg := a.captcha.Generate("")
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")
@@ -209,6 +413,10 @@ func (a *App) handleCaptcha(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleCaptchaImage(w http.ResponseWriter, r *http.Request) {
+	if !a.captchaGenAllowed(r) {
+		writeErr(w, http.StatusTooManyRequests, "验证码请求过于频繁，请稍后再试")
+		return
+	}
 	ticket := ""
 	if ck, err := r.Cookie(captchaCookie); err == nil {
 		ticket = ck.Value
@@ -343,7 +551,10 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusUnauthorized, "MFA 动态码错误")
 				return
 			}
-			// Valid code: one-step API login completes here.
+			// Valid code: one-step API login completes here. Revoke any
+			// challenge issued earlier for this account: it must not
+			// stay redeemable after a full login has already succeeded.
+			a.invalidateMfaChallenges(user.ID)
 		} else {
 			// No code: the password step passed, but no session is issued.
 			// The password-guessing quota is spent, not the TOTP quota.
@@ -444,21 +655,28 @@ func (a *App) handleMfaLogin(w http.ResponseWriter, r *http.Request) {
 	if user.MfaSecret != nil {
 		secret = *user.MfaSecret
 	}
-	if ok, over := claimTotpLogin(user.ID, secret, code); !ok {
-		if over {
-			// Account budget exhausted: kill the challenge too, so
-			// re-issuing challenges cannot reset the guess budget.
-			writeErr(w, http.StatusTooManyRequests, "动态码错误次数过多，请稍后再试")
-			return
-		}
-		ch.attempts++
+	// Generation check + TOTP burn + claim/reinsert are one atomic unit
+	// under mfaMu (see settleMfaChallenge): a challenge superseded while
+	// this second step was in flight is dead without burning the counter
+	// or the wrong-code budget, and a refused reinsert reports
+	// challenge_dead instead of a misleading attemptsLeft.
+	switch outcome, left := a.settleMfaChallenge(tok, ch, secret, code); outcome {
+	case mfaSettleSuccess:
+		// fall through to session issue below
+	case mfaSettleWrong:
+		writeJSON(w, http.StatusUnauthorized, APIError{Message: "MFA 动态码错误", AttemptsLeft: &left})
+		return
+	case mfaSettleOverBudget:
+		// Account budget exhausted: the challenge was not re-inserted,
+		// so re-issuing challenges cannot reset the guess budget.
+		writeErr(w, http.StatusTooManyRequests, "动态码错误次数过多，请稍后再试")
+		return
+	default: // mfaSettleDead
 		if ch.attempts >= mfaChallengeMaxTries {
 			writeErrCode(w, http.StatusUnauthorized, "challenge_dead", "验证次数过多，请重新登录")
-			return
+		} else {
+			writeErrCode(w, http.StatusUnauthorized, "challenge_dead", "验证已失效，请重新登录")
 		}
-		left := mfaChallengeMaxTries - ch.attempts
-		a.reinsertMfaChallenge(tok, ch)
-		writeJSON(w, http.StatusUnauthorized, APIError{Message: "MFA 动态码错误", AttemptsLeft: &left})
 		return
 	}
 	a.loginGuard.success(a.realClientIP(r) + "|" + strings.ToLower(user.Username))
@@ -471,9 +689,20 @@ func (a *App) handleMfaLogin(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
 	claims := claimsFrom(r)
 	if claims != nil {
-		if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "TokenVersion" = "TokenVersion" + 1 WHERE "Username" = ?`), claims.UniqueName); err != nil {
-			writeInternalErr(w, err)
-			return
+		// NameID is a string in the JWT; pass it as int so PostgreSQL
+		// does not reject integer = text (SQLite's column affinity
+		// silently converted it, masking the bug). The middleware has
+		// already verified NameID matches the account row, so a parse
+		// failure means the claims did not come from a token we issued:
+		// skip the revocation write rather than guess an account, but
+		// still clear the cookie below.
+		if id, err := strconv.Atoi(claims.NameID); err == nil {
+			if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "TokenVersion" = "TokenVersion" + 1 WHERE "Id" = ? AND "Username" = ?`), id, claims.UniqueName); err != nil {
+				writeInternalErr(w, err)
+				return
+			}
+		} else {
+			a.logf("登出时 NameID 无法解析为用户 Id（%q），跳过 TokenVersion 撤销", claims.NameID)
 		}
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -528,7 +757,18 @@ func (a *App) handleMfaDisable(w http.ResponseWriter, r *http.Request) {
 	// Disabling MFA must require BOTH factors. Accepting either one let anyone with a
 	// stolen password turn MFA off and then log in unimpeded, making the second factor
 	// pointless.
-	pwdOK := dto.Password != nil && a.verifyPassword(user, *dto.Password)
+	// The password check goes through the shared step-up failure limiter;
+	// a missing password counts as a failed attempt like a wrong one.
+	password := ""
+	if dto.Password != nil {
+		password = *dto.Password
+	}
+	stepUp, left := a.verifyStepUpPassword(r, user, password)
+	if stepUp == stepUpLocked {
+		writeStepUpLocked(w, left)
+		return
+	}
+	pwdOK := stepUp == stepUpOK
 	// Claim (and thereby burn) the TOTP counter only once the password has
 	// also passed: a code-only attempt must not consume the code the user
 	// then presents together with the password.
@@ -579,8 +819,15 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "未登录")
 		return
 	}
-	// The new hash is written right after, so skip a pointless rehash here
-	if ok, _ := VerifyPassword(normalizePassword(dto.CurrentPassword), user.PasswordHash); !ok {
+	// Current-password check through the shared step-up failure limiter
+	// (verifyPassword also upgrades a weak stored hash in place and
+	// updates user.PasswordHash, so the conditional write below pins the
+	// hash that is actually stored).
+	switch stepUp, left := a.verifyStepUpPassword(r, user, dto.CurrentPassword); stepUp {
+	case stepUpLocked:
+		writeStepUpLocked(w, left)
+		return
+	case stepUpWrong:
 		writeErr(w, http.StatusBadRequest, "当前密码错误")
 		return
 	}
@@ -605,6 +852,23 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]string{"message": "密码已修改，请重新登录"})
 }
 
+// confirmPendingMfaSecret re-reads the account and reports whether secret
+// is still its pending (not yet enabled) MFA secret. handleMfaSetup calls
+// it immediately before returning a secret on every branch, so a race with
+// verify (enables MFA), regenerate (replaces the secret), or disable
+// (clears it) fails the setup instead of returning an enabled or stale
+// secret.
+func (a *App) confirmPendingMfaSecret(userID int, secret string) (bool, error) {
+	fresh, err := a.findUserByID(userID)
+	if err != nil {
+		return false, err
+	}
+	if fresh == nil || fresh.MfaEnabled || fresh.MfaSecret == nil || *fresh.MfaSecret != secret {
+		return false, nil
+	}
+	return true, nil
+}
+
 func (a *App) handleMfaSetup(w http.ResponseWriter, r *http.Request) {
 	claims := claimsFrom(r)
 	if claims == nil {
@@ -621,13 +885,26 @@ func (a *App) handleMfaSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Optional {"regenerate": true} mints a fresh secret even when a pending
-	// one exists. decodeJSON returns nil on an empty body, so the existing
-	// no-body call keeps working.
+	// one exists.
+	// Step-up: the current password is required for every setup call —
+	// minting, re-reading the pending secret, and regenerating alike. A
+	// stolen session alone must not be able to fetch a secret and bind
+	// the attacker's authenticator (which would also bump TokenVersion
+	// and lock the owner out). Same bar as MFA disable.
 	var req struct {
-		Regenerate bool `json:"regenerate"`
+		Regenerate bool   `json:"regenerate"`
+		Password   string `json:"password"`
 	}
 	if err := decodeJSON(r, &req, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	switch stepUp, left := a.verifyStepUpPassword(r, user, req.Password); stepUp {
+	case stepUpLocked:
+		writeStepUpLocked(w, left)
+		return
+	case stepUpWrong:
+		writeErr(w, http.StatusBadRequest, "当前密码错误")
 		return
 	}
 	secret := ""
@@ -639,8 +916,24 @@ func (a *App) handleMfaSetup(w http.ResponseWriter, r *http.Request) {
 		// entry (phone reset, deleted item) would pin the account out of
 		// MFA enrollment for good, fixable only by direct DB access.
 		secret = GenerateMfaSecret()
-		if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "MfaSecret" = ? WHERE "Id" = ?`), secret, user.ID); err != nil {
+		// Conditional write pinning the pre-state just read (pending
+		// secret value + still not enabled): a concurrent verify that
+		// enabled MFA, or a concurrent regenerate, must not be silently
+		// overwritten — the loser gets 400 instead of a second secret
+		// that no longer matches what the winner returned.
+		var res sql.Result
+		var err error
+		if user.MfaSecret != nil && *user.MfaSecret != "" {
+			res, err = a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "MfaSecret" = ? WHERE "Id" = ? AND "MfaEnabled" = ? AND "MfaSecret" = ?`), secret, user.ID, a.db.BoolValue(false), *user.MfaSecret)
+		} else {
+			res, err = a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "MfaSecret" = ? WHERE "Id" = ? AND "MfaEnabled" = ? AND ("MfaSecret" IS NULL OR "MfaSecret" = '')`), secret, user.ID, a.db.BoolValue(false))
+		}
+		if err != nil {
 			writeInternalErr(w, err)
+			return
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			writeErr(w, http.StatusBadRequest, "MFA 状态已变化，请刷新后重试")
 			return
 		}
 	case user.MfaSecret != nil && *user.MfaSecret != "":
@@ -657,19 +950,45 @@ func (a *App) handleMfaSetup(w http.ResponseWriter, r *http.Request) {
 		// cannot produce two different secrets. If the conditional write
 		// misses, another call already minted one — re-read and return it.
 		secret = GenerateMfaSecret()
-		res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "MfaSecret" = ? WHERE "Id" = ? AND ("MfaSecret" IS NULL OR "MfaSecret" = '')`), secret, user.ID)
+		res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "MfaSecret" = ? WHERE "Id" = ? AND "MfaEnabled" = ? AND ("MfaSecret" IS NULL OR "MfaSecret" = '')`), secret, user.ID, a.db.BoolValue(false))
 		if err != nil {
 			writeInternalErr(w, err)
 			return
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
-			user, err = a.findUserByUsername(claims.UniqueName)
-			if err != nil || user == nil || user.MfaSecret == nil || *user.MfaSecret == "" {
+			// Another call won the mint (or MFA was enabled meanwhile).
+			// Adopt the stored secret only as a candidate: the re-read
+			// confirmation below decides whether it may be returned —
+			// an already-enabled account's secret must never leak here.
+			fresh, err := a.findUserByID(user.ID)
+			if err != nil {
+				writeInternalErr(w, err)
+				return
+			}
+			if fresh == nil {
 				writeErr(w, http.StatusUnauthorized, "未登录")
 				return
 			}
-			secret = *user.MfaSecret
+			if fresh.MfaSecret != nil && *fresh.MfaSecret != "" {
+				secret = *fresh.MfaSecret
+			}
 		}
+	}
+	// Re-read before returning, on every branch (idempotent pending
+	// secret, first mint, regenerate): a concurrent verify may have
+	// enabled MFA — or a concurrent regenerate/disable may have replaced
+	// or cleared the secret — since the snapshot this handler started
+	// from. Returning the secret in that state would hand out an enabled
+	// account's live TOTP secret (or a stale one that no longer enrolls),
+	// so fail explicitly instead.
+	confirmed, err := a.confirmPendingMfaSecret(user.ID, secret)
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	if !confirmed {
+		writeErr(w, http.StatusBadRequest, "MFA 状态已变化，请刷新后重试")
+		return
 	}
 	uri := BuildOtpAuthURI(user.Username, secret)
 	writeOK(w, MfaSetupDto{Secret: secret, QrURI: uri, QrImage: BuildMfaQRImage(uri)})
@@ -682,7 +1001,8 @@ func (a *App) handleMfaVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var dto struct {
-		Code string `json:"code"`
+		Code     string `json:"code"`
+		Password string `json:"password"`
 	}
 	if err := decodeJSON(r, &dto, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -691,6 +1011,17 @@ func (a *App) handleMfaVerify(w http.ResponseWriter, r *http.Request) {
 	user, err := a.findUserByUsername(claims.UniqueName)
 	if err != nil || user == nil || user.MfaSecret == nil {
 		writeErr(w, http.StatusBadRequest, "请先获取密钥")
+		return
+	}
+	// Step-up, checked before the code so a password-only failure never
+	// burns a TOTP counter: enabling MFA with a stolen session alone
+	// must not be possible (see handleMfaSetup).
+	switch stepUp, left := a.verifyStepUpPassword(r, user, dto.Password); stepUp {
+	case stepUpLocked:
+		writeStepUpLocked(w, left)
+		return
+	case stepUpWrong:
+		writeErr(w, http.StatusBadRequest, "当前密码错误")
 		return
 	}
 	if !VerifyTotp(*user.MfaSecret, dto.Code) {
@@ -703,7 +1034,7 @@ func (a *App) handleMfaVerify(w http.ResponseWriter, r *http.Request) {
 	// proxy-disable could flip MfaEnabled back to true after the secret was
 	// cleared, leaving MfaEnabled=true with MfaSecret=NULL — an account that
 	// can never pass its own MFA check again.
-	res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "MfaEnabled" = ?, "TokenVersion" = "TokenVersion" + 1 WHERE "Id" = ? AND "MfaSecret" = ?`), a.db.BoolValue(true), user.ID, *user.MfaSecret)
+	res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "MfaEnabled" = ?, "TokenVersion" = "TokenVersion" + 1 WHERE "Id" = ? AND "MfaEnabled" = ? AND "MfaSecret" = ?`), a.db.BoolValue(true), user.ID, a.db.BoolValue(false), *user.MfaSecret)
 	if err != nil {
 		writeInternalErr(w, err)
 		return
@@ -1266,8 +1597,10 @@ func (a *App) handleSetUserDisabled(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
+		// Enabling bumps TokenVersion too: a token minted before the
+		// suspension must stay dead after re-enable, not revive.
 		var err error
-		res, err = a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "Disabled" = ? WHERE "Id" = ? AND "Disabled" = ?`), a.db.BoolValue(false), target.ID, a.db.BoolValue(true))
+		res, err = a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "Disabled" = ?, "TokenVersion" = "TokenVersion" + 1 WHERE "Id" = ? AND "Disabled" = ?`), a.db.BoolValue(false), target.ID, a.db.BoolValue(true))
 		if err != nil {
 			writeInternalErr(w, err)
 			return
@@ -1293,7 +1626,7 @@ func (a *App) handleSetUserDisabled(w http.ResponseWriter, r *http.Request) {
 	if disabled {
 		writeOK(w, map[string]string{"message": "已禁用 " + target.Username + "，该账号已无法登录"})
 	} else {
-		writeOK(w, map[string]string{"message": "已启用 " + target.Username})
+		writeOK(w, map[string]string{"message": "已启用 " + target.Username + "，该账号需重新登录"})
 	}
 }
 

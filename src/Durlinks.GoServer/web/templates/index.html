@@ -28,6 +28,7 @@
     <form class="search-row" method="get" action="/" role="search">
       {{ if .SelLibrary }}<input type="hidden" name="libraryId" value="{{ .SelLibrary }}">{{ end }}
       {{ if .Featured }}<input type="hidden" name="featured" value="1">{{ end }}
+      {{ if .Hot }}<input type="hidden" name="hot" value="1">{{ end }}
       <input class="search-input" type="search" name="q" value="{{ .Q }}"
              placeholder="搜索名称、链接、摘要…（回车）" autocomplete="off" aria-label="搜索关键词">
       <select class="filter-select" name="group" onchange="this.form.submit()" aria-label="分组">

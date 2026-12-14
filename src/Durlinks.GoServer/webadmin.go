@@ -324,7 +324,7 @@ func (a *App) authFromRequest(r *http.Request) (*User, *JWTClaims) {
 	ck, err := r.Cookie(authCookieName)
 	if err == nil && strings.TrimSpace(ck.Value) != "" {
 		if claims, err := a.auth.ParseToken(ck.Value); err == nil {
-			if u, err := a.findUserByUsername(claims.UniqueName); err == nil && u != nil && u.TokenVersion == claims.TokenVersion {
+			if u, err := a.findUserByUsername(claims.UniqueName); err == nil && u != nil && !u.Disabled && u.TokenVersion == claims.TokenVersion && claims.NameID == itoa(u.ID) {
 				claims.Role = u.Role.String()
 				return u, claims
 			}
@@ -334,7 +334,7 @@ func (a *App) authFromRequest(r *http.Request) (*User, *JWTClaims) {
 	header := r.Header.Get("Authorization")
 	if strings.HasPrefix(strings.ToLower(header), "bearer ") {
 		if claims, err := a.auth.ParseToken(strings.TrimSpace(header[7:])); err == nil {
-			if u, err := a.findUserByUsername(claims.UniqueName); err == nil && u != nil && u.TokenVersion == claims.TokenVersion {
+			if u, err := a.findUserByUsername(claims.UniqueName); err == nil && u != nil && !u.Disabled && u.TokenVersion == claims.TokenVersion && claims.NameID == itoa(u.ID) {
 				claims.Role = u.Role.String()
 				return u, claims
 			}

@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	_ "embed"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xuri/excelize/v2"
 )
@@ -55,26 +57,113 @@ func trimCell(s string) string {
 // Upload size limit is 64MB; here total unzip size is capped at 128MB and per-sheet XML memory at 16MB.
 const (
 	maxXlsxRows       = 50000 // Max data rows per import
-	maxXlsxCols       = 200   // Max column count
+	maxXlsxCols       = 200   // Max column count scanned per row
 	maxXlsxCellRunes  = 32767 // Max characters per cell (Excel native limit)
 	maxXlsxUnzipBytes = 128 << 20
 	maxXlsxXMLBytes   = 16 << 20
+	// maxXlsxScannedRows bounds iterator work on sheets padded with huge
+	// numbers of empty rows (data rows are capped separately above).
+	maxXlsxScannedRows = 200000
+	// maxXlsxRetainedBytes bounds the text actually kept from mapped
+	// columns. A shared-strings sheet can reference one huge string from
+	// tens of thousands of cells, expanding far past the XML size caps;
+	// without a retained-bytes budget that expansion lands in memory.
+	maxXlsxRetainedBytes = 64 << 20
 )
 
-// parseXlsx reads the workbook: prefers a sheet whose name contains "导入", with the first row as header.
-func parseXlsx(r io.Reader) ([]xlsxRow, error) {
+// xlsxImportColumns is the only set of headers the import maps. Every other
+// column is dropped while streaming instead of being materialized into a
+// per-row map (a 200-column sheet previously retained all 200 values of
+// every row until mapping finished).
+var xlsxImportColumns = []string{
+	"序号", "链接形式", "分类", "名称", "链接", "附属链接", "提取码",
+	"网盘过期时间", "平台", "版本", "备注", "AI摘要", "标签", "添加时间",
+}
+
+// errImportCancelled aborts a streaming parse when the background job was
+// cancelled; it is not a parse failure.
+var errImportCancelled = errors.New("导入已取消")
+
+// ImportFailure is one failed/skipped row of an import, reported back to
+// the caller (first maxImportFailureReport entries) instead of only a
+// bare failed count. Row is the 1-based row identity when known (Excel
+// sheet row, or the row's position in the shared pipeline input); Title
+// and URL identify the row when the producer has them. The shape is
+// shared by the Excel parse, the shared import pipeline
+// (importParsedLinksReport) and the package restore, so every import
+// surface reports failures the same way.
+type ImportFailure struct {
+	Row    int    `json:"row,omitempty"`
+	Title  string `json:"title,omitempty"`
+	URL    string `json:"url,omitempty"`
+	Reason string `json:"reason"`
+}
+
+// maxImportFailureReport caps how many failure reasons ride along in a
+// response/status; the failed count itself is always exact.
+const maxImportFailureReport = 20
+
+// ImportReport is the structured result of the shared import pipeline:
+// the historical counts plus replaceable candidates and the first
+// maxImportFailureReport failure reasons. Callers that only need counts
+// keep using importParsedLinks / importParsedLinksLocked.
+type ImportReport struct {
+	Imported    int               `json:"imported"`
+	Skipped     int               `json:"skipped"`
+	Failed      int               `json:"failed"`
+	Replaceable []ReplaceLinkItem `json:"replaceable,omitempty"`
+	Failures    []ImportFailure   `json:"failures,omitempty"`
+}
+
+// addFailure records one failure reason, keeping only the first
+// maxImportFailureReport entries.
+func (r *ImportReport) addFailure(f ImportFailure) {
+	if len(r.Failures) < maxImportFailureReport {
+		r.Failures = append(r.Failures, f)
+	}
+}
+
+// parseXlsxLinks is the strict form: the first invalid row rejects the
+// whole file. The package restore still uses it until it switches to
+// the per-row report form below.
+func parseXlsxLinks(r io.Reader, warnings *[]string, cancelled func() bool) ([]*parsedLink, error) {
+	parsed, _, err := parseXlsxLinksMode(r, warnings, cancelled, false)
+	return parsed, err
+}
+
+// parseXlsxLinksReport is the per-row form: an invalid row (over a text
+// or collection cap) is skipped and reported in failures instead of
+// rejecting the whole file, so one bad row cannot block a 50000-row
+// restore. Structural problems (unreadable workbook, row/byte budgets,
+// cancellation) still fail the whole parse.
+func parseXlsxLinksReport(r io.Reader, warnings *[]string, cancelled func() bool) ([]*parsedLink, []ImportFailure, error) {
+	return parseXlsxLinksMode(r, warnings, cancelled, true)
+}
+
+// parseXlsxLinksMode streams the workbook row by row and maps each row to a
+// parsedLink immediately, so peak memory holds the parsed links only —
+// never the full []xlsxRow table plus the parsed copy of it. Only the
+// known import columns are retained (first occurrence wins when a header
+// repeats, instead of the old map iteration picking one at random), and
+// the retained text is budgeted by maxXlsxRetainedBytes. Row numbers in
+// errors count yielded sheet rows (header = row 1). A row whose known columns
+// are all empty is skipped, exactly as a fully empty row was before.
+// With collectFailures, a row mapXlsxRow rejects is skipped and recorded
+// in failures (all of them, so the caller can count exact failed rows;
+// responses cap the reported reasons at maxImportFailureReport).
+func parseXlsxLinksMode(r io.Reader, warnings *[]string, cancelled func() bool, collectFailures bool) ([]*parsedLink, []ImportFailure, error) {
 	f, err := excelize.OpenReader(r, excelize.Options{
 		UnzipSizeLimit:    maxXlsxUnzipBytes,
 		UnzipXMLSizeLimit: maxXlsxXMLBytes,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("无法读取 Excel：%w", err)
+		return nil, nil, fmt.Errorf("无法读取 Excel：%w", err)
 	}
 	defer f.Close()
 
 	sheets := f.GetSheetList()
 	if len(sheets) == 0 {
-		return nil, fmt.Errorf("Excel 中没有工作表")
+		return nil, nil, fmt.Errorf("Excel 中没有工作表")
 	}
 	sheet := sheets[0]
 	for _, s := range sheets {
@@ -86,42 +175,59 @@ func parseXlsx(r io.Reader) ([]xlsxRow, error) {
 
 	rows, err := f.Rows(sheet)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 
 	var (
-		header map[int]string
-		out    []xlsxRow
+		header    map[int]string // column index -> canonical import header
+		seenNames map[string]bool
+		out       []*parsedLink
+		failures  []ImportFailure
+		retained  int64
+		scanned   int
+		dataRows  int
 	)
 	for rows.Next() {
+		scanned++
+		if scanned > maxXlsxScannedRows {
+			return nil, nil, fmt.Errorf("工作表行数超过 %d，请拆分后再导入", maxXlsxScannedRows)
+		}
+		if cancelled != nil && cancelled() {
+			return nil, nil, errImportCancelled
+		}
 		cols, err := rows.Columns()
 		if err != nil {
 			continue
 		}
-		// Column count cap: prevent overly wide headers from exhausting memory
 		if len(cols) > maxXlsxCols {
 			cols = cols[:maxXlsxCols]
 		}
 		if header == nil {
 			header = map[int]string{}
+			seenNames = map[string]bool{}
 			for i, v := range cols {
 				name := trimCell(v)
-				if name == "" {
-					continue
-				}
-				if _, exists := header[i]; !exists {
-					header[i] = name
+				for _, known := range xlsxImportColumns {
+					if strings.EqualFold(name, known) && !seenNames[known] {
+						header[i] = known
+						seenNames[known] = true
+						break
+					}
 				}
 			}
 			continue
 		}
-		item := xlsxRow{}
+		item := make(xlsxRow, len(header))
 		empty := true
 		for i, name := range header {
 			val := ""
 			if i < len(cols) {
 				val = trimCell(cols[i])
+			}
+			retained += int64(len(val))
+			if retained > maxXlsxRetainedBytes {
+				return nil, nil, fmt.Errorf("表格内容过大（保留文本超过 %d MB），请拆分后再导入", maxXlsxRetainedBytes>>20)
 			}
 			item[name] = val
 			if val != "" {
@@ -131,16 +237,37 @@ func parseXlsx(r io.Reader) ([]xlsxRow, error) {
 		if empty {
 			continue
 		}
-		// Row limit checked up front: test before appending to avoid one extra allocation
-		if len(out) >= maxXlsxRows {
-			return out, fmt.Errorf("数据行超过 %d，请拆分后再导入", maxXlsxRows)
+		if dataRows >= maxXlsxRows {
+			return nil, nil, fmt.Errorf("数据行超过 %d，请拆分后再导入", maxXlsxRows)
 		}
-		out = append(out, item)
+		dataRows++
+		pl, err := mapXlsxRow(item, scanned, dataRows, warnings)
+		if err != nil {
+			if !collectFailures {
+				return nil, nil, err
+			}
+			// Per-row skip: the row is dropped, the reason (with its
+			// sheet row number) is reported, the rest imports.
+			failures = append(failures, ImportFailure{
+				Row: scanned, Title: item["名称"],
+				URL: extractFirstURL(item["链接"]), Reason: err.Error(),
+			})
+			continue
+		}
+		if pl != nil {
+			out = append(out, pl)
+		}
 	}
-	return out, rows.Error()
+	if err := rows.Error(); err != nil {
+		return nil, nil, err
+	}
+	return out, failures, nil
 }
 
 type parsedLink struct {
+	// RowNo is the producer's 1-based row identity (Excel sheet row)
+	// for failure reporting; 0 means "use the pipeline position".
+	RowNo       int
 	SortOrder   int
 	LinkType    string
 	GroupName   string
@@ -161,13 +288,349 @@ type parsedLink struct {
 	Tags []string
 }
 
-// validateParsedLink enforces the business text caps (linkTextCaps) on one
-// imported row. The 32767-rune Excel format cap in trimCell stays as the
-// outer guard; anything over the business cap rejects the whole import
-// instead of silently landing an over-long value in the database.
+// Per-row collection caps for imported links. The submission path is
+// stricter (10 tags of 24 runes, 3 group/platform atoms, 20 sub-links);
+// import is an admin restore path, so the caps are deliberately looser —
+// they exist to bound write amplification (every tag/atom costs dictionary
+// lookups in replaceTags/ensureLinkCategories), not to second-guess
+// legitimate historical data. Over-cap rows are rejected with an explicit
+// error, never silently truncated, matching validateParsedLink's existing
+// philosophy for text fields.
+const (
+	maxImportTags          = 50
+	maxImportTagRunes      = 100
+	maxImportSubLinks      = 20 // same as replaceSubLinks / submitMaxSubLinks
+	maxImportURLLines      = 50
+	maxImportGroupAtoms    = 20
+	maxImportPlatformAtoms = 20
+)
+
+// foldSet is a linear-time EqualFold set, replacing containsFold's O(n)
+// scan per insert (O(n²) per row) on the import/enrich paths.
+type foldSet map[string]bool
+
+func newFoldSet(capacity int) foldSet {
+	if capacity < 0 {
+		capacity = 0
+	}
+	return make(foldSet, capacity)
+}
+
+// add records v and reports whether it was new.
+func (s foldSet) add(v string) bool {
+	k := foldKey(v)
+	if s[k] {
+		return false
+	}
+	s[k] = true
+	return true
+}
+
+func (s foldSet) has(v string) bool { return s[foldKey(v)] }
+
+// dedupeFoldStrings trims, drops empties and EqualFold duplicates, and
+// caps the result at max entries (max <= 0 means no cap), in linear time.
+// Preallocation is clamped to min(len(raw), max): a model/client list of
+// 100000 tags capped at 5 must not allocate for 100000.
+func dedupeFoldStrings(raw []string, max int) []string {
+	hint := len(raw)
+	if max > 0 && hint > max {
+		hint = max
+	}
+	seen := newFoldSet(hint)
+	out := make([]string, 0, hint)
+	for _, v := range raw {
+		v = strings.TrimSpace(v)
+		if v == "" || !seen.add(v) {
+			continue
+		}
+		out = append(out, v)
+		if max > 0 && len(out) >= max {
+			break
+		}
+	}
+	return out
+}
+
+// ---- Shared collection caps (create / edit / review-edit / 409 replace /
+// import / replace-hidden all enforce the same set) ----
+//
+// Counts are taken AFTER dedup, matching what actually lands in the
+// database: tags and group/platform atoms dedupe EqualFold (trimmed),
+// URL lines and sub-links dedupe exact (trimmed, sub-links after the
+// https:// prefix normalization replaceSubLinks applies, invalid
+// schemes dropped there too). A violation returns an explicit message;
+// callers turn it into a 400 (form paths) or a per-row failure/skip
+// reason (import paths) — never silent truncation. Scans stop adding
+// to the seen set once the cap is exceeded, so a huge client list
+// cannot force unbounded allocation just to be rejected.
+
+// tagCapViolation checks 标签 ≤ maxImportTags (deduped) and each tag
+// ≤ maxImportTagRunes runes.
+func tagCapViolation(tags []string) string {
+	seen := newFoldSet(min(len(tags), maxImportTags+1))
+	distinct := 0
+	for _, raw := range tags {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		if utf8.RuneCountInString(name) > maxImportTagRunes {
+			return fmt.Sprintf("单个标签太长，请控制在 %d 字以内", maxImportTagRunes)
+		}
+		if distinct <= maxImportTags && seen.add(name) {
+			distinct++
+			if distinct > maxImportTags {
+				return fmt.Sprintf("标签个数超过上限 %d（去重后）", maxImportTags)
+			}
+		}
+	}
+	return ""
+}
+
+// subLinkCapViolation checks 附属链接 ≤ maxImportSubLinks (deduped,
+// empties and dangerous schemes dropped as replaceSubLinks drops them).
+func subLinkCapViolation(subs []SubLinkDto) string {
+	return subLinkCapViolationOf(subs, func(s SubLinkDto) (string, *string) { return s.URL, s.Title })
+}
+
+func subLinkCapViolationOf[T any](subs []T, fields func(T) (string, *string)) string {
+	seen := make(map[string]bool, min(len(subs), maxImportSubLinks+1))
+	distinct := 0
+	for _, s := range subs {
+		subURL, subTitle := fields(s)
+		raw := strings.TrimSpace(subURL)
+		if raw == "" {
+			continue
+		}
+		if len(raw) > linkCapURLBytes {
+			return "附属链接过长"
+		}
+		if utf8.RuneCountInString(ptrStr(subTitle)) > linkCapTitle {
+			return fmt.Sprintf("附属链接标题太长，请控制在 %d 字以内", linkCapTitle)
+		}
+		if !strings.Contains(raw, "://") {
+			raw = "https://" + strings.TrimLeft(raw, "/")
+		}
+		u, err := sanitizeLinkURL(raw)
+		if err != nil || u == "" || seen[u] {
+			continue
+		}
+		distinct++
+		if distinct > maxImportSubLinks {
+			return fmt.Sprintf("附属链接个数超过上限 %d（去重后）", maxImportSubLinks)
+		}
+		seen[u] = true
+	}
+	return ""
+}
+
+// urlLineCapViolation checks URL 行 ≤ maxImportURLLines (deduped).
+func urlLineCapViolation(urlText string) string {
+	seen := make(map[string]bool, maxImportURLLines+1)
+	distinct := 0
+	for _, line := range splitLines(urlText) {
+		if seen[line] {
+			continue
+		}
+		distinct++
+		if distinct > maxImportURLLines {
+			return fmt.Sprintf("链接行数超过上限 %d（去重后）", maxImportURLLines)
+		}
+		seen[line] = true
+	}
+	return ""
+}
+
+// atomCapViolation checks a comma-separated group/platform field:
+// atoms ≤ maxAtoms (deduped EqualFold), each ≤ atomRunes runes.
+func atomCapViolation(label, v string, maxAtoms, atomRunes int) string {
+	seen := newFoldSet(maxAtoms + 1)
+	distinct := 0
+	rest := v
+	for {
+		atom, tail, more := strings.Cut(rest, ",")
+		atom = strings.TrimSpace(atom)
+		if atom != "" {
+			if utf8.RuneCountInString(atom) > atomRunes {
+				return fmt.Sprintf("%s单个值太长，请控制在 %d 字以内", label, atomRunes)
+			}
+			if distinct <= maxAtoms && seen.add(atom) {
+				distinct++
+				if distinct > maxAtoms {
+					return fmt.Sprintf("%s个数超过上限 %d（去重后）", label, maxAtoms)
+				}
+			}
+		}
+		if !more {
+			break
+		}
+		rest = tail
+	}
+	return ""
+}
+
+// collectionCapViolation runs the whole shared set over one link's
+// collections. Empty/zero fields pass (callers that only validate
+// supplied fields pass only those).
+func collectionCapViolation(tags []string, subs []SubLinkDto, urlText, groupName, platform string) string {
+	if msg := tagCapViolation(tags); msg != "" {
+		return msg
+	}
+	if msg := subLinkCapViolation(subs); msg != "" {
+		return msg
+	}
+	if msg := urlLineCapViolation(urlText); msg != "" {
+		return msg
+	}
+	if msg := atomCapViolation("分组", groupName, maxImportGroupAtoms, linkCapGroup); msg != "" {
+		return msg
+	}
+	return atomCapViolation("平台", platform, maxImportPlatformAtoms, linkCapPlatform)
+}
+
+// collectDistinctAtoms returns the distinct (EqualFold, trimmed) atoms
+// of a comma-separated field, at most max of them, without splitting
+// the whole field into a slice first.
+func collectDistinctAtoms(v string, max int) []string {
+	seen := newFoldSet(max + 1)
+	var out []string
+	rest := v
+	for {
+		atom, tail, more := strings.Cut(rest, ",")
+		if atom = strings.TrimSpace(atom); atom != "" && seen.add(atom) {
+			out = append(out, atom)
+			if len(out) >= max {
+				return out
+			}
+		}
+		if !more {
+			return out
+		}
+		rest = tail
+	}
+}
+
+// preInsertBatchDictEntries inserts every dictionary entry this import
+// batch will need (link types, group/platform atoms, tags) that does
+// not already exist under sameCategoryName, in global (table,
+// normalized name) order via insertDictEntriesSorted. Concurrent link
+// writes inserting the same new names then contend in the same order
+// instead of speculatively deadlocking on the unique indexes; the
+// per-row ensureLinkCategories/replaceTags afterwards find the
+// entries already present.
+func (a *App) preInsertBatchDictEntries(tx *sql.Tx, links []*parsedLink) error {
+	type candidate struct{ table, name string }
+	seenCand := map[string]bool{}
+	var candidates []candidate
+	add := func(table, name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		key := table + "\x00" + foldKey(name)
+		if seenCand[key] {
+			return
+		}
+		seenCand[key] = true
+		candidates = append(candidates, candidate{table, name})
+	}
+	for _, pl := range links {
+		add("LinkTypes", pl.LinkType)
+		for _, atom := range collectDistinctAtoms(pl.GroupName, maxImportGroupAtoms) {
+			add("Groups", atom)
+		}
+		for _, atom := range collectDistinctAtoms(ptrStr(pl.Platform), maxImportPlatformAtoms) {
+			add("Platforms", atom)
+		}
+		for _, tag := range dedupeFoldStrings(pl.Tags, maxImportTags) {
+			add("Tags", tag)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	// Load each needed dictionary once and drop candidates that already
+	// exist under a variant spelling (inserting them would create the
+	// case duplicates the merge tool cleans up).
+	tables := map[string]bool{}
+	for _, c := range candidates {
+		tables[c.table] = true
+	}
+	existing := map[string]foldSet{}
+	for table := range tables {
+		set := newFoldSet(0)
+		rows, err := tx.Query(`SELECT "Name" FROM "` + table + `"`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				rows.Close()
+				return err
+			}
+			set.add(strings.TrimSpace(name))
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		existing[table] = set
+	}
+	var missing []dictEntryInsert
+	for _, c := range candidates {
+		if !existing[c.table].has(c.name) {
+			missing = append(missing, dictEntryInsert{table: c.table, name: c.name})
+		}
+	}
+	return a.insertDictEntriesSorted(tx, missing)
+}
+
+// clampRunes truncates s to at most max runes.
+func clampRunes(s string, max int) string {
+	if max < 0 {
+		max = 0
+	}
+	if utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	return string([]rune(s)[:max])
+}
+
+// maxINChunk bounds one SQL IN (...) placeholder list. PostgreSQL allows
+// 65535 bind variables and SQLite historically 999; 500 keeps every query
+// far below both, with room for the other parameters beside the list.
+const maxINChunk = 500
+
+// chunkInts splits ids into consecutive chunks of at most size (clamped to
+// maxINChunk), for chunked IN queries over explicit id lists.
+func chunkInts(ids []int, size int) [][]int {
+	if size <= 0 || size > maxINChunk {
+		size = maxINChunk
+	}
+	var out [][]int
+	for start := 0; start < len(ids); start += size {
+		end := min(start+size, len(ids))
+		out = append(out, ids[start:end])
+	}
+	return out
+}
+
+// validateParsedLink enforces the business text caps (linkTextCaps) and the
+// per-row collection caps above on one imported row. The 32767-rune Excel
+// format cap in trimCell stays as the outer guard; anything over a cap
+// rejects the row (one skipped+reported row for xlsx imports via
+// parseXlsxLinksReport, one failed row for the shared import pipeline)
+// instead of silently landing an
+// over-long value in the database. It runs in mapXlsxRow AND again in
+// importParsedLinksLocked, so every parsedLink producer (xlsx, package,
+// bookmark/OPML, recognition tasks, AI JSON import) is bounded by the
+// same rules.
 func validateParsedLink(l *parsedLink, rowNo int) error {
 	over := func(label, v string, max int) error {
-		if len([]rune(v)) > max {
+		if utf8.RuneCountInString(v) > max {
 			return fmt.Errorf("第 %d 行：%s太长，请控制在 %d 字以内", rowNo, label, max)
 		}
 		return nil
@@ -178,18 +641,20 @@ func validateParsedLink(l *parsedLink, rowNo int) error {
 	if len(l.URL) > linkCapURLBytes {
 		return fmt.Errorf("第 %d 行：链接过长", rowNo)
 	}
+	if msg := urlLineCapViolation(l.URL); msg != "" {
+		return fmt.Errorf("第 %d 行：%s", rowNo, msg)
+	}
 	if err := over("链接形式", l.LinkType, linkCapLinkType); err != nil {
 		return err
 	}
-	for _, atom := range splitMultiValue(l.GroupName) {
-		if err := over("分类", atom, linkCapGroup); err != nil {
-			return err
-		}
+	// Collection caps count after dedup, the same rule the form paths
+	// enforce (collectionCapViolation): a row repeating one atom 30
+	// times stores one atom and must not be rejected for it.
+	if msg := atomCapViolation("分类", l.GroupName, maxImportGroupAtoms, linkCapGroup); msg != "" {
+		return fmt.Errorf("第 %d 行：%s", rowNo, msg)
 	}
-	for _, atom := range splitMultiValue(ptrStr(l.Platform)) {
-		if err := over("平台", atom, linkCapPlatform); err != nil {
-			return err
-		}
+	if msg := atomCapViolation("平台", ptrStr(l.Platform), maxImportPlatformAtoms, linkCapPlatform); msg != "" {
+		return fmt.Errorf("第 %d 行：%s", rowNo, msg)
 	}
 	if err := over("摘要", ptrStr(l.Summary), linkCapSummary); err != nil {
 		return err
@@ -206,18 +671,27 @@ func validateParsedLink(l *parsedLink, rowNo int) error {
 	if err := over("有效期", ptrStr(l.ExpireAt), linkCapExpireAt); err != nil {
 		return err
 	}
+	if msg := tagCapViolation(l.Tags); msg != "" {
+		return fmt.Errorf("第 %d 行：%s", rowNo, msg)
+	}
+	if msg := subLinkCapViolationOf(l.SubLinks, func(sub struct {
+		URL   string
+		Title *string
+	}) (string, *string) {
+		return sub.URL, sub.Title
+	}); msg != "" {
+		return fmt.Errorf("第 %d 行：%s", rowNo, msg)
+	}
 	return nil
 }
 
 // mapXlsxRow maps Excel cells by column name.
 func mapXlsxRow(cells xlsxRow, rowNo, sortOrder int, warnings *[]string) (*parsedLink, error) {
+	// Cells arrive keyed by the canonical header names (parseXlsxLinks
+	// resolved case variants and duplicates while streaming), so lookup
+	// is a direct map hit instead of a scan per field.
 	get := func(name string) string {
-		for k, v := range cells {
-			if strings.EqualFold(strings.TrimSpace(k), name) {
-				return strings.TrimSpace(v)
-			}
-		}
-		return ""
+		return strings.TrimSpace(cells[name])
 	}
 	title := get("名称")
 	url := get("链接")
@@ -225,6 +699,7 @@ func mapXlsxRow(cells xlsxRow, rowNo, sortOrder int, warnings *[]string) (*parse
 		return nil, nil
 	}
 	l := &parsedLink{
+		RowNo:       rowNo,
 		SortOrder:   sortOrder,
 		LinkType:    nz(get("链接形式"), "普通网址"),
 		GroupName:   nz(get("分类"), "未分类"),
@@ -261,15 +736,14 @@ func mapXlsxRow(cells xlsxRow, rowNo, sortOrder int, warnings *[]string) (*parse
 		}{URL: line})
 	}
 	if raw := get("标签"); raw != "" {
-		for _, part := range splitMulti(raw, tagSeparators) {
-			if part == "" || containsFold(l.Tags, part) {
-				continue
-			}
-			l.Tags = append(l.Tags, part)
-		}
+		// Linear EqualFold dedup; the count/length caps are enforced by
+		// validateParsedLink below (reject, not truncate).
+		l.Tags = dedupeFoldStrings(splitMulti(raw, tagSeparators), maxImportTags+1)
 	}
 
-	if warnings != nil {
+	// Cap retained warnings: callers only display the first 20, and a
+	// 50000-row sheet must not accumulate 100000 warning strings.
+	if warnings != nil && len(*warnings) < 100 {
 		if l.LinkType == "网盘" && (l.ExtractCode == nil || *l.ExtractCode == "") {
 			*warnings = append(*warnings, fmt.Sprintf("第 %d 行：网盘链接未填提取码（已导入，提取码留空）", rowNo))
 		}
@@ -351,9 +825,16 @@ var importMu sync.Mutex
 // replaceable lists the skipped rows that match auto-hidden failed links
 // (Phase 3): the caller reports them so the frontend can offer a replace.
 func (a *App) importParsedLinks(links []*parsedLink, libraryID int, source ImportSource, progress func(processed, imported, skipped, failed int), cancelled func() bool) (imported, skipped, failed int, replaceable []ReplaceLinkItem) {
+	rep := a.importParsedLinksReport(links, libraryID, source, progress, cancelled)
+	return rep.Imported, rep.Skipped, rep.Failed, rep.Replaceable
+}
+
+// importParsedLinksReport is importParsedLinks with the structured
+// ImportReport (counts + replaceable + first failure reasons).
+func (a *App) importParsedLinksReport(links []*parsedLink, libraryID int, source ImportSource, progress func(processed, imported, skipped, failed int), cancelled func() bool) ImportReport {
 	importMu.Lock()
 	defer importMu.Unlock()
-	return a.importParsedLinksLocked(links, libraryID, source, progress, cancelled)
+	return a.importParsedLinksLockedReport(links, libraryID, source, progress, cancelled)
 }
 
 // importParsedLinksLocked is importParsedLinks with the lock already held
@@ -361,16 +842,49 @@ func (a *App) importParsedLinks(links []*parsedLink, libraryID int, source Impor
 // and the import under the same lock, so a concurrent import cannot land a
 // duplicate between the two.
 func (a *App) importParsedLinksLocked(links []*parsedLink, libraryID int, source ImportSource, progress func(processed, imported, skipped, failed int), cancelled func() bool) (imported, skipped, failed int, replaceable []ReplaceLinkItem) {
+	rep := a.importParsedLinksLockedReport(links, libraryID, source, progress, cancelled)
+	return rep.Imported, rep.Skipped, rep.Failed, rep.Replaceable
+}
+
+// importParsedLinksLockedReport is the shared pipeline core. Every
+// batch re-locks the target library row after lockLinkWriteOrder and
+// re-checks visibility: a library hidden/deleted mid-import stops the
+// import — the current batch and every remaining row fail with a
+// reported reason and nothing more is inserted.
+func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, source ImportSource, progress func(processed, imported, skipped, failed int), cancelled func() bool) (report ImportReport) {
+	var imported, skipped, failed int
+	var replaceable []ReplaceLinkItem
+	var failures []ImportFailure
+	recordFailure := func(pl *parsedLink, row int, reason string) {
+		if len(failures) >= maxImportFailureReport {
+			return
+		}
+		f := ImportFailure{Row: row, Reason: reason}
+		if pl != nil {
+			if f.Row == 0 {
+				f.Row = pl.RowNo
+			}
+			f.Title = pl.Title
+			f.URL = extractFirstURL(pl.URL)
+		}
+		failures = append(failures, f)
+	}
+	finish := func() ImportReport {
+		return ImportReport{Imported: imported, Skipped: skipped, Failed: failed, Replaceable: replaceable, Failures: failures}
+	}
 	// Re-verify the target at import start: callers resolved it earlier,
-	// and a library hidden in between must not receive new rows. Once the
-	// import has started it runs to completion (2B) — no per-batch check.
+	// and a library hidden in between must not receive new rows. Each
+	// batch re-checks under the library row lock (see flush).
 	if resolved, err := a.db.resolveLibraryID(&libraryID); err != nil || resolved == nil {
 		a.logf("导入中止：目标发布库 %d 不存在或已全站隐藏 (err=%v)", libraryID, err)
 		failed = len(links)
+		for i, pl := range links {
+			recordFailure(pl, i+1, "目标发布库不存在或已全站隐藏，未导入")
+		}
 		if progress != nil {
 			progress(0, 0, 0, failed)
 		}
-		return
+		return finish()
 	}
 	seen := map[string]bool{}
 	// autoHidden maps a normalized URL key to the auto-hidden row it
@@ -442,17 +956,22 @@ func (a *App) importParsedLinksLocked(links []*parsedLink, libraryID int, source
 	}
 	if !loadSnapshot() {
 		failed = len(links)
+		for i, pl := range links {
+			recordFailure(pl, i+1, "读取已有链接快照失败，导入中止")
+		}
 		if progress != nil {
 			progress(0, 0, 0, failed)
 		}
-		return
+		return finish()
 	}
 
 	processed := 0
 	type pendingItem struct {
 		pl  *parsedLink
 		key string
+		row int
 	}
+	libraryGone := false
 	var pending []pendingItem
 	// batchSeen only deduplicates within the current batch; entries enter seen only after a real commit.
 	batchSeen := map[string]bool{}
@@ -463,15 +982,62 @@ func (a *App) importParsedLinksLocked(links []*parsedLink, libraryID int, source
 		if len(pending) == 0 {
 			return
 		}
+		failBatch := func(reason string) {
+			failed += len(pending)
+			for _, item := range pending {
+				recordFailure(item.pl, item.row, reason)
+			}
+			pending, batchSeen = nil, map[string]bool{}
+		}
 		tx, err := a.db.sql.Begin()
 		if err != nil {
-			failed += len(pending)
-			pending, batchSeen = nil, map[string]bool{}
+			failBatch("开启导入事务失败：" + err.Error())
 			return
 		}
 		// Roll back on panic so a SQLite single connection isn't held forever, hanging all later requests
 		defer tx.Rollback()
+		// Global lock order (Links, LinkTags, then dictionary): taken
+		// before ensureLinkCategories/replaceTags touch a dictionary,
+		// so a concurrent category write (SHARE ROW EXCLUSIVE on the
+		// same tables in the same order) can only wait, never deadlock.
+		// importMu is held for the whole import, but category writes
+		// never take importMu, and this batch tx holds nothing else
+		// while waiting for the table locks — no lock cycle through
+		// importMu either. Batches commit independently, so the table
+		// locks are only held for one batch at a time.
+		if err := a.lockLinkWriteOrder(tx); err != nil {
+			failBatch("导入加锁失败：" + err.Error())
+			return
+		}
+		// Per-batch library re-check under its row lock (after
+		// lockLinkWriteOrder, before any dictionary/link write): a
+		// library hidden or deleted since the previous batch stops
+		// the import — this batch inserts nothing and the caller
+		// fails every remaining row with the same reason.
+		if visible, err := a.db.lockVisibleLibraryQ(tx, libraryID); err != nil {
+			failBatch("复核目标发布库失败：" + err.Error())
+			return
+		} else if !visible {
+			libraryGone = true
+			failBatch("目标发布库不存在或已全站隐藏，本批未导入")
+			return
+		}
+		// Pre-insert this batch's dictionary entries in global
+		// (table, normalized name) order: concurrent link writes
+		// inserting the same new names then wait in the same order
+		// instead of speculatively deadlocking on the unique indexes.
+		// Per-row ensureLinkCategories/replaceTags afterwards only
+		// find existing entries.
+		batchLinks := make([]*parsedLink, len(pending))
+		for i, item := range pending {
+			batchLinks[i] = item.pl
+		}
+		if err := a.preInsertBatchDictEntries(tx, batchLinks); err != nil {
+			failBatch("预插入分类字典失败：" + err.Error())
+			return
+		}
 		committed := 0
+		var committedItems []pendingItem
 		committedKeys := []string{}
 		committedIDs := []int{}
 		for idx, item := range pending {
@@ -480,9 +1046,11 @@ func (a *App) importParsedLinksLocked(links []*parsedLink, libraryID int, source
 			sp := fmt.Sprintf("sp_import_%d", idx)
 			if _, err := tx.Exec(`SAVEPOINT ` + sp); err != nil {
 				failed++
+				recordFailure(pl, item.row, "导入失败："+err.Error())
 				continue
 			}
 			ok := true
+			var rowErr error
 			created := pl.CreatedAt
 			if created.IsZero() {
 				created = time.Now().UTC()
@@ -493,7 +1061,7 @@ func (a *App) importParsedLinksLocked(links []*parsedLink, libraryID int, source
 				// while the dictionary only has "Web".
 				canon, cerr := a.ensureLinkCategories(tx, pl.LinkType, pl.GroupName, ptrStr(pl.Platform))
 				if cerr != nil {
-					ok = false
+					ok, rowErr = false, cerr
 				} else {
 					pl.LinkType, pl.GroupName = canon.linkType, canon.groupName
 					if pl.Platform != nil {
@@ -512,13 +1080,13 @@ func (a *App) importParsedLinksLocked(links []*parsedLink, libraryID int, source
 					LibraryID: &libraryID, CreatedAt: created,
 				})
 				if err != nil {
-					ok = false
+					ok, rowErr = false, err
 				}
 			}
 			if ok {
 				for i, u := range pl.URLs {
 					if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "LinkUrls" ("LinkId","Url","SortOrder") VALUES (?,?,?)`), id, u, i); err != nil {
-						ok = false
+						ok, rowErr = false, err
 						break
 					}
 				}
@@ -526,19 +1094,20 @@ func (a *App) importParsedLinksLocked(links []*parsedLink, libraryID int, source
 			if ok {
 				for i, s := range pl.SubLinks {
 					if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "LinkSubLinks" ("LinkId","Url","Title","SortOrder") VALUES (?,?,?,?)`), id, s.URL, nptr(s.Title), i); err != nil {
-						ok = false
+						ok, rowErr = false, err
 						break
 					}
 				}
 			}
 			if ok {
 				if err := a.replaceTags(tx, id, pl.Tags); err != nil {
-					ok = false
+					ok, rowErr = false, err
 				}
 			}
 			if ok {
 				_, _ = tx.Exec(`RELEASE SAVEPOINT ` + sp)
 				committed++
+				committedItems = append(committedItems, item)
 				committedIDs = append(committedIDs, id)
 				if item.key != "" {
 					committedKeys = append(committedKeys, item.key)
@@ -547,11 +1116,19 @@ func (a *App) importParsedLinksLocked(links []*parsedLink, libraryID int, source
 				_, _ = tx.Exec(`ROLLBACK TO SAVEPOINT ` + sp)
 				_, _ = tx.Exec(`RELEASE SAVEPOINT ` + sp)
 				failed++
+				reason := "导入失败"
+				if rowErr != nil {
+					reason += "：" + rowErr.Error()
+				}
+				recordFailure(pl, item.row, reason)
 			}
 		}
 		if err := importCommit(tx); err != nil {
 			// This batch's committed rows were never counted in imported; don't subtract from earlier batches' successes
 			failed += committed
+			for _, item := range committedItems {
+				recordFailure(item.pl, item.row, "导入提交失败："+err.Error())
+			}
 		} else {
 			imported += committed
 			// Key point: register URLs only after the whole batch commits successfully.
@@ -572,16 +1149,30 @@ func (a *App) importParsedLinksLocked(links []*parsedLink, libraryID int, source
 		pending, batchSeen = nil, map[string]bool{}
 	}
 
-	for _, pl := range links {
+	for idx, pl := range links {
 		if cancelled != nil && cancelled() {
 			break
 		}
 		processed++
+		rowID := pl.RowNo
+		if rowID == 0 {
+			rowID = processed
+		}
+		// Unified per-row caps for every producer (xlsx rows were already
+		// validated at map time; bookmark/OPML, task and AI-JSON rows reach
+		// the pipeline without that step). An over-cap row fails alone
+		// instead of amplifying into unbounded tag/sub-link writes.
+		if err := validateParsedLink(pl, rowID); err != nil {
+			failed++
+			recordFailure(pl, rowID, err.Error())
+			continue
+		}
 		// Excel can also contain dirty links like javascript:/data:; block them at import time.
 		// The "链接" column allows multiple lines, so each line must be checked; sub-links likewise.
 		safeURL, err := sanitizeMultilineURL(pl.URL)
 		if err != nil {
 			failed++
+			recordFailure(pl, rowID, "链接不合法："+err.Error())
 			continue
 		}
 		pl.URL = safeURL
@@ -597,6 +1188,7 @@ func (a *App) importParsedLinksLocked(links []*parsedLink, libraryID int, source
 		}
 		if unsafeSub {
 			failed++
+			recordFailure(pl, rowID, "附属链接不合法（空或不允许的协议）")
 			continue
 		}
 		key := normalizeURLKey(extractFirstURL(pl.URL))
@@ -618,19 +1210,35 @@ func (a *App) importParsedLinksLocked(links []*parsedLink, libraryID int, source
 		if key != "" {
 			batchSeen[key] = true
 		}
-		pending = append(pending, pendingItem{pl: pl, key: key})
+		pending = append(pending, pendingItem{pl: pl, key: key, row: rowID})
 		if len(pending) >= 500 {
 			flush()
 			if progress != nil {
 				progress(processed, imported, skipped, failed)
 			}
+			if libraryGone {
+				// Stop the import: every remaining row fails with
+				// the same reason, nothing more is inserted.
+				for _, rest := range links[idx+1:] {
+					processed++
+					failed++
+					restRow := rest.RowNo
+					if restRow == 0 {
+						restRow = processed
+					}
+					recordFailure(rest, restRow, "目标发布库不存在或已全站隐藏，未导入")
+				}
+				break
+			}
 		}
 	}
-	flush()
+	if !libraryGone {
+		flush()
+	}
 	if progress != nil {
 		progress(processed, imported, skipped, failed)
 	}
-	return
+	return finish()
 }
 
 // replaceLinkItemFromParsed converts one skipped parsed row into the
@@ -645,7 +1253,33 @@ func replaceLinkItemFromParsed(existingID int, existingTitle string, pl *parsedL
 	for _, s := range pl.SubLinks {
 		item.SubLinks = append(item.SubLinks, SubLinkDto{URL: s.URL, Title: s.Title})
 	}
+	// Pre-check against the replace endpoint's own rules so an
+	// unreplaceable candidate is annotated here instead of being
+	// offered and then silently skipped by the endpoint.
+	item.SkipReason = replaceSkipReason(item)
 	return item
+}
+
+// replaceSkipReason reports why a replace candidate would be skipped
+// by handleReplaceHiddenLinks (over a cap / dangerous scheme), or ""
+// when it is replaceable. Shared by candidate generation and tests.
+func replaceSkipReason(item ReplaceLinkItem) string {
+	if _, err := sanitizeMultilineURL(item.URL); err != nil {
+		return "链接不合法：" + err.Error()
+	}
+	title := strings.TrimSpace(item.Title)
+	if msg := overlongText([]textLimit{
+		{"标题", &title, linkCapTitle},
+		{"摘要", item.Summary, linkCapSummary},
+		{"备注", item.Remark, linkCapRemark},
+		{"链接形式", &item.LinkType, linkCapLinkType},
+		{"版本", item.Version, linkCapVersion},
+		{"提取码", item.ExtractCode, linkCapExtractCode},
+		{"有效期", item.ExpireAt, linkCapExpireAt},
+	}); msg != "" {
+		return msg
+	}
+	return collectionCapViolation(item.Tags, item.SubLinks, item.URL, item.GroupName, ptrStr(item.Platform))
 }
 
 // handleReplaceHiddenLinks POST /api/admin/import/replace-hidden
@@ -678,45 +1312,54 @@ func (a *App) handleReplaceHiddenLinks(w http.ResponseWriter, r *http.Request) {
 	}
 	var replaced int
 	var skipped []string
+	// Skip reasons are classified so the admin can tell "fix the data"
+	// (overLimit/invalid) from "nothing to do" (recovered/notFound).
+	skippedReasons := map[string]int{"overLimit": 0, "recovered": 0, "notFound": 0, "invalid": 0, "other": 0}
 	for _, item := range req.Items {
-		if item.ExistingID <= 0 || strings.TrimSpace(item.URL) == "" {
+		skip := func(kind string) {
 			skipped = append(skipped, item.Title)
+			skippedReasons[kind]++
+		}
+		if item.ExistingID <= 0 {
+			skip("notFound")
+			continue
+		}
+		if strings.TrimSpace(item.URL) == "" {
+			skip("invalid")
 			continue
 		}
 		urlText, err := sanitizeMultilineURL(item.URL)
 		if err != nil {
-			skipped = append(skipped, item.Title)
+			skip("invalid")
 			continue
 		}
 		// An empty title stays empty here — replaceLinkRow keeps the old
 		// title instead of falling back to the bare domain (P2-1).
 		title := strings.TrimSpace(item.Title)
-		// L6: the endpoint trusts client fields directly, so it needs the
-		// same length caps as the create path (the frontend sends
-		// import-validated data, but the endpoint is exposed).
-		if msg := overlongText([]textLimit{
-			{"标题", &title, linkCapTitle},
-			{"摘要", item.Summary, linkCapSummary},
-			{"备注", item.Remark, linkCapRemark},
-			{"链接形式", &item.LinkType, linkCapLinkType},
-			{"版本", item.Version, linkCapVersion},
-			{"提取码", item.ExtractCode, linkCapExtractCode},
-			{"有效期", item.ExpireAt, linkCapExpireAt},
-		}); msg != "" {
-			skipped = append(skipped, item.Title)
-			continue
-		}
-		if msg := overlongMultiText("分组", &item.GroupName, linkCapGroup); msg != "" {
-			skipped = append(skipped, item.Title)
-			continue
-		}
-		if msg := overlongMultiText("平台", item.Platform, linkCapPlatform); msg != "" {
-			skipped = append(skipped, item.Title)
+		// Same text + collection caps as create/edit/import (deduped
+		// counts): this endpoint trusts client fields directly, so an
+		// uncapped item could amplify into unbounded dictionary
+		// writes inside one transaction.
+		if msg := replaceSkipReason(item); msg != "" {
+			if strings.HasPrefix(msg, "链接不合法") {
+				skip("invalid")
+			} else {
+				skip("overLimit")
+			}
 			continue
 		}
 		tx, err := a.db.sql.Begin()
 		if err != nil {
-			skipped = append(skipped, item.Title)
+			skip("other")
+			continue
+		}
+		// Global lock order first (Links, LinkTags, then dictionary):
+		// ensureLinkCategories below writes dictionaries, and without
+		// the table locks a concurrent category write could deadlock
+		// against this transaction on PostgreSQL.
+		if err := a.lockLinkWriteOrder(tx); err != nil {
+			tx.Rollback()
+			skip("other")
 			continue
 		}
 		// Normalize the category spellings like the save path does, so a
@@ -724,7 +1367,7 @@ func (a *App) handleReplaceHiddenLinks(w http.ResponseWriter, r *http.Request) {
 		canon, err := a.ensureLinkCategories(tx, nz(item.LinkType, "普通网址"), nz(item.GroupName, "未分类"), ptrStr(item.Platform))
 		if err != nil {
 			tx.Rollback()
-			skipped = append(skipped, item.Title)
+			skip("other")
 			continue
 		}
 		platform := item.Platform
@@ -740,11 +1383,23 @@ func (a *App) handleReplaceHiddenLinks(w http.ResponseWriter, r *http.Request) {
 		})
 		if err != nil {
 			tx.Rollback()
-			skipped = append(skipped, item.Title)
+			if err == sql.ErrNoRows {
+				// Distinguish "row gone" from "row recovered/edited
+				// since the prompt": the latter still exists.
+				var exists int
+				qerr := a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()), item.ExistingID).Scan(&exists)
+				if qerr == nil && exists == 0 {
+					skip("notFound")
+				} else {
+					skip("recovered")
+				}
+			} else {
+				skip("other")
+			}
 			continue
 		}
 		if err := tx.Commit(); err != nil {
-			skipped = append(skipped, item.Title)
+			skip("other")
 			continue
 		}
 		replaced++
@@ -754,9 +1409,11 @@ func (a *App) handleReplaceHiddenLinks(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := "已替换 " + itoa(replaced) + " 条"
 	if len(skipped) > 0 {
-		msg += "，跳过 " + itoa(len(skipped)) + " 条（已恢复或不存在）"
+		msg += fmt.Sprintf("，跳过 %d 条（超限 %d、已恢复 %d、不存在 %d、链接不合法 %d、其他 %d）",
+			len(skipped), skippedReasons["overLimit"], skippedReasons["recovered"],
+			skippedReasons["notFound"], skippedReasons["invalid"], skippedReasons["other"])
 	}
-	writeOK(w, map[string]any{"replaced": replaced, "skipped": skipped, "message": msg})
+	writeOK(w, map[string]any{"replaced": replaced, "skipped": skipped, "skippedReasons": skippedReasons, "message": msg})
 }
 
 // handleImportTemplate GET /api/admin/import/template
@@ -794,6 +1451,26 @@ func readUpload(w http.ResponseWriter, r *http.Request, maxBytes int64) (multipa
 	return file, header, err
 }
 
+// mergeImportFailures combines Excel parse failures with the pipeline
+// report: exact failed total, reasons capped at maxImportFailureReport
+// (parse failures first — they are the earliest rows).
+func mergeImportFailures(parseFailures []ImportFailure, report ImportReport) (int, []ImportFailure) {
+	failures := make([]ImportFailure, 0, maxImportFailureReport)
+	for _, f := range parseFailures {
+		if len(failures) >= maxImportFailureReport {
+			break
+		}
+		failures = append(failures, f)
+	}
+	for _, f := range report.Failures {
+		if len(failures) >= maxImportFailureReport {
+			break
+		}
+		failures = append(failures, f)
+	}
+	return len(parseFailures) + report.Failed, failures
+}
+
 // handleImportExcel POST /api/admin/import/excel?libraryId= (≤10MB synchronous import)
 func (a *App) handleImportExcel(w http.ResponseWriter, r *http.Request) {
 	file, header, err := readUpload(w, r, 16<<20)
@@ -814,32 +1491,30 @@ func (a *App) handleImportExcel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "发布库不存在")
 		return
 	}
-	rows, err := parseXlsx(file)
+	var warnings []string
+	// Per-row parse: one over-cap row is skipped and reported, it no
+	// longer rejects the whole file.
+	parsed, parseFailures, err := parseXlsxLinksReport(file, &warnings, nil)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var warnings []string
-	var parsed []*parsedLink
-	for i, row := range rows {
-		pl, err := mapXlsxRow(row, i+2, i+1, &warnings)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if pl != nil {
-			parsed = append(parsed, pl)
+	report := a.importParsedLinksReport(parsed, *libID, ImportManual, nil, nil)
+	failed, failures := mergeImportFailures(parseFailures, report)
+	msg := fmt.Sprintf("已导入 %d 条，跳过重复 %d 条，失败 %d 条", report.Imported, report.Skipped, failed)
+	if len(failures) > 0 {
+		msg += "；失败原因：" + failures[0].Reason
+		if failed > 1 {
+			msg += fmt.Sprintf("（等 %d 条，详见 failures）", failed)
 		}
 	}
-	imported, skipped, failed, replaceable := a.importParsedLinks(parsed, *libID, ImportManual, nil, nil)
-	msg := fmt.Sprintf("已导入 %d 条，跳过重复 %d 条，失败 %d 条", imported, skipped, failed)
 	if len(warnings) > 0 {
 		if len(warnings) > 20 {
 			warnings = warnings[:20]
 		}
 		msg += "；警告：" + strings.Join(warnings, "；")
 	}
-	writeOK(w, map[string]any{"imported": imported, "skipped": skipped, "failed": failed, "message": msg, "replaceable": replaceable})
+	writeOK(w, map[string]any{"imported": report.Imported, "skipped": report.Skipped, "failed": failed, "message": msg, "replaceable": report.Replaceable, "failures": failures})
 }
 
 // ---------- Background job (large sheets) ----------
@@ -956,66 +1631,56 @@ func (a *App) handleStartExcelImport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer f.Close()
-		rows, err := parseXlsx(f)
+		var warnings []string
+		parsed, parseFailures, err := parseXlsxLinksReport(f, &warnings, globalImportJob.isCancelled)
 		if err != nil {
 			globalImportJob.update(func(s *ExcelImportStatus) {
 				s.Running = false
-				s.Message = "解析失败：" + err.Error()
+				if errors.Is(err, errImportCancelled) {
+					s.Message = "已取消：导入 0 条"
+				} else {
+					s.Message = "解析失败：" + err.Error()
+				}
 				now := isoTime(time.Now())
 				s.FinishedAt = &now
 			})
 			return
 		}
 		globalImportJob.update(func(s *ExcelImportStatus) { s.Message = "解析完成，开始入库…" })
-		var warnings []string
-		parsed := make([]*parsedLink, 0, len(rows))
-		for i, row := range rows {
-			if globalImportJob.isCancelled() {
-				break
-			}
-			pl, err := mapXlsxRow(row, i+2, i+1, &warnings)
-			if err != nil {
-				globalImportJob.update(func(s *ExcelImportStatus) {
-					s.Running = false
-					s.Message = "解析失败：" + err.Error()
-					now := isoTime(time.Now())
-					s.FinishedAt = &now
-				})
-				return
-			}
-			if pl != nil {
-				parsed = append(parsed, pl)
-			}
-		}
 		// P3-7: the total is known once parsing finishes, so the progress
 		// bar can divide processed by it instead of showing 100% at once.
-		globalImportJob.update(func(s *ExcelImportStatus) { s.Total = len(parsed) })
-		imported, skipped, failed, replaceable := a.importParsedLinks(parsed, *libID, ImportManual,
+		globalImportJob.update(func(s *ExcelImportStatus) { s.Total = len(parsed) + len(parseFailures) })
+		report := a.importParsedLinksReport(parsed, *libID, ImportManual,
 			func(processed, imp, skip, fail int) {
 				globalImportJob.update(func(s *ExcelImportStatus) {
-					s.Processed = processed
+					s.Processed = processed + len(parseFailures)
 					s.Imported = imp
 					s.Skipped = skip
-					s.Failed = fail
-					s.Message = fmt.Sprintf("处理中… %d 条", processed)
+					s.Failed = fail + len(parseFailures)
+					s.Message = fmt.Sprintf("处理中… %d 条", s.Processed)
 				})
 			}, globalImportJob.isCancelled)
+		failed, failures := mergeImportFailures(parseFailures, report)
 		globalImportJob.update(func(s *ExcelImportStatus) {
 			s.Running = false
-			s.Imported = imported
-			s.Skipped = skipped
+			s.Imported = report.Imported
+			s.Skipped = report.Skipped
 			s.Failed = failed
-			s.Replaceable = replaceable
+			s.Replaceable = report.Replaceable
+			s.Failures = failures
 			// On cancel, don't overwrite processed count with total rows, or progress would show "all processed"
 			if !s.CancelRequested {
-				s.Processed = len(parsed)
+				s.Processed = len(parsed) + len(parseFailures)
 			}
 			now := isoTime(time.Now())
 			s.FinishedAt = &now
 			if s.CancelRequested {
-				s.Message = fmt.Sprintf("已取消：导入 %d 条", imported)
+				s.Message = fmt.Sprintf("已取消：导入 %d 条", report.Imported)
 			} else {
-				s.Message = fmt.Sprintf("完成：导入 %d 条，跳过 %d 条，失败 %d 条", imported, skipped, failed)
+				s.Message = fmt.Sprintf("完成：导入 %d 条，跳过 %d 条，失败 %d 条", report.Imported, report.Skipped, failed)
+				if len(failures) > 0 {
+					s.Message += "；失败原因：" + failures[0].Reason
+				}
 			}
 		})
 	}()
@@ -1054,11 +1719,28 @@ func excelSafe(v any) any {
 }
 
 // collectAllLinks fetches all links with pagination (shared by export and data packages).
+// It keeps its historical semantics — every undeleted, site-visible row,
+// pending submissions included — because the data-package export
+// (handleExportPackage) shares it and must not silently lose rows.
+// Ordinary exports use collectExportableLinks instead.
 func (a *App) collectAllLinks(limit int, libraryID *int) ([]LinkDto, error) {
+	return a.collectLinks(limit, libraryID, false)
+}
+
+// collectExportableLinks is collectAllLinks minus pending submissions
+// (SubmissionState = 1): an unreviewed submission is not a published link,
+// and exporting it into a re-importable sheet would let it bypass review
+// on the way back in.
+func (a *App) collectExportableLinks(limit int, libraryID *int) ([]LinkDto, error) {
+	return a.collectLinks(limit, libraryID, true)
+}
+
+func (a *App) collectLinks(limit int, libraryID *int, excludePending bool) ([]LinkDto, error) {
 	if limit <= 0 || limit > 200000 {
 		limit = 200000
 	}
 	var items []LinkDto
+	fetched := 0
 	for page := 1; len(items) < limit; page++ {
 		itemsPage, total, err := a.db.queryLinks(LinkQuery{
 			Page: page, PageSize: adminMaxPageSize, LibraryID: libraryID,
@@ -1066,8 +1748,16 @@ func (a *App) collectAllLinks(limit int, libraryID *int) ([]LinkDto, error) {
 		if err != nil {
 			return nil, err
 		}
-		items = append(items, itemsPage...)
-		if len(itemsPage) == 0 || len(itemsPage) < adminMaxPageSize || len(items) >= total {
+		fetched += len(itemsPage)
+		for _, it := range itemsPage {
+			if excludePending && it.SubmissionState == SubmissionPending {
+				continue
+			}
+			items = append(items, it)
+		}
+		// Termination tracks rows fetched, not rows kept: with pending
+		// rows filtered out, len(items) alone would page past the end.
+		if len(itemsPage) == 0 || len(itemsPage) < adminMaxPageSize || fetched >= total {
 			break
 		}
 	}
@@ -1122,7 +1812,7 @@ func (a *App) handleExportEnriched(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	items, err := a.collectAllLinks(queryInt(r, "limit", 200000), queryIntPtr(r, "libraryId"))
+	items, err := a.collectExportableLinks(queryInt(r, "limit", 200000), queryIntPtr(r, "libraryId"))
 	if err != nil {
 		writeInternalErr(w, err)
 		return

@@ -27,7 +27,7 @@ func TestMfaSetupIdempotent(t *testing.T) {
 
 	setup := func() (int, MfaSetupDto) {
 		t.Helper()
-		req := httptest.NewRequest("POST", "/api/auth/mfa/setup", nil)
+		req := httptest.NewRequest("POST", "/api/auth/mfa/setup", strings.NewReader(`{"password":"long-enough-123"}`))
 		req = req.WithContext(context.WithValue(req.Context(), claimsKey, &JWTClaims{UniqueName: "victim", Role: "Admin"}))
 		rec := httptest.NewRecorder()
 		a.handleMfaSetup(rec, req)
@@ -60,7 +60,7 @@ func TestMfaSetupIdempotent(t *testing.T) {
 	// The returned secret actually enrolls.
 	verify := func(code string) int {
 		t.Helper()
-		body := `{"code":` + strconv.Quote(code) + `}`
+		body := `{"code":` + strconv.Quote(code) + `,"password":"long-enough-123"}`
 		req := httptest.NewRequest("POST", "/api/auth/mfa/verify", strings.NewReader(body))
 		req = req.WithContext(context.WithValue(req.Context(), claimsKey, &JWTClaims{UniqueName: "victim", Role: "Admin"}))
 		rec := httptest.NewRecorder()
@@ -76,7 +76,7 @@ func TestMfaSetupIdempotent(t *testing.T) {
 func TestMfaSetupQRImage(t *testing.T) {
 	a := newTestApp(t)
 	insertTestUser(t, a, "victim", RoleAdmin)
-	req := httptest.NewRequest("POST", "/api/auth/mfa/setup", nil)
+	req := httptest.NewRequest("POST", "/api/auth/mfa/setup", strings.NewReader(`{"password":"long-enough-123"}`))
 	req = req.WithContext(context.WithValue(req.Context(), claimsKey, &JWTClaims{UniqueName: "victim", Role: "Admin"}))
 	rec := httptest.NewRecorder()
 	a.handleMfaSetup(rec, req)
@@ -129,7 +129,7 @@ func TestMfaSetupFreshAfterDisable(t *testing.T) {
 
 	setup := func() MfaSetupDto {
 		t.Helper()
-		req := httptest.NewRequest("POST", "/api/auth/mfa/setup", nil)
+		req := httptest.NewRequest("POST", "/api/auth/mfa/setup", strings.NewReader(`{"password":"long-enough-123"}`))
 		req = req.WithContext(context.WithValue(req.Context(), claimsKey, claims))
 		rec := httptest.NewRecorder()
 		a.handleMfaSetup(rec, req)
@@ -144,7 +144,7 @@ func TestMfaSetupFreshAfterDisable(t *testing.T) {
 	}
 	first := setup()
 	// Enable with a code from the first secret.
-	body := `{"code":` + strconv.Quote(computeTOTP(first.Secret, time.Now().Unix()/30)) + `}`
+	body := `{"code":` + strconv.Quote(computeTOTP(first.Secret, time.Now().Unix()/30)) + `,"password":"long-enough-123"}`
 	req := httptest.NewRequest("POST", "/api/auth/mfa/verify", strings.NewReader(body))
 	req = req.WithContext(context.WithValue(req.Context(), claimsKey, claims))
 	rec := httptest.NewRecorder()
@@ -180,7 +180,7 @@ func TestMfaSetupConcurrentFirstSetup(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			req := httptest.NewRequest("POST", "/api/auth/mfa/setup", nil)
+			req := httptest.NewRequest("POST", "/api/auth/mfa/setup", strings.NewReader(`{"password":"long-enough-123"}`))
 			req = req.WithContext(context.WithValue(req.Context(), claimsKey, &JWTClaims{UniqueName: "victim", Role: "Admin"}))
 			rec := httptest.NewRecorder()
 			a.handleMfaSetup(rec, req)
@@ -202,7 +202,7 @@ func TestMfaSetupConcurrentFirstSetup(t *testing.T) {
 			t.Fatalf("并发 setup 应返回同一密钥，实际 %q vs %q", secrets[0], secrets[i])
 		}
 	}
-	req := httptest.NewRequest("POST", "/api/auth/mfa/verify", strings.NewReader(`{"code":`+strconv.Quote(computeTOTP(secrets[0], time.Now().Unix()/30))+`}`))
+	req := httptest.NewRequest("POST", "/api/auth/mfa/verify", strings.NewReader(`{"code":`+strconv.Quote(computeTOTP(secrets[0], time.Now().Unix()/30))+`,"password":"long-enough-123"}`))
 	req = req.WithContext(context.WithValue(req.Context(), claimsKey, &JWTClaims{UniqueName: "victim", Role: "Admin"}))
 	rec := httptest.NewRecorder()
 	a.handleMfaVerify(rec, req)
@@ -235,15 +235,15 @@ func TestMfaSetupRegenerate(t *testing.T) {
 	}
 	verify := func(code string) int {
 		t.Helper()
-		req := httptest.NewRequest("POST", "/api/auth/mfa/verify", strings.NewReader(`{"code":`+strconv.Quote(code)+`}`))
+		req := httptest.NewRequest("POST", "/api/auth/mfa/verify", strings.NewReader(`{"code":`+strconv.Quote(code)+`,"password":"long-enough-123"}`))
 		req = req.WithContext(context.WithValue(req.Context(), claimsKey, claims))
 		rec := httptest.NewRecorder()
 		a.handleMfaVerify(rec, req)
 		return rec.Code
 	}
 
-	first := setup("")
-	second := setup(`{"regenerate":true}`)
+	first := setup(`{"password":"long-enough-123"}`)
+	second := setup(`{"regenerate":true,"password":"long-enough-123"}`)
 	if second.Secret == first.Secret {
 		t.Fatal("重新生成应返回新密钥")
 	}

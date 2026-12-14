@@ -104,6 +104,9 @@ type linkView struct {
 	// unreachable / timeout — the same 5-state set as checkFailedStatuses),
 	// so the public card greys out. The pill text keeps the per-status label
 	// for blocked ("受限"); the other dead statuses share the "已失效" pill.
+	// A browser-source failure never greys the card: the browser probe
+	// cannot read cross-origin status, so its failure is not evidence
+	// the link is dead — the status pill still shows neutrally.
 	IsDead bool
 }
 
@@ -175,7 +178,7 @@ func toLinkView(it LinkDto) linkView {
 		// check status instead.
 		CheckStatus:      it.CheckStatus,
 		CheckStatusLabel: it.CheckStatusLabel,
-		IsDead:           checkFailed(it.CheckStatus),
+		IsDead:           checkFailed(it.CheckStatus) && it.CheckSource != "browser",
 	}
 	// Show the primary URL and LinkUrls together, deduplicated
 	seen := map[string]bool{}
@@ -193,6 +196,42 @@ func toLinkView(it LinkDto) linkView {
 		v.PrimaryURL = v.AllURLs[0]
 	}
 	return v
+}
+
+// fillCheckSources loads CheckSource for one page of public items so
+// toLinkView can exclude browser-source failures from IsDead. A query
+// failure leaves sources empty (the pre-existing grey-out behaviour).
+func (a *App) fillCheckSources(items []LinkDto) {
+	if len(items) == 0 {
+		return
+	}
+	ids := make([]int, len(items))
+	for i, it := range items {
+		ids[i] = it.ID
+	}
+	sources := map[int]string{}
+	for _, chunk := range chunkInts(ids, maxINChunk) {
+		rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id", COALESCE("CheckSource",'') FROM "Links" WHERE "Id" IN (`+placeholders(len(chunk))+`)`), intsToArgs(chunk)...)
+		if err != nil {
+			a.logf("读取检测来源失败，前台置灰按服务端口径：%v", err)
+			return
+		}
+		for rows.Next() {
+			var id int
+			var source string
+			if err := rows.Scan(&id, &source); err == nil {
+				sources[id] = source
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			a.logf("读取检测来源失败，前台置灰按服务端口径：%v", err)
+			return
+		}
+	}
+	for i := range items {
+		items[i].CheckSource = sources[items[i].ID]
+	}
 }
 
 // handleWebIndex GET / — server-renders the search page; interactions use plain forms and
@@ -305,6 +344,11 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// The public query strips CheckSource (admin-only in the DTO), but
+	// IsDead needs it: a browser-source failure must not grey the
+	// card. Fill it server-side for this page only — it never reaches
+	// the template or any public JSON.
+	a.fillCheckSources(items)
 	for _, it := range items {
 		data.Items = append(data.Items, toLinkView(it))
 	}

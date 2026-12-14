@@ -14,6 +14,9 @@ import (
 //   POST /api/admin/link-icons/cancel     取消补图标
 
 // parseIDList accepts "ids=1,2,3" as well as repeated ids parameters.
+// The result is capped at iconLookupMax while parsing, so a query string
+// with a million ids cannot allocate an unbounded slice/map before the
+// lookup's own cap applies.
 func parseIDList(r *http.Request) []int {
 	seen := map[int]bool{}
 	var out []int
@@ -29,6 +32,9 @@ func parseIDList(r *http.Request) []int {
 			}
 			seen[id] = true
 			out = append(out, id)
+			if len(out) >= iconLookupMax {
+				return out
+			}
 		}
 	}
 	return out

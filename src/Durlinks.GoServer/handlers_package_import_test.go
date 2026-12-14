@@ -113,11 +113,12 @@ func newImportPackageRequest(t *testing.T, zipBytes []byte, username, role, pass
 }
 
 type importPackageResult struct {
-	Imported         int    `json:"imported"`
-	Skipped          int    `json:"skipped"`
-	Failed           int    `json:"failed"`
-	LibrariesCreated int    `json:"librariesCreated"`
-	Message          string `json:"message"`
+	Imported         int             `json:"imported"`
+	Skipped          int             `json:"skipped"`
+	Failed           int             `json:"failed"`
+	LibrariesCreated int             `json:"librariesCreated"`
+	Message          string          `json:"message"`
+	Failures         []ImportFailure `json:"failures"`
 }
 
 func callImportPackage(t *testing.T, a *App, req *http.Request) (int, importPackageResult, string) {
@@ -290,7 +291,10 @@ func TestImportPackageRestoreIsPerLibrary(t *testing.T) {
 	}
 }
 
-// Bad packages are all rejected with 400 and import nothing.
+// Bad packages are all rejected with 400 and import nothing. (A
+// libraries.json that fails validation is no longer a bad package: it
+// degrades to skip-creation + warning — see
+// TestDFixBackendCPackageLibrariesDegrade.)
 func TestImportPackageBadPackages(t *testing.T) {
 	a := newTestApp(t)
 	insertTestUser(t, a, "super2", RoleSuperAdmin)
@@ -311,13 +315,7 @@ func TestImportPackageBadPackages(t *testing.T) {
 		}),
 		"缺少 links.xlsx": makePackageZip(t, map[string][]byte{"libraries.json": []byte(`[]`)}),
 		"损坏的 zip":       []byte("not a zip at all"),
-		"libraries.json 损坏": makePackageZip(t, map[string][]byte{
-			"links.xlsx": packageLinksXLSX(t, a), "libraries.json": []byte(`{bad json`),
-		}),
-		"库名为空": makePackageZip(t, map[string][]byte{
-			"links.xlsx": packageLinksXLSX(t, a), "libraries.json": []byte(`[{"name":""}]`),
-		}),
-		"空包": good[:0],
+		"空包":            good[:0],
 	}
 	for name, zb := range cases {
 		req := newImportPackageRequest(t, zb, "super2", "SuperAdmin", "long-enough-123", "")

@@ -3,8 +3,9 @@
 The test server runs `durlinks-demo.service` — a statically linked single binary with all frontend templates, CSS, JS and import templates `go:embed`-ed into the binary. **Replacing one file + restarting the service** is all it takes: no static asset uploads, no Node or any other runtime.
 
 > This document records no host addresses, domains or passwords. Connection details live in a
-> `secrets.env` file (`SERVER_HOST` / `SERVER_SSH_PORT` / `SERVER_USER` / `SERVER_PASSWORD`);
-> it is git-ignored and may live **outside the repo** — pass its path with `--env-file`.
+> `secrets.env` file (`SERVER_HOST` / `SERVER_SSH_PORT` / `SERVER_USER` / `SERVER_PASSWORD`,
+> plus the SSH trust anchor below); it is git-ignored and may live **outside the repo** — pass
+> its path with `--env-file`.
 > In this workspace it is the "服务器信息.txt" file next to the GitHub key material, not a
 > file inside the repository, so do not expect `./secrets.env` to exist.
 
@@ -28,6 +29,33 @@ project whose unit is `durlinks.service`, and the two must never be confused:
   standalone install (`/opt/durlinks`, user `durlinks`); they are **not** used for the demo
   host. The demo host only ever gets `/opt/durlinks-demo/durlinks-server` replaced.
 - The unit name `durlinks-go` appears in older notes; it no longer exists — ignore it.
+
+## SSH trust anchor (required)
+
+The deploy scripts never trust a host key silently (no `AutoAddPolicy`). Every SSH connection
+needs a trust anchor, one of:
+
+- `SERVER_HOST_KEY_SHA256=SHA256:<base64>` in `secrets.env` — the pinned host-key fingerprint
+  (server console: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), or `--host-key-sha256`; or
+- a `known_hosts` entry for the server (`~/.ssh/known_hosts` by default; point elsewhere with
+  `SERVER_KNOWN_HOSTS` in `secrets.env` or `--known-hosts`).
+
+Without one, the scripts refuse to connect and print the first-trust steps (verify the
+fingerprint out of band, `mkdir -p ~/.ssh && chmod 700 ~/.ssh`, `ssh-keyscan -t ed25519 ...`,
+compare with `ssh-keygen -lf`). A changed host key is a separate, louder refusal: verify out of
+band before deleting the old entry with `ssh-keygen -R` — it may be a man-in-the-middle.
+
+Source priority for every connection setting (host / user / port / password / pin /
+known_hosts) is **CLI flag > env file > process environment**: an explicit `--env-file` is
+authoritative, so a residual `SERVER_PASSWORD` / `SERVER_HOST_KEY_SHA256` in the shell can
+never override the file (it only fills keys the file lacks). A whitespace-only pin or
+known_hosts value from any source is a configuration error, not "unset". `--password` on the
+command line is refused; the password lives in the env file or the environment only.
+
+`deploy/go/deploy-demo.sh` checks the anchor (`remote_deploy.py --preflight-host-key`) before
+its gofmt/vet/test gate, so a missing pin/entry fails in seconds. It passes `--host` /
+`--ssh-port` / `--user` / `--key-file` / `--known-hosts` / `--host-key-sha256` through to both
+Python scripts.
 
 ## Server layout
 

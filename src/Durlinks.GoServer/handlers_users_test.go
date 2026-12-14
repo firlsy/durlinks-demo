@@ -317,8 +317,10 @@ func TestSetUserDisabledGuards(t *testing.T) {
 	if dis {
 		t.Fatal("启用后 Disabled 应为 false")
 	}
-	if ver != verBefore {
-		t.Fatalf("启用不应动 TokenVersion，实际 %d -> %d", verBefore, ver)
+	// D-round: enabling bumps TokenVersion too, so a token minted before
+	// the suspension cannot revive after re-enable.
+	if ver != verBefore+1 {
+		t.Fatalf("启用后 TokenVersion 应 +1（旧令牌不复活），实际 %d -> %d", verBefore, ver)
 	}
 	if code := do("admin", victimID, false); code != http.StatusBadRequest {
 		t.Fatalf("重复启用应返回 400，实际 %d", code)

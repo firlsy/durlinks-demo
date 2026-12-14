@@ -433,9 +433,13 @@ func iconBytesAreImage(body []byte, contentType string) bool {
 
 // saveLinkIcon writes the icon for one row. The UPDATE is keyed on the row's URL:
 // if the URL was rewritten while the icon was being fetched, this answer belongs
-// to a page that is no longer on the row and must be dropped.
+// to a page that is no longer on the row and must be dropped. The row must also
+// still be a published link at write time: a row deleted or turned into a
+// pending submission while the fetch was in flight must not collect an icon
+// (pending rows never get icon resolution — see iconCandidates — and a
+// deleted row's icon would resurrect with it if it were ever restored).
 func (a *App) saveLinkIcon(linkID int, storedURL, iconURL string) {
-	if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Links" SET "IconUrl" = ?, "IconAt" = ? WHERE "Id" = ? AND "Url" = ?`),
+	if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Links" SET "IconUrl" = ?, "IconAt" = ? WHERE "Id" = ? AND "Url" = ? AND "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1`),
 		iconURL, a.db.now(), linkID, storedURL); err != nil {
 		a.logf("保存站点图标失败（#%d）：%v", linkID, err)
 	}
@@ -556,7 +560,9 @@ func (a *App) iconCandidates(ids []int, scope string, limit int, excludeHidden b
 	if limit <= 0 || limit > iconMaxPerRun {
 		limit = iconMaxPerRun
 	}
-	condition := `"IsDeleted" = ` + a.db.False() + ` AND COALESCE("IconUrl", '') = ''`
+	// Pending-review submissions never get icon resolution (explicit
+	// selection included): their rows are not published links yet.
+	condition := `"IsDeleted" = ` + a.db.False() + ` AND "SubmissionState" <> 1 AND COALESCE("IconUrl", '') = ''`
 	if excludeHidden {
 		condition += ` AND ` + a.db.siteVisibleLinkCond(`"Links"`)
 	}
@@ -566,12 +572,26 @@ func (a *App) iconCandidates(ids []int, scope string, limit int, excludeHidden b
 		if len(ids) == 0 {
 			return nil, errors.New("请先勾选要补图标的链接")
 		}
-		if len(ids) > limit {
-			ids = ids[:limit]
-		}
+		// Dedup and cap BEFORE building the IN list: limit ≤ iconMaxPerRun
+		// (400) keeps placeholders under maxINChunk, and duplicates or
+		// invalid ids must not eat the budget of real selections.
+		seenIDs := make(map[int]bool, len(ids))
+		unique := make([]int, 0, min(len(ids), limit))
 		for _, id := range ids {
-			args = append(args, id)
+			if id <= 0 || seenIDs[id] {
+				continue
+			}
+			seenIDs[id] = true
+			unique = append(unique, id)
+			if len(unique) >= limit {
+				break
+			}
 		}
+		ids = unique
+		if len(ids) == 0 {
+			return nil, errors.New("请先勾选要补图标的链接")
+		}
+		args = append(args, intsToArgs(ids)...)
 		condition += ` AND "Id" IN (` + placeholders(len(ids)) + `)`
 		// Explicit selection keeps the user's own order instead of the retry order.
 		order = ` ORDER BY "SortOrder", "Id"` + fmt.Sprintf(` LIMIT %d`, limit)
@@ -605,10 +625,18 @@ func (a *App) startIconRun(targets []iconTarget, scope string) bool {
 // queue every batch after the first was silently dropped. Queued targets
 // are drained by the finishing run, one iconMaxPerRun batch at a time.
 // iconPendingIDs dedups by link id, so the same row is never queued twice.
+// iconPendingMax bounds the queue: imports can flush 500 rows at a time
+// for as long as a run lasts, and an unbounded queue would retain every
+// target (and its URL string) until the run drains. Overflow targets are
+// dropped — their rows keep the placeholder and the next manual 补图标
+// run picks them up — and counted so callers can log the loss.
+const iconPendingMax = 20000
+
 var (
-	iconPendingMu  sync.Mutex
-	iconPending    []iconTarget
-	iconPendingIDs = map[int]bool{}
+	iconPendingMu      sync.Mutex
+	iconPending        []iconTarget
+	iconPendingIDs     = map[int]bool{}
+	iconPendingDropped int // cumulative overflow drops, for logging/tests
 )
 
 func iconPendingLen() int {
@@ -617,16 +645,31 @@ func iconPendingLen() int {
 	return len(iconPending)
 }
 
-func enqueueIcons(targets []iconTarget) {
+// enqueueIcons queues targets up to iconPendingMax and returns how many
+// were dropped for overflow (duplicates are not drops). Callers log the
+// dropped count so a saturated queue is visible instead of silent.
+func enqueueIcons(targets []iconTarget) (dropped int) {
 	iconPendingMu.Lock()
 	defer iconPendingMu.Unlock()
 	for _, t := range targets {
 		if iconPendingIDs[t.ID] {
 			continue
 		}
+		if len(iconPending) >= iconPendingMax {
+			dropped++
+			iconPendingDropped++
+			continue
+		}
 		iconPendingIDs[t.ID] = true
 		iconPending = append(iconPending, t)
 	}
+	return dropped
+}
+
+func iconPendingDroppedCount() int {
+	iconPendingMu.Lock()
+	defer iconPendingMu.Unlock()
+	return iconPendingDropped
 }
 
 func dequeueIcons(limit int) []iconTarget {
@@ -665,8 +708,12 @@ func (a *App) startIconsForIDs(ids []int) {
 			continue
 		}
 		if !a.startIconRun(targets, "import") {
-			enqueueIcons(targets)
-			a.logf("补图标任务进行中，%d 条已排队", len(targets))
+			dropped := enqueueIcons(targets)
+			if dropped > 0 {
+				a.logf("补图标任务进行中，%d 条已排队，%d 条因队列已满（上限 %d）被丢弃，可稍后手动补图标", len(targets)-dropped, dropped, iconPendingMax)
+			} else {
+				a.logf("补图标任务进行中，%d 条已排队", len(targets))
+			}
 		}
 	}
 }
@@ -736,7 +783,9 @@ func (a *App) runIconJob(targets []iconTarget, scope string) {
 		if err != nil {
 			a.logf("排队补图标复筛失败：%v", err)
 		} else if len(fresh) > 0 && !a.startIconRun(fresh, "import") {
-			enqueueIcons(fresh)
+			if dropped := enqueueIcons(fresh); dropped > 0 {
+				a.logf("排队补图标重新入队时丢弃 %d 条（队列已满，上限 %d）", dropped, iconPendingMax)
+			}
 		}
 	}
 }
@@ -760,7 +809,7 @@ func (a *App) linkIconsByIDs(ids []int) ([]iconLookupDto, error) {
 	if len(ids) > iconLookupMax {
 		ids = ids[:iconLookupMax]
 	}
-	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id", COALESCE("IconUrl", '') FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (`+placeholders(len(ids))+`)`), intsToArgs(ids)...)
+	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id", COALESCE("IconUrl", '') FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (`+placeholders(len(ids))+`)`), intsToArgs(ids)...)
 	if err != nil {
 		return nil, err
 	}

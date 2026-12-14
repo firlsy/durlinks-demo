@@ -586,6 +586,15 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
+	// The library whitelist check above ran outside the transaction: a
+	// library site-hidden (or taken off the web channel) between that
+	// check and the insert must not receive the submission. The
+	// per-IP advisory lock below is taken first so same-IP submissions
+	// serialize before either holds the library row lock — taking the
+	// row lock first could deadlock two same-IP requests (one holding
+	// the row and waiting for the advisory lock, the other holding the
+	// advisory lock and waiting for the row). The locked re-check
+	// itself runs right after the count gate, before any write.
 	// Whitelist is exempt from the hourly count limit (trusted users); blacklist was blocked above.
 	// Counting and INSERT share one transaction: SQLite serializes transactions on a single
 	// connection; PostgreSQL serializes per-IP via pg_advisory_xact_lock, preventing concurrent
@@ -607,6 +616,29 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusTooManyRequests, "同一个 IP 每小时最多提交 10 次，请稍后再试")
 			return
 		}
+	}
+
+	// Global lock order (Links, LinkTags, then the library row), then
+	// the locked visibility re-check: hidden/deleted/off-web target
+	// rejects the whole batch with 400 and nothing is written.
+	if err := a.lockLinkWriteOrder(tx); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	if ok, err := a.db.lockVisibleLibraryQ(tx, libID); err != nil {
+		writeInternalErr(w, err)
+		return
+	} else if !ok {
+		writeErr(w, http.StatusBadRequest, "发布库不存在")
+		return
+	}
+	var visibleOnWeb any
+	if err := tx.QueryRow(a.db.Rebind(`SELECT "VisibleOnWeb" FROM "PublishLibraries" WHERE "Id" = ?`), libID).Scan(&visibleOnWeb); err != nil {
+		writeInternalErr(w, err)
+		return
+	} else if !scanBool(visibleOnWeb) {
+		writeErr(w, http.StatusBadRequest, "发布库不存在")
+		return
 	}
 
 	// Deduplicate inside the transaction: the previous check ran before Begin, so two

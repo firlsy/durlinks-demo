@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -360,7 +361,10 @@ func randomToken() string {
 func (c *CaptchaStore) Generate(ticket string) (string, string) {
 	c.cleanupIfNeeded()
 	id := ticket
-	if strings.TrimSpace(id) == "" {
+	// The ticket comes from a client cookie: cap its length so a huge
+	// cookie value cannot become a huge map key, and never trust it as
+	// an identifier beyond this store.
+	if strings.TrimSpace(id) == "" || len(id) > 64 {
 		id = randomToken()
 	}
 	code := make([]byte, 4)
@@ -368,6 +372,15 @@ func (c *CaptchaStore) Generate(ticket string) (string, string) {
 		code[i] = c.chars[randomInt(len(c.chars))]
 	}
 	c.mu.Lock()
+	// Hard bound at insert time, not just in the 60s GC: within one GC
+	// interval an attacker rotating tickets could otherwise grow the map
+	// without limit. Evict by createdAt, oldest first, down to half the
+	// cap — map iteration order is random, so the previous loop could
+	// evict a captcha minted a second ago (the user is still typing it)
+	// while keeping near-expired ones.
+	if _, exists := c.store[id]; !exists && len(c.store) >= c.maxSize {
+		c.evictOldestLocked(c.maxSize / 2)
+	}
 	c.store[id] = captchaEntry{code: string(code), createdAt: time.Now().Unix()}
 	c.mu.Unlock()
 
@@ -479,14 +492,32 @@ func (c *CaptchaStore) cleanupIfNeeded() {
 		}
 	}
 	if len(c.store) > c.maxSize {
-		// Blunt approach: when over the cap, clear half the entries (same as the original).
-		i := 0
-		for k := range c.store {
-			delete(c.store, k)
-			i++
-			if i >= c.maxSize/2 {
-				break
-			}
+		c.evictOldestLocked(c.maxSize / 2)
+	}
+}
+
+// evictOldestLocked deletes entries oldest-first (by createdAt, key as a
+// deterministic tie-break for entries minted within the same second) until
+// at most target entries remain. Caller holds c.mu. The newest entries —
+// the ones users are about to submit — always survive.
+func (c *CaptchaStore) evictOldestLocked(target int) {
+	if len(c.store) <= target {
+		return
+	}
+	keys := make([]string, 0, len(c.store))
+	for k := range c.store {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if c.store[keys[i]].createdAt != c.store[keys[j]].createdAt {
+			return c.store[keys[i]].createdAt < c.store[keys[j]].createdAt
 		}
+		return keys[i] < keys[j]
+	})
+	for _, k := range keys {
+		if len(c.store) <= target {
+			break
+		}
+		delete(c.store, k)
 	}
 }

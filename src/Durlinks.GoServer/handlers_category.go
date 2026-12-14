@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -50,11 +51,14 @@ type dbQuerier interface {
 	QueryRow(query string, args ...any) *sql.Row
 }
 
-// renameMultiValue atomically replaces old with new inside multi-value fields,
-// splitting and reassembling row by row to avoid clobbering other values in the same string.
+// renameMultiValue atomically replaces old with new inside multi-value
+// fields. Atoms match under sameCategoryName (trim + EqualFold), so
+// case/padding variants migrate with the dictionary entry instead of
+// surviving as a second spelling; duplicate atoms the rename creates
+// collapse to one. Full column scan on purpose: a LIKE probe for the
+// exact spelling cannot see variant atoms.
 func (a *App) renameMultiValue(q dbQuerier, col, old, new string) error {
-	rows, err := q.Query(a.db.Rebind(`SELECT "Id", "`+col+`" FROM "Links" WHERE `+
-		a.db.concat(`','`, `"`+col+`"`, `','`)+` `+a.db.likeOp()+` ? ESCAPE '\'`), "%,"+escapeLike(old)+",%")
+	rows, err := q.Query(`SELECT "Id", "` + col + `" FROM "Links"`)
 	if err != nil {
 		return err
 	}
@@ -75,14 +79,18 @@ func (a *App) renameMultiValue(q dbQuerier, col, old, new string) error {
 		}
 		parts := splitMultiValue(v.String)
 		changed := false
-		for i, p := range parts {
-			if p == old {
-				parts[i] = new
+		var out []string
+		for _, part := range parts {
+			if sameCategoryName(part, old) {
+				part = new
 				changed = true
+			}
+			if !containsFold(out, part) {
+				out = append(out, part)
 			}
 		}
 		if changed {
-			updates = append(updates, update{id, joinMultiValue(parts)})
+			updates = append(updates, update{id, joinMultiValue(out)})
 		}
 	}
 	rows.Close()
@@ -222,32 +230,48 @@ func (a *App) categoryExistsQ(q dbQuerier, kind, name string) bool {
 // comparison is done in Go). `exclude` skips one exact name (the item being
 // renamed). Returns the conflicting name, or "" when there is none.
 func (a *App) categoryFoldConflict(kind, name, exclude string) (string, bool) {
+	return a.categoryFoldConflictQ(a.db.sql, kind, name, exclude)
+}
+
+// categoryFoldConflictQ is the transaction-aware form: rename/create
+// check inside the write transaction (under the category lock), so a
+// concurrent create cannot slip a fold-duplicate between check and
+// write. exclude is an exact spelling to skip; excludeID (0 = none)
+// skips by row, which also covers a padded stored spelling.
+func (a *App) categoryFoldConflictQ(q dbQuerier, kind, name, exclude string) (string, bool) {
+	return a.categoryFoldConflictIDQ(q, kind, name, exclude, 0)
+}
+
+func (a *App) categoryFoldConflictIDQ(q dbQuerier, kind, name, exclude string, excludeID int) (string, bool) {
 	k, ok := categoryKinds[strings.ToLower(kind)]
 	if !ok {
 		return "", false
 	}
-	rows, err := a.db.sql.Query(`SELECT "Name" FROM "` + k.table + `"`)
+	rows, err := q.Query(`SELECT "Id", "Name" FROM "` + k.table + `"`)
 	if err != nil {
 		return "", false
 	}
 	defer rows.Close()
 	for rows.Next() {
+		var id int
 		var n string
-		if err := rows.Scan(&n); err != nil {
+		if err := rows.Scan(&id, &n); err != nil {
 			continue
 		}
-		if n != exclude && strings.EqualFold(n, name) {
+		if id != excludeID && n != exclude && sameCategoryName(n, name) {
 			return n, true
 		}
 	}
 	return "", false
 }
 
-// findFoldEntry returns the id and name of the dictionary entry that differs
-// from name only by case (strings.EqualFold — SQLite LOWER only folds ASCII,
-// so the comparison is done in Go). excludeID skips one row (0 = no
-// exclusion). Returns id 0 when there is no such entry. The table name comes
-// from internal constants only and is never user input.
+// findFoldEntry returns the id and name of the dictionary entry that is
+// the same category name as name under sameCategoryName (trim +
+// EqualFold — SQLite LOWER only folds ASCII, so the comparison is done
+// in Go; a padded legacy row " Web " is the same item as "web").
+// excludeID skips one row (0 = no exclusion). Returns id 0 when there
+// is no such entry. The table name comes from internal constants only
+// and is never user input.
 func findFoldEntry(q dbQuerier, table, name string, excludeID int) (int, string, error) {
 	rows, err := q.Query(`SELECT "Id", "Name" FROM "` + table + `"`)
 	if err != nil {
@@ -260,22 +284,23 @@ func findFoldEntry(q dbQuerier, table, name string, excludeID int) (int, string,
 		if err := rows.Scan(&id, &n); err != nil {
 			continue
 		}
-		if id != excludeID && strings.EqualFold(n, name) {
+		if id != excludeID && sameCategoryName(n, name) {
 			return id, n, nil
 		}
 	}
 	return 0, "", rows.Err()
 }
 
-// containsFold reports whether list already holds v under strings.EqualFold.
-// It is the in-memory counterpart of findFoldEntry: the same "same name
-// ignoring case" rule, so in-memory dedup and DB lookups cannot disagree on
-// non-ASCII folding the way a strings.ToLower map key would (e.g. U+0130:
-// ToLower("İ") = "i" while EqualFold("İ", "i") is false, so a ToLower key
-// would merge two names EqualFold keeps apart).
+// containsFold reports whether list already holds v under
+// sameCategoryName (trim + EqualFold). It is the in-memory counterpart
+// of findFoldEntry: the same identity rule, so in-memory dedup and DB
+// lookups cannot disagree on padding or on non-ASCII folding the way a
+// strings.ToLower map key would (e.g. U+0130: ToLower("İ") = "i" while
+// EqualFold("İ", "i") is false, so a ToLower key would merge two names
+// EqualFold keeps apart).
 func containsFold(list []string, v string) bool {
 	for _, s := range list {
-		if strings.EqualFold(s, v) {
+		if sameCategoryName(s, v) {
 			return true
 		}
 	}
@@ -300,11 +325,25 @@ func (a *App) handleCreateCategory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "名称不能为空、不能超过 200 个字符，也不能包含英文逗号")
 		return
 	}
-	if clash, found := a.categoryFoldConflict(kind, name, ""); found {
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	defer tx.Rollback()
+	if err := a.lockCategoryWriteTx(tx, k); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	if clash, found := a.categoryFoldConflictQ(tx, kind, name, ""); found {
 		writeErr(w, http.StatusConflict, "已存在仅大小写不同的名称「"+clash+"」")
 		return
 	}
-	if _, err := a.db.sql.Exec(a.db.Rebind(`INSERT INTO "`+k.table+`" ("Name") VALUES (?)`), name); err != nil {
+	if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "`+k.table+`" ("Name") VALUES (?)`), name); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		writeInternalErr(w, err)
 		return
 	}
@@ -334,40 +373,91 @@ func (a *App) handleRenameCategory(w http.ResponseWriter, r *http.Request) {
 		writeOK(w, map[string]string{"name": newName})
 		return
 	}
-	if clash, found := a.categoryFoldConflict(kind, newName, oldName); found {
-		writeErr(w, http.StatusConflict, "已存在仅大小写不同的名称「"+clash+"」，请用合并功能处理")
-		return
-	}
-
 	tx, err := a.db.sql.Begin()
 	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
 	defer tx.Rollback()
-
-	res, err := tx.Exec(a.db.Rebind(`UPDATE "`+k.table+`" SET "Name" = ? WHERE "Name" = ?`), newName, oldName)
+	if err := a.lockCategoryWriteTx(tx, k); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	// Resolve the stored spelling: renaming "web" renames the "Web"
+	// dictionary row (and every variant atom on links), it does not 404
+	// or leave the variant behind.
+	variants, err := dictVariantEntries(tx, k.table, oldName)
 	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if len(variants) == 0 {
 		writeErr(w, http.StatusNotFound, "项目不存在")
 		return
 	}
-	if k.linkCol != "" {
-		if isMultiValueCol(k.linkCol) {
-			// Multi-value field: split and replace atomically, so combined values like "音乐,电影" aren't missed
-			if err := a.renameMultiValue(tx, k.linkCol, oldName, newName); err != nil {
+	// A fold-equal entry that is not a variant of the renamed item is a
+	// different item: merge first. Variants of the item itself are
+	// retired below, including one already carrying the exact target
+	// spelling (case-only rename "Web" -> "web" with both rows present:
+	// updating the first variant to "web" would hit the unique index).
+	if clash, found := a.categoryFoldConflictQ(tx, kind, newName, ""); found && !sameCategoryName(clash, oldName) {
+		writeErr(w, http.StatusConflict, "已存在仅大小写不同的名称「"+clash+"」，请用合并功能处理")
+		return
+	}
+	// Keeper: the row already carrying the exact target spelling when
+	// one exists (it needs no rename), otherwise the first variant.
+	keeper := variants[0]
+	for _, v := range variants {
+		if v.name == newName {
+			keeper = v
+			break
+		}
+	}
+	// Retire every other variant BEFORE renaming the keeper, so the
+	// rename can never collide with a variant row on the unique index.
+	for _, variant := range variants {
+		if variant.id == keeper.id {
+			continue
+		}
+		if kind == "tag" {
+			// Associations move to the keeper row before it goes.
+			if _, err := a.mergeTagSet(tx, variant.name, keeper.name); err != nil {
 				writeInternalErr(w, err)
 				return
 			}
-		} else {
-			// Single-value field (LinkType): exact replacement
-			if _, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "`+k.linkCol+`" = ? WHERE "`+k.linkCol+`" = ?`), newName, oldName); err != nil {
-				writeInternalErr(w, err)
-				return
-			}
+		}
+		if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "`+k.table+`" WHERE "Id" = ?`), variant.id); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+	}
+	if keeper.name != newName {
+		res, err := tx.Exec(a.db.Rebind(`UPDATE "`+k.table+`" SET "Name" = ? WHERE "Id" = ?`), newName, keeper.id)
+		if err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			writeErr(w, http.StatusNotFound, "项目不存在")
+			return
+		}
+	}
+	if kind == "tag" {
+		// Pending snapshots follow the rename, or approval recreates
+		// the old tag.
+		if _, err := a.rewritePendingTags(tx, oldName, newName, false); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+	} else if isMultiValueCol(k.linkCol) {
+		if err := a.renameMultiValue(tx, k.linkCol, oldName, newName); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+	} else {
+		if _, err := a.mergeSingleValueSet(tx, k.linkCol, oldName, newName); err != nil {
+			writeInternalErr(w, err)
+			return
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -377,28 +467,14 @@ func (a *App) handleRenameCategory(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]string{"name": newName})
 }
 
-// lockCategoryDeleteTx serializes a category deletion against concurrent
-// link writes: PostgreSQL takes SHARE ROW EXCLUSIVE table locks (blocks
-// INSERT/UPDATE/DELETE on those tables, allows reads) in a fixed order —
-// Links, then LinkTags, then the dictionary — so the usage count and the
-// DELETE in the same transaction see one state. SQLite needs no statement:
-// its single pooled connection means the open transaction already excludes
-// every other writer in this process.
+// lockCategoryDeleteTx is the deletion entry to the global category
+// lock order (Links, then LinkTags, then the dictionary — see
+// lockCategoryWriteTx). Deletion used to lock in this order while
+// rename/merge took no table locks and wrote the dictionary first,
+// which could deadlock against a concurrent link create on PostgreSQL;
+// now every category write path takes the same locks first.
 func (a *App) lockCategoryDeleteTx(tx *sql.Tx, kind string, k categoryKind) error {
-	if !a.db.pg {
-		return nil
-	}
-	tables := []string{"Links"}
-	if kind == "tag" {
-		tables = append(tables, "LinkTags")
-	}
-	tables = append(tables, k.table)
-	for _, table := range tables {
-		if _, err := tx.Exec(`LOCK TABLE "` + table + `" IN SHARE ROW EXCLUSIVE MODE`); err != nil {
-			return err
-		}
-	}
-	return nil
+	return a.lockCategoryWriteTx(tx, k)
 }
 
 // handleDeleteCategory DELETE /api/admin/categories/{kind}?name=[&force=1]
@@ -680,6 +756,10 @@ func (a *App) handleNormalizeTags(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	if err := a.lockCategoryWriteTx(tx, categoryKinds["tag"]); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
 
 	rows, err := tx.Query(`SELECT "Id", "Name" FROM "Tags" ORDER BY "Id"`)
 	if err != nil {
@@ -710,6 +790,12 @@ func (a *App) handleNormalizeTags(w http.ResponseWriter, r *http.Request) {
 	for _, t := range tags {
 		norm := normalizeExistingTag(t.name)
 		if norm == "" {
+			// Noise tags leave pending snapshots too, or approval
+			// recreates them.
+			if _, err := a.rewritePendingTags(tx, t.name, "", true); err != nil {
+				writeInternalErr(w, err)
+				return
+			}
 			if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "LinkTags" WHERE "TagId" = ?`), t.id); err != nil {
 				writeInternalErr(w, err)
 				return
@@ -734,6 +820,10 @@ func (a *App) handleNormalizeTags(w http.ResponseWriter, r *http.Request) {
 		}
 		if targetID == 0 {
 			if _, err := tx.Exec(a.db.Rebind(`UPDATE "Tags" SET "Name" = ? WHERE "Id" = ?`), norm, t.id); err != nil {
+				writeInternalErr(w, err)
+				return
+			}
+			if _, err := a.rewritePendingTags(tx, t.name, norm, false); err != nil {
 				writeInternalErr(w, err)
 				return
 			}
@@ -779,11 +869,91 @@ func (a *App) handleNormalizeTags(w http.ResponseWriter, r *http.Request) {
 			writeInternalErr(w, err)
 			return
 		}
+		var targetName string
+		if err := tx.QueryRow(a.db.Rebind(`SELECT "Name" FROM "Tags" WHERE "Id" = ?`), targetID).Scan(&targetName); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
 		if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "Tags" WHERE "Id" = ?`), t.id); err != nil {
 			writeInternalErr(w, err)
 			return
 		}
+		if _, err := a.rewritePendingTags(tx, t.name, targetName, false); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
 		merged++
+	}
+
+	// Snapshot-only tags: a pending submission can carry noise or
+	// synonym tags that never reached the dictionary, so the loop
+	// above never saw them — approving later would recreate them
+	// verbatim. Normalize every distinct raw snapshot entry the same
+	// way (noise dropped, synonym converged to the dictionary
+	// spelling when one exists, otherwise to the canonical name the
+	// approval will create).
+	snapRows, err := tx.Query(a.db.Rebind(`SELECT COALESCE("PendingTags", '') FROM "Links"
+		WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" = ? AND COALESCE("PendingTags", '') <> ''`), SubmissionPending)
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	snapSeen := map[string]bool{}
+	var snapTags []string
+	for snapRows.Next() {
+		var raw string
+		if err := snapRows.Scan(&raw); err != nil {
+			snapRows.Close()
+			writeInternalErr(w, err)
+			return
+		}
+		var tags []string
+		if json.Unmarshal([]byte(raw), &tags) != nil {
+			continue
+		}
+		for _, tag := range tags {
+			if !snapSeen[tag] {
+				snapSeen[tag] = true
+				snapTags = append(snapTags, tag)
+			}
+		}
+	}
+	snapRows.Close()
+	if err := snapRows.Err(); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	for _, rawTag := range snapTags {
+		norm := normalizeExistingTag(rawTag)
+		if norm == rawTag {
+			continue
+		}
+		if norm == "" {
+			if _, err := a.rewritePendingTags(tx, rawTag, "", true); err != nil {
+				writeInternalErr(w, err)
+				return
+			}
+			removed++
+			continue
+		}
+		targetID, targetName, err := findFoldEntry(tx, "Tags", norm, 0)
+		if err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		if targetID != 0 {
+			if _, err := a.rewritePendingTags(tx, rawTag, targetName, false); err != nil {
+				writeInternalErr(w, err)
+				return
+			}
+			merged++
+		} else {
+			if _, err := a.rewritePendingTags(tx, rawTag, norm, false); err != nil {
+				writeInternalErr(w, err)
+				return
+			}
+			renamed++
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -839,11 +1009,13 @@ func (a *App) handleMergeCategory(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "被合并项和保留项不能相同")
 			return
 		}
-		if _, dup := seen[name]; dup {
+		// Fold-equal sources are the same item: merging both would
+		// delete it on the first pass and fail the second.
+		if _, dup := seen[foldKey(name)]; dup {
 			writeErr(w, http.StatusBadRequest, "被合并项不能重复")
 			return
 		}
-		seen[name] = struct{}{}
+		seen[foldKey(name)] = struct{}{}
 		sources = append(sources, name)
 	}
 	if len(sources) > maxMergeSources {
@@ -856,40 +1028,116 @@ func (a *App) handleMergeCategory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	// Existence is checked inside the transaction: between a pre-transaction
-	// check and the merge, a concurrent request could delete a source, and
-	// the merge would then silently report moved: 0 (or 500 for tags).
-	for _, s := range sources {
-		if !a.categoryExistsQ(tx, kind, s) {
-			writeErr(w, http.StatusNotFound, "被合并项「"+s+"」不存在")
-			return
-		}
+	k := categoryKinds[kind]
+	if err := a.lockCategoryWriteTx(tx, k); err != nil {
+		writeInternalErr(w, err)
+		return
 	}
-	if !a.categoryExistsQ(tx, kind, to) {
+	// Existence and spelling resolution happen inside the transaction
+	// under the category lock: a concurrent delete/rename cannot slip
+	// between check and merge, and naming a variant spelling ("web" for
+	// the stored "Web") merges that item instead of 404ing.
+	toVariants, err := dictVariantEntries(tx, k.table, to)
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	if len(toVariants) == 0 {
 		writeErr(w, http.StatusNotFound, "保留项不存在")
 		return
 	}
+	// Prefer the exact spelling the caller named when it exists;
+	// otherwise the first stored variant is the keeper row.
+	keeper := toVariants[0]
+	for _, v := range toVariants {
+		if v.name == to {
+			keeper = v
+			break
+		}
+	}
+	to = keeper.name
 	details := make([]CategoryCaseMergeDetail, 0, len(sources))
-	movedTotal := 0
-	for _, s := range sources {
-		moved, err := a.mergeCategoryTx(tx, kind, s, to)
+	movedUnion := map[int]bool{}
+	for _, src := range sources {
+		variants, err := dictVariantEntries(tx, k.table, src)
 		if err != nil {
 			writeInternalErr(w, err)
 			return
 		}
-		movedTotal += moved
-		details = append(details, CategoryCaseMergeDetail{From: s, To: to, Moved: moved})
+		if len(variants) == 0 {
+			writeErr(w, http.StatusNotFound, "被合并项「"+src+"」不存在")
+			return
+		}
+		// Merging a case/padding variant into the keeper is the point
+		// of the tool; only merging the keeper row into itself (no
+		// other variant to retire) is rejected.
+		onlyKeeper := true
+		for _, v := range variants {
+			if v.id != keeper.id {
+				onlyKeeper = false
+			}
+		}
+		if onlyKeeper {
+			writeErr(w, http.StatusBadRequest, "被合并项和保留项不能相同")
+			return
+		}
+		moved, err := a.mergeCategoryTxSet(tx, kind, variants[0].name, to)
+		if err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		// Details count each link once across the whole request: a
+		// link holding two sources is one migrated link, in the
+		// total and in the per-source details alike.
+		detailMoved := 0
+		for id := range moved {
+			if !movedUnion[id] {
+				movedUnion[id] = true
+				detailMoved++
+			}
+		}
+		details = append(details, CategoryCaseMergeDetail{From: variants[0].name, To: to, Moved: detailMoved})
+	}
+	// Keeper variant cleanup: merging Unix -> Web while the dictionary
+	// also holds "web" must not leave the variant behind (links
+	// carrying the "web" atom migrate to "Web" too), or the duplicate
+	// revives on the next backfill.
+	remaining, err := dictVariantEntries(tx, k.table, to)
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	for _, variant := range remaining {
+		if variant.id == keeper.id {
+			continue
+		}
+		moved, err := a.mergeCategoryTxSet(tx, kind, variant.name, to)
+		if err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		detailMoved := 0
+		for id := range moved {
+			if !movedUnion[id] {
+				movedUnion[id] = true
+				detailMoved++
+			}
+		}
+		details = append(details, CategoryCaseMergeDetail{From: variant.name, To: to, Moved: detailMoved})
 	}
 	if err := tx.Commit(); err != nil {
 		writeInternalErr(w, err)
 		return
 	}
-	writeOK(w, CategoryMergeResult{To: to, Moved: movedTotal, Details: details})
+	writeOK(w, CategoryMergeResult{To: to, Moved: len(movedUnion), Details: details})
 }
 
 // handleMergeCaseDuplicates POST /api/admin/categories/{kind}/merge-case-duplicates
-// Finds dictionary entries that differ only by case, merges each group into the
-// keeper chosen by pickCaseKeeper, and reports what happened.
+// Finds dictionary entries that differ only by case or padding, merges
+// each group into the keeper chosen by pickCaseKeeper, and reports what
+// happened. Entries and usage counts are read inside the merge
+// transaction under the category lock, so the sweep never acts on a
+// stale snapshot.
 func (a *App) handleMergeCaseDuplicates(w http.ResponseWriter, r *http.Request) {
 	kind := strings.ToLower(r.PathValue("kind"))
 	k, ok := categoryKinds[kind]
@@ -897,7 +1145,17 @@ func (a *App) handleMergeCaseDuplicates(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, "类别必须是 group、platform、tag 或 type")
 		return
 	}
-	rows, err := a.db.sql.Query(`SELECT "Id", "Name" FROM "` + k.table + `" ORDER BY "Id"`)
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	defer tx.Rollback()
+	if err := a.lockCategoryWriteTx(tx, k); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	rows, err := tx.Query(`SELECT "Id", "Name" FROM "` + k.table + `" ORDER BY "Id"`)
 	if err != nil {
 		writeInternalErr(w, err)
 		return
@@ -915,63 +1173,59 @@ func (a *App) handleMergeCaseDuplicates(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Group by the trimmed fold key: " Web ", "web" and "WEB" are one
+	// item. foldKey follows EqualFold exactly (ToLower would merge a
+	// few pairs EqualFold keeps apart, and miss long-s ſ vs s).
 	groups := map[string][]dictEntry{}
 	var order []string
 	for _, e := range entries {
-		key := strings.ToLower(e.name)
+		key := foldKey(strings.TrimSpace(e.name))
 		if _, seen := groups[key]; !seen {
 			order = append(order, key)
 		}
 		groups[key] = append(groups[key], e)
 	}
-	// Second pass: strings.ToLower misses a few EqualFold-equal pairs (e.g.
-	// long s ſ vs s). Merge any two groups whose names still compare
-	// EqualFold-equal, so no duplicate survives the sweep.
-	for i := 0; i < len(order); i++ {
-		for j := i + 1; j < len(order); {
-			if strings.EqualFold(groups[order[i]][0].name, groups[order[j]][0].name) {
-				groups[order[i]] = append(groups[order[i]], groups[order[j]]...)
-				delete(groups, order[j])
-				order = append(order[:j], order[j+1:]...)
-				continue
-			}
-			j++
-		}
-	}
 
-	counts, err := a.categoryLinkCounts(kind)
+	counts, err := a.categoryLinkCountsQ(tx, kind)
 	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
 
 	result := CategoryCaseMergeResult{Details: []CategoryCaseMergeDetail{}}
-	tx, err := a.db.sql.Begin()
-	if err != nil {
-		writeInternalErr(w, err)
-		return
-	}
-	defer tx.Rollback()
+	movedUnion := map[int]bool{}
 	for _, key := range order {
 		members := groups[key]
 		if len(members) < 2 {
 			continue
 		}
 		keeper := pickCaseKeeper(members, counts)
+		// Per-group dedup for Details: a link holding two variant
+		// spellings counts once in the group's details, not once
+		// per variant merged.
+		groupMoved := map[int]bool{}
 		for _, m := range members {
-			if m.name == keeper.name {
+			if m.id == keeper.id {
 				continue
 			}
-			moved, err := a.mergeCategoryTx(tx, kind, m.name, keeper.name)
+			moved, err := a.mergeCategoryTxSet(tx, kind, m.name, keeper.name)
 			if err != nil {
 				writeInternalErr(w, err)
 				return
 			}
-			result.Details = append(result.Details, CategoryCaseMergeDetail{From: m.name, To: keeper.name, Moved: moved})
-			result.Moved += moved
+			detailMoved := 0
+			for id := range moved {
+				movedUnion[id] = true
+				if !groupMoved[id] {
+					groupMoved[id] = true
+					detailMoved++
+				}
+			}
+			result.Details = append(result.Details, CategoryCaseMergeDetail{From: m.name, To: keeper.name, Moved: detailMoved})
 		}
 		result.MergedGroups++
 	}
+	result.Moved = len(movedUnion)
 	if err := tx.Commit(); err != nil {
 		writeInternalErr(w, err)
 		return

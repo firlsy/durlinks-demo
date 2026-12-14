@@ -345,6 +345,8 @@ func (a *App) recognizeTaskLine(ctx context.Context, cfg *LlmConfig, line string
 			item.Summary = b
 		}
 	}
+	// Page titles/descriptions are untrusted too: same caps as model output.
+	clampTaskItem(&item)
 	return item
 }
 
@@ -361,8 +363,95 @@ func taskItemFallback(line string) TaskItem {
 	}
 }
 
+// Recognition model-output caps. The prompt asks for at most 5 tags and
+// short fields, but model output is untrusted: whatever lands in a task
+// row is persisted as ItemsJson and later imported, so fields are clamped
+// at this exit (truncate, not reject — the row is an editable draft the
+// admin reviews before import, unlike a file restore).
+const (
+	maxRecognizeTags     = 5
+	maxRecognizeTagRunes = 50
+	// maxTaskRawTextRunes bounds one pasted line kept in a task row
+	// (persisted as ItemsJson and echoed to the frontend).
+	maxTaskRawTextRunes = 4000
+	// maxTaskTagsInput bounds how many raw tags clampTaskItemCaps
+	// examines; the kept set is capped far below this.
+	maxTaskTagsInput = 512
+)
+
+// clampMultiValueField caps a comma-separated group/platform field at
+// maxAtoms atoms of at most atomRunes each, deduped EqualFold, in linear
+// time. It is the truncation counterpart of validateParsedLink's
+// rejection for the same fields.
+func clampMultiValueField(v string, maxAtoms, atomRunes int) string {
+	// Bound the split: a model/client field of megabytes of duplicate
+	// atoms must not allocate a slice per atom just to keep maxAtoms.
+	v = clampRunes(v, (maxAtoms+1)*(atomRunes+1))
+	atoms := dedupeFoldStrings(splitMultiValue(v), maxAtoms)
+	for i, atom := range atoms {
+		atoms[i] = clampRunes(atom, atomRunes)
+	}
+	return strings.Join(dedupeFoldStrings(atoms, maxAtoms), ",")
+}
+
+// clampTaskItem bounds every field of one task row to the same caps the
+// import pipeline enforces, so a model response (or an edited draft sent
+// back by the client) can never persist or import an unbounded row.
+func clampTaskItem(it *TaskItem) {
+	clampTaskItemCaps(it, maxRecognizeTags, maxRecognizeTagRunes)
+}
+
+// clampTaskItemCaps is clampTaskItem with explicit tag caps: model output
+// gets the strict recognition caps, an admin-edited draft gets the looser
+// import caps (the admin may legitimately add more tags than the model).
+func clampTaskItemCaps(it *TaskItem, maxTags, tagRunes int) {
+	it.RawText = clampRunes(strings.TrimSpace(it.RawText), maxTaskRawTextRunes)
+	// URL: at most maxImportURLLines lines and linkCapURLBytes total,
+	// the same bounds the import pipeline enforces.
+	urlLines := splitLines(it.URL)
+	if len(urlLines) > maxImportURLLines {
+		urlLines = urlLines[:maxImportURLLines]
+	}
+	it.URL = clampRunes(strings.Join(urlLines, "\n"), linkCapURLBytes)
+	it.Title = clampRunes(strings.TrimSpace(it.Title), linkCapTitle)
+	it.LinkType = clampRunes(strings.TrimSpace(it.LinkType), linkCapLinkType)
+	it.GroupName = clampMultiValueField(it.GroupName, maxImportGroupAtoms, linkCapGroup)
+	it.Platform = clampMultiValueField(it.Platform, maxImportPlatformAtoms, linkCapPlatform)
+	it.Summary = clampRunes(strings.TrimSpace(it.Summary), linkCapSummary)
+	it.Version = clampRunes(strings.TrimSpace(it.Version), linkCapVersion)
+	it.Remark = clampRunes(strings.TrimSpace(it.Remark), linkCapRemark)
+	it.ExtractCode = clampRunes(strings.TrimSpace(it.ExtractCode), linkCapExtractCode)
+	it.ExpireAt = clampRunes(strings.TrimSpace(it.ExpireAt), linkCapExpireAt)
+	rawTags := it.Tags
+	if len(rawTags) > maxTaskTagsInput {
+		rawTags = rawTags[:maxTaskTagsInput]
+	}
+	tags := dedupeFoldStrings(rawTags, maxTags)
+	for i, tag := range tags {
+		tags[i] = clampRunes(tag, tagRunes)
+	}
+	it.Tags = dedupeFoldStrings(tags, maxTags)
+	if it.Tags == nil {
+		it.Tags = []string{}
+	}
+	subs := make([]string, 0, min(len(it.SubLinks), maxImportSubLinks))
+	for _, sub := range it.SubLinks {
+		sub = strings.TrimSpace(sub)
+		if sub == "" || len(sub) > linkCapURLBytes {
+			continue
+		}
+		subs = append(subs, sub)
+		if len(subs) >= maxImportSubLinks {
+			break
+		}
+	}
+	it.SubLinks = subs
+	it.Reason = clampRunes(strings.TrimSpace(it.Reason), 500)
+}
+
 // applyLinkInfo merges the Recognized result, keeping the source-derived
 // title/summary even when the model failed (same rule as the sync handler).
+// The merged row is clamped: model fields are untrusted input.
 func applyLinkInfo(item *TaskItem, info linkInfo) {
 	if info.Title != "" {
 		item.Title = info.Title
@@ -385,6 +474,7 @@ func applyLinkInfo(item *TaskItem, info linkInfo) {
 		item.Summary = info.Summary
 	}
 	item.Reason = info.Reason
+	clampTaskItem(item)
 }
 
 func (a *App) updateTaskProgress(id int, status string, done int, message string, items []TaskItem) {
@@ -535,20 +625,94 @@ func (a *App) handleApplyTaskDefaultLibrary(w http.ResponseWriter, r *http.Reque
 	// Cancelled tasks still follow the default library: they have not been
 	// imported yet, so their target is as undecided as a ready one's.
 	// (ExcludeIDs still protects tasks whose library was set individually.)
-	sql := `UPDATE "ImportTasks" SET "LibraryId" = ? WHERE "Status" IN ('ready','running','failed','cancelled') AND ` + a.db.siteVisibleTaskCond(`"ImportTasks"`)
-	args := []any{*resolved}
-	if len(req.ExcludeIDs) > 0 {
-		sql += ` AND "Id" NOT IN (` + placeholders(len(req.ExcludeIDs)) + `)`
-		for _, id := range req.ExcludeIDs {
-			args = append(args, id)
-		}
-	}
-	res, err := a.db.sql.Exec(a.db.Rebind(sql), args...)
+	where := `"Status" IN ('ready','running','failed','cancelled') AND ` + a.db.siteVisibleTaskCond(`"ImportTasks"`)
+	// The resolve above ran outside any transaction: a library hidden
+	// between resolve and update must not become the tasks' target. Run
+	// the whole retarget in one transaction, taking the global lock
+	// order (Links, LinkTags, then the library row) and re-checking the
+	// target under its row lock, like the link write paths do.
+	tx, err := a.db.sql.Begin()
 	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
-	n, _ := res.RowsAffected()
+	defer tx.Rollback()
+	if err := a.lockLinkWriteOrder(tx); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	if ok, err := a.db.lockVisibleLibraryQ(tx, *resolved); err != nil {
+		writeInternalErr(w, err)
+		return
+	} else if !ok {
+		writeErr(w, http.StatusBadRequest, "发布库不存在或已全站隐藏")
+		return
+	}
+	if len(req.ExcludeIDs) == 0 {
+		res, err := tx.Exec(a.db.Rebind(`UPDATE "ImportTasks" SET "LibraryId" = ? WHERE `+where), *resolved)
+		if err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		n, _ := res.RowsAffected()
+		if err := tx.Commit(); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		writeOK(w, map[string]any{"updated": n, "libraryId": *resolved})
+		return
+	}
+	// A NOT IN list cannot be chunked across statements (the first chunk's
+	// update would touch rows a later chunk meant to exclude), and one
+	// statement with every excluded id can exceed SQLite's variable
+	// limit. So resolve the candidate ids first, drop the excluded set
+	// in Go, and update in maxINChunk-sized IN slices. The status /
+	// visibility predicate is rechecked in every UPDATE, so a task that
+	// left the candidate state after the SELECT is not moved.
+	excluded := make(map[int]bool, len(req.ExcludeIDs))
+	for _, id := range req.ExcludeIDs {
+		if id > 0 {
+			excluded[id] = true
+		}
+	}
+	rows, err := tx.Query(`SELECT "Id" FROM "ImportTasks" WHERE ` + where)
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	var targets []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			writeInternalErr(w, err)
+			return
+		}
+		if !excluded[id] {
+			targets = append(targets, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		writeInternalErr(w, err)
+		return
+	}
+	rows.Close()
+	var n int64
+	for _, chunk := range chunkInts(targets, maxINChunk) {
+		res, err := tx.Exec(a.db.Rebind(`UPDATE "ImportTasks" SET "LibraryId" = ? WHERE `+where+` AND "Id" IN (`+placeholders(len(chunk))+`)`),
+			append([]any{*resolved}, intsToArgs(chunk)...)...)
+		if err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		affected, _ := res.RowsAffected()
+		n += affected
+	}
+	if err := tx.Commit(); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
 	writeOK(w, map[string]any{"updated": n, "libraryId": *resolved})
 }
 
@@ -672,6 +836,12 @@ func (a *App) handleUpdateImportTask(w http.ResponseWriter, r *http.Request) {
 	}
 	items := t.Items
 	if req.Items != nil {
+		// A task is created from at most maxTaskLines lines; an edited
+		// draft with more rows than that is not a legitimate edit.
+		if len(*req.Items) > maxTaskLines {
+			writeErr(w, http.StatusBadRequest, "单次最多 "+itoa(maxTaskLines)+" 行")
+			return
+		}
 		items = normalizeTaskItems(*req.Items)
 	}
 	res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "ImportTasks" SET "LibraryId" = ?, "ItemsJson" = ?, "ItemCount" = ?, "UpdatedAt" = ? WHERE "Id" = ? AND "Status" <> ?`),
@@ -901,9 +1071,13 @@ func (a *App) handleImportImportTask(w http.ResponseWriter, r *http.Request) {
 	}
 	items := t.Items
 	if req.Items != nil {
+		if len(*req.Items) > maxTaskLines {
+			writeErr(w, http.StatusBadRequest, "单次最多 "+itoa(maxTaskLines)+" 行")
+			return
+		}
 		items = *req.Items
 	}
-	imported, skipped, failed, msg, replaceable, err := a.importTaskRows(t, libID, normalizeTaskItems(items))
+	imported, skipped, failed, msg, replaceable, failures, err := a.importTaskRows(t, libID, normalizeTaskItems(items))
 	if err != nil {
 		if errors.Is(err, errTaskSiteHidden) {
 			writeErr(w, http.StatusNotFound, "任务不存在")
@@ -916,7 +1090,7 @@ func (a *App) handleImportImportTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeOK(w, map[string]any{"imported": imported, "skipped": skipped, "failed": failed, "message": msg, "libraryId": libID, "replaceable": replaceable})
+	writeOK(w, map[string]any{"imported": imported, "skipped": skipped, "failed": failed, "message": msg, "libraryId": libID, "replaceable": replaceable, "failures": failures})
 }
 
 // importTaskRows writes the rows into the library and marks the task imported.
@@ -929,20 +1103,26 @@ func (a *App) handleImportImportTask(w http.ResponseWriter, r *http.Request) {
 // the single-import handler maps it to 409, the batch counts it as failed.
 var errTaskStateChanged = errors.New("任务状态已变化，请刷新后重试")
 
-func (a *App) importTaskRows(t *ImportTaskDto, libID int, items []TaskItem) (imported, skipped, failed int, msg string, replaceable []ReplaceLinkItem, err error) {
+func (a *App) importTaskRows(t *ImportTaskDto, libID int, items []TaskItem) (imported, skipped, failed int, msg string, replaceable []ReplaceLinkItem, failures []ImportFailure, err error) {
 	// Defence in depth against the hide-between-check-and-import race.
 	if hidden, herr := a.taskSiteHidden(t); herr != nil {
-		return 0, 0, 0, "", nil, herr
+		return 0, 0, 0, "", nil, nil, herr
 	} else if hidden {
-		return 0, 0, 0, "", nil, errTaskSiteHidden
-	}
-	if hidden, herr := a.db.isSiteHiddenLibrary(libID); herr != nil {
-		return 0, 0, 0, "", nil, herr
-	} else if hidden {
-		return 0, 0, 0, "", nil, errTaskSiteHidden
+		return 0, 0, 0, "", nil, nil, errTaskSiteHidden
 	}
 	if libID <= 0 {
-		return 0, 0, 0, "", nil, errors.New("请选择要导入的发布库")
+		return 0, 0, 0, "", nil, nil, errors.New("请选择要导入的发布库")
+	}
+	// Validate the target BEFORE the claim: resolveLibraryID rejects a
+	// deleted or site-hidden library (isSiteHiddenLibrary alone let a
+	// deleted target through — rows landed in a dead library and the
+	// task was still marked imported). No claim is taken on failure,
+	// so the task stays ready/failed for re-targeting; the batch
+	// importer counts errTaskSiteHidden as a skipped task.
+	if resolved, rerr := a.db.resolveLibraryID(&libID); rerr != nil {
+		return 0, 0, 0, "", nil, nil, rerr
+	} else if resolved == nil {
+		return 0, 0, 0, "", nil, nil, fmt.Errorf("%w：目标发布库不存在、已删除或已全站隐藏", errTaskSiteHidden)
 	}
 	var parsed []*parsedLink
 	for _, it := range items {
@@ -951,7 +1131,7 @@ func (a *App) importTaskRows(t *ImportTaskDto, libID int, items []TaskItem) (imp
 		}
 	}
 	if len(parsed) == 0 {
-		return 0, 0, 0, "", nil, errors.New("没有可导入的链接")
+		return 0, 0, 0, "", nil, nil, errors.New("没有可导入的链接")
 	}
 	// Atomic claim BEFORE writing any link: exactly one importer moves
 	// ready/failed → importing. A concurrent second import or a cancel
@@ -967,20 +1147,23 @@ func (a *App) importTaskRows(t *ImportTaskDto, libID int, items []TaskItem) (imp
 	res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "ImportTasks" SET "Status" = ?, "UpdatedAt" = ? WHERE "Id" = ? AND "Status" IN ('ready','failed')`),
 		taskImporting, isoTime(time.Now()), t.ID)
 	if err != nil {
-		return 0, 0, 0, "", nil, err
+		return 0, 0, 0, "", nil, nil, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return 0, 0, 0, "", nil, errTaskStateChanged
+		return 0, 0, 0, "", nil, nil, errTaskStateChanged
 	}
-	// Re-check hiding after the claim: hidden in between must not import.
-	if hidden, herr := a.db.isSiteHiddenLibrary(libID); herr != nil || hidden {
+	// Re-validate after the claim: a library deleted or hidden in
+	// between must not receive the rows (and the task must not be
+	// marked imported) — release the claim back to its prior status.
+	if resolved, rerr := a.db.resolveLibraryID(&libID); rerr != nil || resolved == nil {
 		a.revertTaskImportClaim(t.ID, prevStatus)
-		if herr != nil {
-			return 0, 0, 0, "", nil, herr
+		if rerr != nil {
+			return 0, 0, 0, "", nil, nil, rerr
 		}
-		return 0, 0, 0, "", nil, errTaskSiteHidden
+		return 0, 0, 0, "", nil, nil, fmt.Errorf("%w：目标发布库不存在、已删除或已全站隐藏", errTaskSiteHidden)
 	}
-	imported, skipped, failed, replaceable = a.importParsedLinks(parsed, libID, ImportAI, nil, nil)
+	report := a.importParsedLinksReport(parsed, libID, ImportAI, nil, nil)
+	imported, skipped, failed, replaceable, failures = report.Imported, report.Skipped, report.Failed, report.Replaceable, report.Failures
 	msg = "已导入 " + itoa(imported) + " 条"
 	if skipped > 0 {
 		msg += "，跳过重复 " + itoa(skipped) + " 条"
@@ -992,14 +1175,14 @@ func (a *App) importTaskRows(t *ImportTaskDto, libID int, items []TaskItem) (imp
 		taskImported, encodeTaskItems(items), len(items), msg, isoTime(time.Now()), t.ID, taskImporting)
 	if err != nil {
 		a.revertTaskImportClaim(t.ID, prevStatus)
-		return imported, skipped, failed, "", nil, err
+		return imported, skipped, failed, "", nil, failures, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		// Claim lost mid-import (should not happen: every other transition
 		// is guarded away from importing). Links are written; surface it.
-		return imported, skipped, failed, "", nil, errTaskStateChanged
+		return imported, skipped, failed, "", nil, failures, errTaskStateChanged
 	}
-	return imported, skipped, failed, msg, replaceable, nil
+	return imported, skipped, failed, msg, replaceable, failures, nil
 }
 
 // revertTaskImportClaim releases an import claim after a post-claim failure,
@@ -1034,6 +1217,7 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 	var imported, skipped, failed, done, skippedTasks int
 	var lastErr string
 	var replaceable []ReplaceLinkItem
+	var failures []ImportFailure
 	seenReplaceable := map[int]bool{}
 	for _, id := range req.IDs {
 		t, err := a.loadTask(id)
@@ -1063,7 +1247,7 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 			skippedTasks++
 			continue
 		}
-		imp, skip, fail, _, rep, err := a.importTaskRows(t, t.LibraryID, items)
+		imp, skip, fail, _, rep, taskFailures, err := a.importTaskRows(t, t.LibraryID, items)
 		if errors.Is(err, errTaskSiteHidden) || errors.Is(err, errTaskStateChanged) {
 			skippedTasks++
 			continue
@@ -1079,6 +1263,11 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 		// L7: two tasks can carry the same URL; the same old row would
 		// otherwise be listed twice in the confirm dialog. Dedupe by
 		// existingId across tasks (the per-call dedup only covers one).
+		for _, f := range taskFailures {
+			if len(failures) < maxImportFailureReport {
+				failures = append(failures, f)
+			}
+		}
 		for _, r := range rep {
 			if !seenReplaceable[r.ExistingID] {
 				seenReplaceable[r.ExistingID] = true
@@ -1104,11 +1293,15 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{
 		"tasks": done, "imported": imported, "skipped": skipped,
 		"failed": failed, "ignored": skippedTasks, "message": msg,
-		"replaceable": replaceable,
+		"replaceable": replaceable, "failures": failures,
 	})
 }
 
-// normalizeTaskItems trims fields and drops empty rows (all columns blank).
+// normalizeTaskItems trims fields, drops empty rows (all columns blank)
+// and clamps every field to the import caps. Edited drafts arrive from
+// the client, so this is also the bound on what gets persisted as
+// ItemsJson: tags/sub-links/atoms are count-capped here, not just at
+// import time.
 func normalizeTaskItems(items []TaskItem) []TaskItem {
 	out := make([]TaskItem, 0, len(items))
 	for _, it := range items {
@@ -1120,12 +1313,7 @@ func normalizeTaskItems(items []TaskItem) []TaskItem {
 		if it.URL == "" {
 			it.URL = extractURL(it.RawText)
 		}
-		if it.Tags == nil {
-			it.Tags = []string{}
-		}
-		if it.SubLinks == nil {
-			it.SubLinks = []string{}
-		}
+		clampTaskItemCaps(&it, maxImportTags, maxImportTagRunes)
 		out = append(out, it)
 	}
 	return out
@@ -1165,7 +1353,7 @@ func parsedLinkFromTaskItem(it TaskItem) *parsedLink {
 	}
 	for _, line := range it.SubLinks {
 		line = strings.TrimSpace(line)
-		if line == "" {
+		if line == "" || len(line) > linkCapURLBytes {
 			continue
 		}
 		if _, err := sanitizeLinkURL(line); err != nil {
@@ -1175,15 +1363,16 @@ func parsedLinkFromTaskItem(it TaskItem) *parsedLink {
 			URL   string
 			Title *string
 		}{URL: line})
-	}
-	seen := map[string]bool{}
-	for _, t := range it.Tags {
-		t = strings.TrimSpace(t)
-		if t == "" || seen[strings.ToLower(t)] {
-			continue
+		if len(pl.SubLinks) >= maxImportSubLinks {
+			break
 		}
-		seen[strings.ToLower(t)] = true
-		pl.Tags = append(pl.Tags, t)
 	}
+	// Linear EqualFold dedup (the old ToLower key merged names EqualFold
+	// keeps apart, e.g. İ/i), capped at the import tag limits.
+	tags := dedupeFoldStrings(it.Tags, maxImportTags)
+	for i, tag := range tags {
+		tags[i] = clampRunes(tag, maxImportTagRunes)
+	}
+	pl.Tags = dedupeFoldStrings(tags, maxImportTags)
 	return pl
 }

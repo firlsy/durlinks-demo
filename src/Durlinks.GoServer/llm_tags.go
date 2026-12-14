@@ -118,50 +118,65 @@ func normalizeExistingTag(raw string) string {
 	return normalizeTag(raw)
 }
 
-// hasFoldPrefix reports whether s starts with prefix, comparing
-// case-insensitively rune by rune with strings.EqualFold. A ToLower prefix
-// check would disagree with EqualFold on non-ASCII folding (e.g. U+0130),
-// the same reason containsFold exists instead of a ToLower map key.
-func hasFoldPrefix(s, prefix string) bool {
-	sr, pr := []rune(s), []rune(prefix)
-	if len(sr) < len(pr) {
-		return false
-	}
-	for i, r := range pr {
-		if !strings.EqualFold(string(sr[i]), string(r)) {
-			return false
-		}
-	}
-	return true
-}
-
 // normalizeTags converges model-produced tags into a small set of canonical, non-nested tags.
+//
+// Model output is untrusted and can carry a huge tag list: input is
+// clamped before processing. At most maxNormalizeTagsInput raw tags
+// are examined (and collection stops once enough candidates survive
+// that truncation to max cannot change the result much — nested-tag
+// removal can only drop candidates, so we keep a bounded surplus).
+// Preallocation follows the clamped counts, never len(raw).
+const maxNormalizeTagsInput = 200
+
 func normalizeTags(raw []string, max int) []string {
-	var candidates []string
-	var seen []string
+	// The clamp applies to capped (model-output) calls; max <= 0 is
+	// the uncapped internal form and keeps its exact semantics.
+	if max > 0 && len(raw) > maxNormalizeTagsInput {
+		raw = raw[:maxNormalizeTagsInput]
+	}
+	// Candidate surplus bound: keep at most this many candidates;
+	// beyond it, later tags cannot affect the first max kept after
+	// nesting removal in any way worth unbounded work.
+	candidateCap := len(raw)
+	if max > 0 && candidateCap > max*4+16 {
+		candidateCap = max*4 + 16
+	}
+	candidates := make([]string, 0, candidateCap)
+	seen := newFoldSet(candidateCap)
 	for _, t := range raw {
+		if len(candidates) >= candidateCap {
+			break
+		}
+		// Bound per-tag work too: a megabyte "tag" is noise, and the
+		// regexes in normalizeTag should not scan it whole.
+		if len(t) > 512 {
+			t = t[:512]
+		}
 		name := normalizeTag(t)
-		if name == "" || containsFold(seen, name) {
+		if name == "" || !seen.add(name) {
 			continue
 		}
-		seen = append(seen, name)
 		candidates = append(candidates, name)
 	}
 
 	// For mutually nested tags keep only the more specific one: AlmaLinux + AlmaLinux 10 => AlmaLinux 10.
-	kept := make([]string, 0, len(candidates))
-	for i, c := range candidates {
-		redundant := false
-		for j, other := range candidates {
-			if i == j || len([]rune(other)) <= len([]rune(c)) {
-				continue
-			}
-			if hasFoldPrefix(other, c+" ") {
-				redundant = true
-				break
+	// A candidate is redundant exactly when it is a space-boundary
+	// prefix of another candidate (EqualFold), so collect every
+	// candidate's space-boundary prefixes into a fold set once instead
+	// of comparing all pairs: linear in the total tag text. A
+	// candidate never contributes its own full name as a prefix, and
+	// fold-duplicates were removed above, so self-matches cannot occur.
+	prefixes := newFoldSet(min(len(candidates), candidateCap))
+	for _, other := range candidates {
+		for i := 0; i < len(other); i++ {
+			if other[i] == ' ' && i > 0 {
+				prefixes.add(other[:i])
 			}
 		}
-		if !redundant {
+	}
+	kept := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		if !prefixes.has(c) {
 			kept = append(kept, c)
 		}
 	}

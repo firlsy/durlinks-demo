@@ -246,6 +246,7 @@ button.primary { background: #4a6178; color: #fff; border-color: #4a6178; }
 .badge.ai { background: #ede9fe; color: #6d28d9; } .badge.manual { background: #d1fae5; color: #065f46; }
 .badge.sub { background: #dbeafe; color: #1d4ed8; }
 .badge.muted { background: #f3f4f6; color: #4b5563; }
+.badge.auto-hidden { background: #fee2e2; color: #b91c1c; white-space: nowrap; }
 /* Users view only: search pushed right, row actions never wrap. */
 .users-panel #userSearch { width: 220px; margin-left: auto; }
 .users-panel .grid .row-actions { white-space: nowrap; }

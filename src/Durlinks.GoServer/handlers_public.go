@@ -48,60 +48,264 @@ func (a *App) handlePublicLinks(w http.ResponseWriter, r *http.Request) {
 // well-formed id — the beacon never reads the response, and a uniform
 // answer leaks nothing about which ids exist. No anti-inflation throttling
 // of the count itself (personal directory; the hot list is a ranking aid,
-// not a metric anyone is paid on), but a per-IP write cap keeps a POST
-// flood from monopolizing the database writer.
+// not a metric anyone is paid on), but write caps keep a POST flood from
+// monopolizing the database writer (see clickLimiter).
+//
+// Quota is charged AFTER the UPDATE, by its outcome: RowsAffected > 0
+// charges the per-IP counted-click quota, RowsAffected == 0 (missing /
+// hidden / pending / library-invisible id) charges a separate, lower
+// invalid-id quota instead. A stale page or an id-guessing burst therefore
+// cannot burn the quota real clicks need. The pre-UPDATE gate below only
+// peeks at both buckets (plus a global invalid cap and an in-flight cap)
+// so a flood that has exhausted either bucket stops reaching the database
+// at all; it charges nothing itself.
 func (a *App) handleLinkClick(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r, "id")
 	if !ok || id <= 0 {
 		writeErr(w, http.StatusBadRequest, "链接 id 不合法")
 		return
 	}
-	if clickWriteAllowed(a.realClientIP(r)) {
-		if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Links" SET "ClickCount" = "ClickCount" + 1, "LastClickedAt" = ?
-			WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND "IsHidden" = `+a.db.False()+
-			` AND "SubmissionState" <> 1 AND EXISTS (SELECT 1 FROM "PublishLibraries" lib
-				WHERE lib."Id" = "Links"."LibraryId" AND lib."IsDeleted" = `+a.db.False()+
-			` AND lib."IsSiteHidden" = `+a.db.False()+` AND lib."VisibleOnWeb" = `+a.db.True()+`)`),
-			isoTime(time.Now()), id); err != nil {
-			a.logf("记录点击失败 #%d：%v", id, err)
-		}
+	ip := a.realClientIP(r)
+	if !clickWrites.begin(ip) {
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
+	counted := false
+	res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Links" SET "ClickCount" = "ClickCount" + 1, "LastClickedAt" = ?
+		WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND "IsHidden" = `+a.db.False()+
+		` AND "SubmissionState" <> 1 AND EXISTS (SELECT 1 FROM "PublishLibraries" lib
+			WHERE lib."Id" = "Links"."LibraryId" AND lib."IsDeleted" = `+a.db.False()+
+		` AND lib."IsSiteHidden" = `+a.db.False()+` AND lib."VisibleOnWeb" = `+a.db.True()+`)`),
+		isoTime(time.Now()), id)
+	if err != nil {
+		a.logf("记录点击失败 #%d：%v", id, err)
+	} else if n, rerr := res.RowsAffected(); rerr == nil && n > 0 {
+		counted = true
+	}
+	// A database error charges the invalid bucket too: a failing writer
+	// must not turn the beacon into an unbounded retry amplifier.
+	clickWrites.finish(ip, counted)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// clickWriteAllowed caps beacon writes per client IP (fixed one-minute
-// window). The cap is far above human clicking; it exists so the one
-// unauthenticated write endpoint cannot be used to flood the DB writer
-// (SQLite serializes writes, which would stall the admin console and
-// check-result writes). Over-cap clicks still get their 204, uncounted.
-const clickWritesPerMinute = 120
+// clickLimiter bounds the one unauthenticated write endpoint. Two fixed
+// one-minute buckets per client IP, charged by UPDATE outcome (see
+// handleLinkClick):
+//
+//   - counted clicks: clickWritesPerMinute (120) — far above human
+//     clicking, it only stops scripted inflation / writer monopolization.
+//   - invalid ids (UPDATE matched no publicly visible row):
+//     clickInvalidPerMinute (30) per IP plus clickInvalidGlobalPerMinute
+//     (300) across all IPs, so a distributed id-guessing flood is bounded
+//     globally, not just per source.
+//
+// begin() is the flood gate: once either per-IP bucket (or the global
+// invalid bucket) is exhausted, further beacons from that IP are answered
+// 204 without touching the database for the rest of the window — including
+// would-be-valid clicks after an invalid-id burst. That is the deliberate
+// trade: only click counting is lost for up to a minute (navigation is
+// unaffected), and in exchange invalid traffic can never use the valid
+// path to keep reaching the writer. begin() also caps concurrent in-flight
+// UPDATEs globally, so a simultaneous burst cannot overshoot the buckets
+// by more than that many writes before finish() charges them.
+//
+// The window table itself is hard-capped (clickMaxWindows): a rotating-IP
+// flood must not grow it without bound. When the table is full of live
+// windows, a beacon from a NEW ip is refused counting (still a uniform
+// 204, no UPDATE) rather than sharing an overflow bucket — a shared
+// bucket would let whoever filled the table also exhaust the bucket
+// every later visitor shares, and its charge/reset bookkeeping in
+// finish() could be gamed across the begin/finish gap. Refusing keeps
+// the semantics exact for every tracked IP; the only loss is click
+// counting for new IPs until live windows expire (<= a minute), never
+// navigation. The global/in-flight gates are checked before any per-IP
+// entry is created, so a flood already stopped by those gates cannot
+// allocate table entries at all.
+const (
+	clickWritesPerMinute        = 120
+	clickInvalidPerMinute       = 30
+	clickInvalidGlobalPerMinute = 300
+	clickMaxInFlight            = 64
+	clickMaxWindows             = 4096
+)
 
-var clickWriteMu sync.Mutex
-var clickWrites = map[string]*clickWindow{}
-
-type clickWindow struct {
-	start time.Time
-	count int
+type clickLimiter struct {
+	mu            sync.Mutex
+	validCap      int
+	invalidCap    int
+	globalInvCap  int
+	maxInFlight   int
+	maxWindows    int
+	inFlight      int
+	windows       map[string]*clickWindow
+	globalInvalid clickWindow
+	// order is the creation/reset queue of windows, oldest first, used
+	// for amortized cleanup (see cleanupLocked). orderHead is the first
+	// not-yet-consumed entry; consumed slots are zeroed and the slice
+	// is compacted once half of it is consumed.
+	order     []clickWindowRef
+	orderHead int
 }
 
-func clickWriteAllowed(ip string) bool {
-	now := time.Now()
-	clickWriteMu.Lock()
-	defer clickWriteMu.Unlock()
-	if len(clickWrites) > 4096 {
-		for k, v := range clickWrites {
-			if now.Sub(v.start) >= time.Minute {
-				delete(clickWrites, k)
+// clickWindowRef identifies one incarnation of ip's window by its start
+// time, so a queue entry left behind by a reset is recognizable as stale.
+type clickWindowRef struct {
+	ip    string
+	start time.Time
+}
+
+type clickWindow struct {
+	start   time.Time
+	valid   int
+	invalid int
+}
+
+var clickWrites = newClickLimiter(clickWritesPerMinute, clickInvalidPerMinute,
+	clickInvalidGlobalPerMinute, clickMaxInFlight)
+
+func newClickLimiter(validCap, invalidCap, globalInvCap, maxInFlight int) *clickLimiter {
+	return &clickLimiter{
+		validCap: validCap, invalidCap: invalidCap,
+		globalInvCap: globalInvCap, maxInFlight: maxInFlight,
+		maxWindows: clickMaxWindows,
+		windows:    map[string]*clickWindow{},
+	}
+}
+
+// cleanupLocked drops expired windows from the front of the creation
+// queue. It never scans the whole table: queue entries are in start-time
+// order, so it stops at the first live window, and every entry it does
+// consume (expired window or stale pre-reset ref) is consumed exactly
+// once — total cleanup work is O(windows created), amortized across
+// calls, instead of an O(table) scan under the lock on every beacon
+// once the table is large. Caller holds mu.
+func (l *clickLimiter) cleanupLocked(now time.Time) {
+	for l.orderHead < len(l.order) {
+		ref := l.order[l.orderHead]
+		win := l.windows[ref.ip]
+		if win != nil && win.start.Equal(ref.start) {
+			if now.Sub(win.start) < time.Minute {
+				break // oldest live window; everything behind it is newer
 			}
+			delete(l.windows, ref.ip)
 		}
+		// Expired window deleted above, or a stale ref whose window was
+		// reset (newer start) or already removed: consume it either way.
+		l.order[l.orderHead] = clickWindowRef{}
+		l.orderHead++
 	}
-	win := clickWrites[ip]
-	if win == nil || now.Sub(win.start) >= time.Minute {
-		clickWrites[ip] = &clickWindow{start: now, count: 1}
-		return true
+	if l.orderHead == len(l.order) {
+		l.order = l.order[:0]
+		l.orderHead = 0
+	} else if l.orderHead > 1024 && l.orderHead*2 >= len(l.order) {
+		l.order = append(l.order[:0], l.order[l.orderHead:]...)
+		l.orderHead = 0
 	}
-	win.count++
-	return win.count <= clickWritesPerMinute
+}
+
+// trackLocked records a fresh (or freshly reset) window in the cleanup
+// queue. Caller holds mu.
+func (l *clickLimiter) trackLocked(ip string, win *clickWindow) {
+	l.order = append(l.order, clickWindowRef{ip: ip, start: win.start})
+}
+
+// liveWindowLocked returns ip's window if it exists and has not expired,
+// resetting an expired window in place (same table slot, zeroed buckets).
+// It returns nil for an untracked ip and never creates an entry — callers
+// decide whether a new entry may be allocated. Caller holds mu.
+func (l *clickLimiter) liveWindowLocked(ip string, now time.Time) *clickWindow {
+	win := l.windows[ip]
+	if win == nil {
+		return nil
+	}
+	if now.Sub(win.start) >= time.Minute {
+		win.start = now
+		win.valid = 0
+		win.invalid = 0
+		l.trackLocked(ip, win)
+	}
+	return win
+}
+
+// createWindowLocked allocates a window for a new ip, or returns nil when
+// the table is at its hard cap. Caller holds mu.
+func (l *clickLimiter) createWindowLocked(ip string, now time.Time) *clickWindow {
+	if len(l.windows) >= l.maxWindows {
+		return nil
+	}
+	win := &clickWindow{start: now}
+	l.windows[ip] = win
+	l.trackLocked(ip, win)
+	return win
+}
+
+func (l *clickLimiter) globalInvalidLocked(now time.Time) int {
+	if now.Sub(l.globalInvalid.start) >= time.Minute {
+		l.globalInvalid = clickWindow{start: now}
+	}
+	return l.globalInvalid.invalid
+}
+
+// begin reports whether this beacon may run its UPDATE. It charges no
+// quota; it only reserves an in-flight slot, released by finish.
+//
+// Gate order matters for memory: the global-invalid and in-flight gates
+// are checked BEFORE any per-IP entry is created, so beacons those gates
+// already stop (the common flood shape) allocate nothing. A new ip is
+// only tracked once it is actually admitted, and not at all when the
+// window table is at its hard cap (refused counting, uniform 204).
+func (l *clickLimiter) begin(ip string) bool {
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.cleanupLocked(now)
+	if l.inFlight >= l.maxInFlight ||
+		l.globalInvalidLocked(now) >= l.globalInvCap {
+		return false
+	}
+	win := l.liveWindowLocked(ip, now)
+	if win == nil {
+		win = l.createWindowLocked(ip, now)
+		if win == nil {
+			return false // table full of live windows: refuse counting
+		}
+	} else if win.valid >= l.validCap || win.invalid >= l.invalidCap {
+		return false
+	}
+	l.inFlight++
+	return true
+}
+
+// finish releases the in-flight slot reserved by begin and charges the
+// bucket matching the UPDATE outcome. The window normally still exists
+// (begin created or found it); if it expired and was cleaned up during
+// the UPDATE and the table has since filled, the per-IP charge is
+// dropped rather than exceeding the hard cap — but an invalid outcome
+// still charges the global bucket, so the distributed-flood bound
+// holds even then.
+func (l *clickLimiter) finish(ip string, counted bool) {
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.inFlight > 0 {
+		l.inFlight--
+	}
+	l.cleanupLocked(now)
+	win := l.liveWindowLocked(ip, now)
+	if win == nil {
+		win = l.createWindowLocked(ip, now) // nil when the table is full
+	}
+	if counted {
+		if win != nil {
+			win.valid++
+		}
+		return
+	}
+	if win != nil {
+		win.invalid++
+	}
+	l.globalInvalidLocked(now)
+	l.globalInvalid.invalid++
 }
 
 // publicFilterOptions aggregates groups/tags/platforms of visible links (shared by API and server-side rendering).

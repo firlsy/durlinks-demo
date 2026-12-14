@@ -10,6 +10,7 @@ package main
 import (
 	"database/sql"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 )
@@ -256,6 +257,54 @@ func (a *App) replaceLinkRow(tx *sql.Tx, id int, in replaceLinkInput) (string, e
 	return storedIcon.String, nil
 }
 
+// dictEntryInsert is one dictionary row to create (table is an
+// internal constant, never user input).
+type dictEntryInsert struct {
+	table string
+	name  string
+}
+
+// insertDictEntriesSorted creates dictionary entries in one global
+// order — table name, then normalized (foldKey) name, then spelling —
+// deduplicated EqualFold per table. Every link-write path that creates
+// dictionary rows (ensureLinkCategories, replaceTags, applyEnrich,
+// import batch pre-insert) goes through here, so concurrent
+// transactions inserting the same new names contend on the unique
+// indexes in the same order instead of speculatively deadlocking
+// (PostgreSQL speculative insertion waits on the other transaction's
+// uncommitted row). ON CONFLICT DO NOTHING keeps a lost race harmless.
+func (a *App) insertDictEntriesSorted(tx *sql.Tx, entries []dictEntryInsert) error {
+	seen := map[string]bool{}
+	uniq := entries[:0]
+	for _, e := range entries {
+		e.name = strings.TrimSpace(e.name)
+		if e.name == "" {
+			continue
+		}
+		key := e.table + "\x00" + foldKey(e.name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		uniq = append(uniq, e)
+	}
+	sort.Slice(uniq, func(i, j int) bool {
+		if uniq[i].table != uniq[j].table {
+			return uniq[i].table < uniq[j].table
+		}
+		if fi, fj := foldKey(uniq[i].name), foldKey(uniq[j].name); fi != fj {
+			return fi < fj
+		}
+		return uniq[i].name < uniq[j].name
+	})
+	for _, e := range uniq {
+		if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "`+e.table+`" ("Name") VALUES (?) ON CONFLICT ("Name") DO NOTHING`), e.name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // replaceTags writes link tags in overwrite mode (dedup, auto-create tags).
 func (a *App) replaceTags(tx *sql.Tx, linkID int, tags []string) error {
 	if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "LinkTags" WHERE "LinkId" = ?`), linkID); err != nil {
@@ -264,28 +313,36 @@ func (a *App) replaceTags(tx *sql.Tx, linkID int, tags []string) error {
 	// Dedup within this request by EqualFold (ToLower misses a few Unicode
 	// pairs, e.g. long s ſ vs s), and reuse the dictionary spelling when one
 	// differs only by case, so saving a link never recreates a case duplicate.
-	var seenNames []string
+	// Missing entries are collected first and created in global sorted
+	// order (insertDictEntriesSorted), not in request order.
+	seenNames := newFoldSet(min(len(tags), maxImportTags+1))
+	var names []string
+	var missing []dictEntryInsert
 	for _, raw := range tags {
 		name := strings.TrimSpace(raw)
-		if name == "" {
+		if name == "" || !seenNames.add(name) {
 			continue
 		}
-		if containsFold(seenNames, name) {
-			continue
-		}
-		seenNames = append(seenNames, name)
 		if _, existing, err := findFoldEntry(tx, "Tags", name, 0); err != nil {
 			return err
 		} else if existing != "" {
 			name = existing
+		} else {
+			missing = append(missing, dictEntryInsert{table: "Tags", name: name})
 		}
+		names = append(names, name)
+	}
+	if err := a.insertDictEntriesSorted(tx, missing); err != nil {
+		return err
+	}
+	for _, name := range names {
 		var tagID int
 		err := tx.QueryRow(a.db.Rebind(`SELECT "Id" FROM "Tags" WHERE "Name" = ?`), name).Scan(&tagID)
 		if err == sql.ErrNoRows {
-			// Under concurrency, an identically named tag may already have been inserted by another
-			// request: UPSERT swallows the unique-index conflict then re-queries.
-			// Can't rely on "re-query after insert failure" — PostgreSQL marks the whole
-			// transaction of a failed statement as aborted.
+			// The entry vanished between resolve and insert (concurrent
+			// category delete): recreate it. ON CONFLICT swallows a
+			// concurrent identical insert — PostgreSQL would otherwise
+			// abort the whole transaction on the failed statement.
 			if _, insErr := tx.Exec(a.db.Rebind(`INSERT INTO "Tags" ("Name") VALUES (?) ON CONFLICT ("Name") DO NOTHING`), name); insErr != nil {
 				return insErr
 			}
@@ -369,10 +426,12 @@ type canonicalCategories struct {
 // its length (linkCapLinkType) and the comma ban are enforced at save time.
 func (a *App) ensureLinkCategories(tx *sql.Tx, linkType, groupName, platform string) (canonicalCategories, error) {
 	var out canonicalCategories
-	// foldOne ensures one single-value dictionary entry exists and returns the
+	var missing []dictEntryInsert
+	// foldOne resolves one single-value dictionary entry and returns the
 	// spelling the link row should use. A value that matches nothing is
 	// returned untouched, so callers keep the exact input unless a fold hit
-	// rewrote it.
+	// rewrote it; its dictionary row is queued in missing and created
+	// afterwards in global sorted order (insertDictEntriesSorted).
 	foldOne := func(table, name string) (string, error) {
 		trimmed := strings.TrimSpace(name)
 		if trimmed == "" {
@@ -386,9 +445,7 @@ func (a *App) ensureLinkCategories(tx *sql.Tx, linkType, groupName, platform str
 		} else if existing != "" {
 			return existing, nil
 		}
-		if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "`+table+`" ("Name") VALUES (?) ON CONFLICT ("Name") DO NOTHING`), trimmed); err != nil {
-			return "", err
-		}
+		missing = append(missing, dictEntryInsert{table: table, name: trimmed})
 		return name, nil
 	}
 	// foldMulti does the same per atom of a comma-separated field, rewriting
@@ -427,6 +484,9 @@ func (a *App) ensureLinkCategories(tx *sql.Tx, linkType, groupName, platform str
 		return out, err
 	}
 	if out.platform, err = foldMulti("Platforms", platform); err != nil {
+		return out, err
+	}
+	if err := a.insertDictEntriesSorted(tx, missing); err != nil {
 		return out, err
 	}
 	return out, nil

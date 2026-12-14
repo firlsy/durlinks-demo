@@ -368,7 +368,7 @@
                 <button onclick="batchHidden(false)">显示</button>
                 <button class="danger" onclick="batchDel()">删除</button>
                 <button onclick="openDedupe()" title="清理当前库内 URL 重复的链接">去重</button>
-                <button onclick="exportLinks()">导出</button>
+                <button onclick="exportLinks()" title="导出当前库链接（不含待审核投稿；数据包导出含待审核）">导出</button>
               </div>
               {{ if gt (len .Libs) 1 }}
               <div class="move-group">
@@ -1013,7 +1013,11 @@
         <p class="hint">开启后登录需额外输入验证器 App 的 6 位动态码，显著提升账号安全性。</p>
 
         {{ if not .MyMfa }}
-        <button class="primary" id="mfaEnableBtn" onclick="mfaStart()">开启 MFA</button>
+        <p class="hint">绑定 MFA 需要先校验当前密码，防止会话被盗后被他人绑定验证器。</p>
+        <div class="toolbar" style="margin:0">
+          <input id="mfaPwdSetup" type="password" placeholder="当前密码" autocomplete="current-password" style="width:180px">
+          <button class="primary" id="mfaEnableBtn" onclick="mfaStart()">开启 MFA</button>
+        </div>
         <div class="mfa-setup" id="mfaSetup" style="display:none">
           <p class="hint">1. 用验证器 App（Google Authenticator / Microsoft Authenticator 等）扫码添加账号：</p>
           <div class="mfa-qr">
@@ -1032,7 +1036,7 @@
           <p class="hint">2. 输入 App 显示的 6 位动态码完成绑定：</p>
           <div class="toolbar" style="margin:0">
             <input id="mfaCode" placeholder="000000" maxlength="6" style="width:130px">
-            <button class="primary" onclick="mfaConfirm()">确认开启</button>
+            <button class="primary" id="mfaConfirmBtn" onclick="mfaConfirm()">确认开启</button>
             <button onclick="mfaCancel()">取消</button>
             <button onclick="mfaRegenerate()">重新生成</button>
           </div>
@@ -1042,7 +1046,7 @@
         <label>当前动态码</label>
         <div class="toolbar" style="margin:0">
           <input id="mfaCodeOff" placeholder="000000" maxlength="6" style="width:130px">
-          <input id="mfaPwdOff" type="password" placeholder="当前密码" autocomplete="new-password" style="width:180px">
+          <input id="mfaPwdOff" type="password" placeholder="当前密码" autocomplete="current-password" style="width:180px">
           <button class="danger" onclick="mfaDisable()">关闭 MFA</button>
         </div>
         {{ end }}
@@ -1051,7 +1055,7 @@
 
       <div class="panel">
         <div class="panel-title">导出数据</div>
-        <p class="hint">导出链接、发布库、数量统计与部署/备份信息（zip）。包内不含数据库口令、JWT 密钥、LLM API Key 或用户密码。</p>
+        <p class="hint">导出链接、发布库、数量统计与部署/备份信息（zip）。<b>包内含待审核投稿，恢复导入后将直接发布、不再走审核</b>，请确认后再分发或恢复。包内不含数据库口令、JWT 密钥、LLM API Key 或用户密码。</p>
         <label>输入当前账号密码以确认</label>
         <input type="password" id="exportPwd" placeholder="••••••••" autocomplete="new-password" onkeydown="if(event.key==='Enter')exportPackage()">
         <div class="btn-row">
@@ -1063,7 +1067,7 @@
       {{ if .IsSuperAdmin }}
       <div class="panel">
         <div class="panel-title">导入备份包</div>
-        <p class="hint">上传之前导出的备份包（zip）恢复数据。链接恢复到下方选定的发布库；已存在的链接（按链接地址判断）会跳过，不重复建链接；包里没有的发布库会按名新建。文件不超过 10MB，包内不含任何密码或密钥，导入也不会写入密钥类内容。</p>
+        <p class="hint">上传之前导出的备份包（zip）恢复数据。链接恢复到下方选定的发布库；已存在的链接（按链接地址判断）会跳过，不重复建链接；包里没有的发布库会按名新建。<b>包内若含待审核投稿，恢复后将直接发布、不再走审核。</b>文件不超过 10MB，包内不含任何密码或密钥，导入也不会写入密钥类内容。</p>
         <label>恢复到发布库</label>
         <select id="importPkgLib">{{ if not .Libs }}<option value="">无可用发布库（全部已全站隐藏）</option>{{ end }}{{ range .Libs }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select>
         <label>选择备份包</label>
@@ -1669,7 +1673,7 @@
               <option value="server">服务器</option>
               <option value="browser">本地浏览器（仅测可达 / 不可达）</option>
             </select>
-            <div class="hint">本地浏览器检测需保持本页打开。</div>
+            <div class="hint">本地浏览器检测需保持本页打开；浏览器结论不覆盖服务端判定、不恢复灰链，也不驱动自动隐藏。</div>
             <div class="hint" id="askSourceHttpsHint" style="display:none">当前管理端为 https，http:// 链接会被浏览器拦截而判不通，如需测 http:// 链接请用服务器源。</div>
           </div>
         </div>

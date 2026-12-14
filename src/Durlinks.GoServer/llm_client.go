@@ -210,9 +210,53 @@ func extractChatText(payload []byte, protocol string) (string, error) {
 
 // llmThrottle enforces the global minimum request interval, preventing batch
 // enrichment from hammering the LLM API at maximum concurrency and exhausting the quota.
+//
+// Reservations are BOUNDED. The old scheme pushed lastAt one interval
+// further into the future per caller with no limit, and a caller that
+// cancelled while waiting never released its slot — so under sustained
+// load (or a burst of cancellations) later callers waited ever longer for
+// slots nobody was going to use. Now:
+//   - a reservation whose wait exceeds maxLLMThrottleWait(interval), or
+//     that would queue behind maxLLMThrottleQueue waiters, is refused
+//     with errLLMThrottleBusy instead of reserving;
+//   - cancelling while waiting releases the slot and pulls every later
+//     reservation one interval earlier (waiters are woken to recompute).
 var llmThrottle struct {
-	mu     sync.Mutex
-	lastAt time.Time
+	mu      sync.Mutex
+	lastAt  time.Time // latest reserved slot; zero = nothing reserved yet
+	waiters []*llmThrottleWaiter
+}
+
+type llmThrottleWaiter struct {
+	slot     time.Time
+	interval time.Duration
+	wake     chan struct{} // buffered(1): "your slot moved, recompute"
+}
+
+const (
+	// maxLLMThrottleQueue bounds how many callers may be waiting on the
+	// throttle at once. Real concurrency is far lower (batch ≤ 8 workers,
+	// recognition ≤ 4); beyond this something is piling up requests.
+	maxLLMThrottleQueue = 128
+	// maxLLMThrottleInterval caps a configured MinIntervalMs so a stray
+	// huge config value cannot park callers (or overflow the duration).
+	maxLLMThrottleInterval = 60 * time.Second
+)
+
+var errLLMThrottleBusy = errors.New("模型请求排队过多，请稍后重试")
+
+// maxLLMThrottleWait is the longest a caller may be asked to wait for a
+// throttle slot: at least 5s (a 100ms interval still admits a healthy
+// burst), scaling with the configured interval, never more than 60s.
+func maxLLMThrottleWait(interval time.Duration) time.Duration {
+	wait := 16 * interval
+	if wait < 5*time.Second {
+		wait = 5 * time.Second
+	}
+	if wait > 60*time.Second {
+		wait = 60 * time.Second
+	}
+	return wait
 }
 
 func (a *App) throttleLLM(ctx context.Context) error {
@@ -220,35 +264,92 @@ func (a *App) throttleLLM(ctx context.Context) error {
 	if a.cfg != nil && a.cfg.BatchEnrich.MinIntervalMs > 0 {
 		minInterval = time.Duration(a.cfg.BatchEnrich.MinIntervalMs) * time.Millisecond
 	}
+	if minInterval > maxLLMThrottleInterval {
+		minInterval = maxLLMThrottleInterval
+	}
 	if minInterval <= 0 {
 		return nil
 	}
-	// Inside the lock, only compute the wait deadline for this request; never
-	// sleep while holding the lock, so a single long wait doesn't block all LLM requests.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// Reserve a slot under the lock; never sleep while holding it.
 	llmThrottle.mu.Lock()
 	now := time.Now()
-	var wait time.Duration
-	// A zero lastAt means the service just started: let the first request through
-	// directly (otherwise "last call in year 1 AD" yields a negative wait, and
-	// throttling would never take effect).
-	if !llmThrottle.lastAt.IsZero() {
-		wait = minInterval - now.Sub(llmThrottle.lastAt)
-		if wait < 0 {
-			wait = 0
-		}
+	slot := now
+	if !llmThrottle.lastAt.IsZero() && llmThrottle.lastAt.Add(minInterval).After(now) {
+		slot = llmThrottle.lastAt.Add(minInterval)
 	}
-	llmThrottle.lastAt = now.Add(wait)
+	if slot.Sub(now) > maxLLMThrottleWait(minInterval) || len(llmThrottle.waiters) >= maxLLMThrottleQueue {
+		llmThrottle.mu.Unlock()
+		return errLLMThrottleBusy
+	}
+	llmThrottle.lastAt = slot
+	if !slot.After(now) {
+		llmThrottle.mu.Unlock()
+		return nil
+	}
+	waiter := &llmThrottleWaiter{slot: slot, interval: minInterval, wake: make(chan struct{}, 1)}
+	llmThrottle.waiters = append(llmThrottle.waiters, waiter)
 	llmThrottle.mu.Unlock()
-	if wait > 0 {
+
+	for {
+		llmThrottle.mu.Lock()
+		wait := time.Until(waiter.slot)
+		llmThrottle.mu.Unlock()
+		if wait <= 0 {
+			removeLLMThrottleWaiter(waiter, false)
+			return nil
+		}
 		timer := time.NewTimer(wait)
-		defer timer.Stop()
 		select {
 		case <-timer.C:
+			removeLLMThrottleWaiter(waiter, false)
+			return nil
+		case <-waiter.wake:
+			timer.Stop()
+			// Slot moved earlier (a predecessor cancelled): recompute.
 		case <-ctx.Done():
+			timer.Stop()
+			removeLLMThrottleWaiter(waiter, true)
 			return ctx.Err()
 		}
 	}
-	return nil
+}
+
+// removeLLMThrottleWaiter unregisters a waiter. When release is true (the
+// caller cancelled before its slot), the reservation is given back: every
+// later waiter shifts one interval earlier and is woken, and lastAt
+// retreats by the same interval, so the queue never waits on a dead slot.
+func removeLLMThrottleWaiter(waiter *llmThrottleWaiter, release bool) {
+	llmThrottle.mu.Lock()
+	defer llmThrottle.mu.Unlock()
+	idx := -1
+	for i, w := range llmThrottle.waiters {
+		if w == waiter {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	llmThrottle.waiters = append(llmThrottle.waiters[:idx], llmThrottle.waiters[idx+1:]...)
+	if !release {
+		return
+	}
+	for _, w := range llmThrottle.waiters {
+		if w.slot.After(waiter.slot) {
+			w.slot = w.slot.Add(-waiter.interval)
+			select {
+			case w.wake <- struct{}{}:
+			default:
+			}
+		}
+	}
+	if llmThrottle.lastAt.After(waiter.slot) || llmThrottle.lastAt.Equal(waiter.slot) {
+		llmThrottle.lastAt = llmThrottle.lastAt.Add(-waiter.interval)
+	}
 }
 
 // llmCallError carries a retry category plus an optional server-provided delay, so the

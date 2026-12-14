@@ -524,6 +524,12 @@ type ReplaceLinkItem struct {
 	Summary       *string      `json:"summary,omitempty"`
 	SubLinks      []SubLinkDto `json:"subLinks,omitempty"`
 	Tags          []string     `json:"tags,omitempty"`
+	// SkipReason is set at candidate generation when this row cannot
+	// actually replace the auto-hidden row (over a collection/text
+	// cap, dangerous URL scheme): the frontend can disable the
+	// replace action and show why instead of offering a replace the
+	// endpoint would only skip. Empty means replaceable.
+	SkipReason string `json:"skipReason,omitempty"`
 }
 
 type ExcelImportStatus struct {
@@ -544,6 +550,9 @@ type ExcelImportStatus struct {
 	// Replaceable lists the skipped rows that match auto-hidden failed
 	// links (Phase 3): the frontend offers to replace them.
 	Replaceable []ReplaceLinkItem `json:"replaceable,omitempty"`
+	// Failures carries the first failure reasons (row + reason) of the
+	// finished job; Failed stays the exact total.
+	Failures []ImportFailure `json:"failures,omitempty"`
 }
 
 // ---------- AI enrichment ----------
@@ -582,13 +591,16 @@ type DedupeRequest struct {
 }
 
 type DedupeResult struct {
-	Scanned    int               `json:"scanned"`
-	Groups     int               `json:"groups"`
-	Duplicates int               `json:"duplicates"`
-	Removed    int               `json:"removed"`
-	Kept       int               `json:"kept"`
-	Samples    []DedupeSampleDto `json:"samples"`
-	Message    string            `json:"message"`
+	Scanned int `json:"scanned"`
+	// PendingSkipped counts pending submissions excluded from dedupe;
+	// Message keeps the same number in prose for compatibility.
+	PendingSkipped int               `json:"pendingSkipped"`
+	Groups         int               `json:"groups"`
+	Duplicates     int               `json:"duplicates"`
+	Removed        int               `json:"removed"`
+	Kept           int               `json:"kept"`
+	Samples        []DedupeSampleDto `json:"samples"`
+	Message        string            `json:"message"`
 }
 
 type DedupeSampleDto struct {

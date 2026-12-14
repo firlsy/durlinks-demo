@@ -727,7 +727,8 @@
         bar.style.display = '';
         bar.textContent = (s.selected ? '已选 ' + s.selected + ' · ' : '') +
           s.processed + '/' + s.total + '  ✓' + s.succeeded + '  ✗' + s.failed + '  ⊘' + s.skipped +
-          (s.message ? '  ' + s.message : '');
+          (s.message ? '  ' + s.message : '') +
+          ((s.selected && s.total < s.selected) ? '（差额 ' + (s.selected - s.total) + ' 条未处理：待审核/已删除/全站隐藏库，或「仅缺失」模式下已有摘要与标签）' : '');
       }
       if (cancelBtn) cancelBtn.style.display = s.running ? '' : 'none';
       if (startBtn) startBtn.disabled = !!s.running;
@@ -863,7 +864,7 @@
   window.openLibDelete = function (btn) {
     libDelId = btn.getAttribute('data-id');
     var name = btn.getAttribute('data-name') || '', count = btn.getAttribute('data-count') || '0';
-    document.getElementById('libDelWarn').textContent = '将删除发布库「' + name + '」及其下 ' + count + ' 条链接（软删除，界面上不可恢复）。';
+    document.getElementById('libDelWarn').textContent = '将删除发布库「' + name + '」及其下 ' + count + ' 条链接（软删除，界面上不可恢复）；其中待审核投稿将被直接拒绝，不再进入审核队列。';
     document.getElementById('libDelPwd').value = '';
     document.getElementById('libDelMsg').style.display = 'none';
     document.getElementById('libDelModal').style.display = 'flex';
@@ -877,7 +878,12 @@
     btn.disabled = true; btn.textContent = '删除中…';
     api('/api/admin/libraries/' + libDelId + '/delete', 'POST', { password: pwd }).then(function (r) {
       btn.disabled = false; btn.textContent = '确认删除';
-      if (r.ok) { closeModal('libDelModal'); reloadSoon('已删除，连带软删除 ' + (r.data.deletedLinks || 0) + ' 条链接', 900); }
+      if (r.ok) {
+        closeModal('libDelModal');
+        var note = '已删除，连带软删除 ' + (r.data.deletedLinks || 0) + ' 条链接';
+        if (r.data.rejectedPending) note += '，其中待审核投稿拒绝 ' + r.data.rejectedPending + ' 条';
+        reloadSoon(note, 900);
+      }
       else show('libDelMsg', r.data.message || '删除失败');
     });
   };
@@ -2974,6 +2980,7 @@
         chip('failed', '异常', counts.failed || 0) +
         chip('unchecked', '未检测', counts.unchecked || 0) +
         ((counts.unsupported || 0) ? chip('unsupported', '不支持', counts.unsupported) : '') +
+        ((counts.browserFailed || 0) ? '<span class="hint" title="浏览器弱结论不覆盖服务端判定、不驱动自动隐藏">异常中含浏览器判定 ' + counts.browserFailed + ' 条</span>' : '') +
         filteredNote;
     }
     var pager = document.getElementById('checkPager');
@@ -3006,7 +3013,8 @@
             '<a class="check-url" href="' + esc(it.url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(it.url) + '">' + esc(it.url) + '</a>' +
             ai + err + '</td>' +
           '<td>' + checkBadge(it.status, it.statusLabel) +
-            (it.source === 'browser' ? ' <span class="badge check-src-browser" title="最近一次由浏览器检测（看不到 HTTP 状态码）">浏览器</span>' : '') + '</td>' +
+            (it.source === 'browser' ? ' <span class="badge check-src-browser" title="最近一次由浏览器检测（看不到 HTTP 状态码）">浏览器</span>' : '') +
+            ((it.autoHiddenAt || it.autoHidden) ? ' <span class="badge auto-hidden" title="因多次服务端检测失效已被自动隐藏，前台不展示；服务端重检探活或手动取消隐藏可恢复">自动隐藏</span>' : '') + '</td>' +
           '<td style="white-space:nowrap">' + (httpCode ? 'HTTP ' + httpCode : '') + (latency ? '<br>' + latency : '') + '</td>' +
           '<td style="white-space:nowrap">' + esc(fmtCheckTime(it.checkedAt) || '—') + '</td>' +
           '<td class="row-actions">' +
@@ -3318,11 +3326,11 @@
         // 后端对超限是显式 400：确认后只发前 500 条（与 1A 选择器的
         // first(n) 做法一致），其余的需再勾选跑下一轮。
         body.ids = checkSel.first(500);
-        askCheckRun('检测选中', checkSel.overLimitText(ids.length, 500, '条', '检测'), start);
+        askCheckRun('检测选中', checkSel.overLimitText(ids.length, 500, '条', '检测') + '如选本地浏览器源：浏览器结论不覆盖服务端判定、不恢复灰链，也不驱动自动隐藏。', start);
         return;
       }
       body.ids = ids;
-      askCheckRun('检测选中', '将检测选中的 ' + ids.length + ' 条链接。继续？', start);
+      askCheckRun('检测选中', '将检测选中的 ' + ids.length + ' 条链接。如选本地浏览器源：浏览器结论不覆盖服务端判定、不恢复灰链，也不驱动自动隐藏。继续？', start);
       return;
     }
     if (scope === 'all') {
@@ -3652,6 +3660,8 @@
       var box = document.getElementById('dedupeSummary');
       box.style.display = '';
       var html = '扫描 ' + d.scanned + ' 条，' + d.groups + ' 组重复，可清理 ' + d.duplicates + ' 条';
+      var pendingN = dedupePendingCount(d);
+      if (pendingN > 0) html += '（范围内另有 ' + pendingN + ' 条待审核未扫描）';
       if (d.samples && d.samples.length) {
         html += '<ul>' + d.samples.slice(0, 8).map(function (s) {
           return '<li title="' + esc(s.url || '') + '">' + esc(s.url || '') + ' <b>×' + s.count + '</b></li>';
@@ -3661,13 +3671,28 @@
       document.getElementById('dedupeConfirm').disabled = !(d.duplicates > 0);
     });
   };
+  // Pending submissions never take part in dedupe; the count rides in the
+  // backend message (no structured field yet), so parse it back out for
+  // display instead of silently dropping the note.
+  function dedupePendingCount(d) {
+    if (!d) return 0;
+    if (d.pendingSkipped) return d.pendingSkipped;
+    var m = /另有 (\d+) 条待审核/.exec(d.message || '');
+    return m ? Number(m[1]) : 0;
+  }
   window.dedupeRun = function () {
     if (!dedupeState) return;
     var btn = document.getElementById('dedupeConfirm');
     btn.disabled = true; btn.textContent = '处理中…';
     api('/api/admin/links/dedupe', 'POST', dedupePayload(false)).then(function (r) {
       btn.textContent = '确认去重';
-      if (r.ok) { closeModal('dedupeModal'); reloadSoon('已清理 ' + (r.data.removed || 0) + ' 条重复', 900); }
+      if (r.ok) {
+        closeModal('dedupeModal');
+        var note = '已清理 ' + (r.data.removed || 0) + ' 条重复';
+        var pendingN = dedupePendingCount(r.data);
+        if (pendingN > 0) note += '（范围内另有 ' + pendingN + ' 条待审核未扫描）';
+        reloadSoon(note, 900);
+      }
       else { btn.disabled = false; show('dedupeMsg', r.data.message || '去重失败'); }
     });
   };
@@ -5006,10 +5031,16 @@
     document.getElementById('mfaSetup').style.display = '';
     document.getElementById('mfaEnableBtn').style.display = 'none';
   }
+  function mfaSetupPassword() {
+    var el = document.getElementById('mfaPwdSetup');
+    return el ? el.value || '' : '';
+  }
   window.mfaStart = function () {
     if (mfaSetupBusy) return;
+    var pwd = mfaSetupPassword();
+    if (!pwd) { show('mfaMsg', '请输入当前密码'); return; }
     mfaSetupBusy = true;
-    api('/api/auth/mfa/setup', 'POST').then(function (r) {
+    api('/api/auth/mfa/setup', 'POST', { password: pwd }).then(function (r) {
       mfaSetupBusy = false;
       if (!r.ok || !r.data.secret) { show('mfaMsg', (r.data && r.data.message) || '获取密钥失败'); return; }
       showMfaSetup(r);
@@ -5018,10 +5049,11 @@
   // Regenerate the pending secret (e.g. the authenticator entry was lost).
   // The old secret and QR code become invalid immediately, so confirm first.
   window.mfaRegenerate = function () {
+    if (!mfaSetupPassword()) { show('mfaMsg', '请输入当前密码'); return; }
     ask('重新生成密钥', '重新生成后，之前显示的密钥和二维码立即作废，已录入验证器 App 的旧条目将无法使用。确定重新生成吗？', 'delete', '', function () {
       if (mfaSetupBusy) return;
       mfaSetupBusy = true;
-      api('/api/auth/mfa/setup', 'POST', { regenerate: true }).then(function (r) {
+      api('/api/auth/mfa/setup', 'POST', { regenerate: true, password: mfaSetupPassword() }).then(function (r) {
         mfaSetupBusy = false;
         if (!r.ok || !r.data.secret) { show('mfaMsg', (r.data && r.data.message) || '重新生成失败'); return; }
         showMfaSetup(r);
@@ -5032,6 +5064,11 @@
   window.mfaCancel = function () {
     document.getElementById('mfaSetup').style.display = 'none';
     document.getElementById('mfaEnableBtn').style.display = '';
+    var pwdEl = document.getElementById('mfaPwdSetup');
+    if (pwdEl) pwdEl.value = '';
+    var codeEl = document.getElementById('mfaCode');
+    if (codeEl) codeEl.value = '';
+    mfaSecretText = '';
   };
   window.copySecret = function () {
     if (!mfaSecretText) return;
@@ -5052,12 +5089,25 @@
     if (input.type === 'password') { input.type = 'text'; btn.textContent = '隐藏'; }
     else { input.type = 'password'; btn.textContent = '显示'; }
   };
+  var mfaVerifyBusy = false;
   window.mfaConfirm = function () {
+    if (mfaVerifyBusy) return;
     var code = (document.getElementById('mfaCode').value || '').trim();
     if (!code) { show('mfaMsg', '请输入动态码'); return; }
-    api('/api/auth/mfa/verify', 'POST', { code: code }).then(function (r) {
+    var pwd = mfaSetupPassword();
+    if (!pwd) { show('mfaMsg', '请输入当前密码'); return; }
+    mfaVerifyBusy = true;
+    var btn = document.getElementById('mfaConfirmBtn');
+    if (btn) btn.disabled = true;
+    api('/api/auth/mfa/verify', 'POST', { code: code, password: pwd }).then(function (r) {
+      mfaVerifyBusy = false;
+      if (btn) btn.disabled = false;
       if (r.ok) reloadSoon('MFA 已开启', 700);
       else show('mfaMsg', r.data.message || '验证失败');
+    }).catch(function () {
+      mfaVerifyBusy = false;
+      if (btn) btn.disabled = false;
+      show('mfaMsg', '网络异常，请重试');
     });
   };
   window.mfaDisable = function () {
@@ -6382,7 +6432,13 @@
       var run = function (runIds) {
         var payload = runIds.length ? { ids: runIds, scope: 'selected' } : { scope: 'all', limit: 200 };
         api('/api/admin/link-icons/run', 'POST', payload).then(function (r) {
-          if (!r.ok) { flash(r.data.message || '补图标启动失败', true); return; }
+          if (!r.ok) {
+            var msg = r.data.message || '补图标启动失败';
+            if (runIds.length && msg.indexOf('没有缺少图标') >= 0) {
+              msg = '所选链接中没有可补图标的（已有图标，或为待审核/全站隐藏库/已删除等不可处理状态）';
+            }
+            flash(msg, true); return;
+          }
           pollIconJob();
         });
       };

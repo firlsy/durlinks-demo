@@ -30,9 +30,10 @@ import (
 // attempt: a failed week must not look delivered.
 
 const (
-	digestDefaultCron = "0 9 * * 1"
-	digestWindowDays  = 7
-	digestMaxItems    = 20
+	digestDefaultCron   = "0 9 * * 1"
+	digestWindowDays    = 7
+	digestMaxWindowDays = 31
+	digestMaxItems      = 20
 )
 
 type digestItem struct {
@@ -54,11 +55,29 @@ func digestCronOrDefault(expr string) string {
 // digestMaxItems, newest first). end is the window's closing instant: the
 // cron fire time for a scheduled digest, or now for an instant preview.
 func (a *App) buildWeeklyDigest(end time.Time, since time.Time) (string, int, error) {
-	start := end.AddDate(0, 0, -digestWindowDays)
+	return a.buildWeeklyDigestWindow(end, since, digestWindowDays*24*time.Hour)
+}
+
+// buildWeeklyDigestWindow is buildWeeklyDigest with an explicit window cap:
+// the scheduled path passes the schedule's actual interval (capped at
+// digestMaxWindowDays), so a monthly digest covers its whole month instead
+// of truncating to a week and losing the rest.
+func (a *App) buildWeeklyDigestWindow(end, since time.Time, window time.Duration) (string, int, error) {
+	if window <= 0 || window > digestMaxWindowDays*24*time.Hour {
+		window = digestMaxWindowDays * 24 * time.Hour
+	}
+	start := end.Add(-window)
 	if since.After(start) {
 		start = since
 	}
-	where := `l."IsDeleted" = ` + a.db.False() + ` AND ` + a.db.siteVisibleLinkCond("l") + ` AND ` + checkFailedSQL(`l."CheckStatus"`) +
+	// Browser-sourced failures never count, even if a legacy row still
+	// carries a CheckFailedAt from before browser verdicts became
+	// display-only: only server failures start a digest streak.
+	// Pending submissions (SubmissionState = 1) never count either: an
+	// unreviewed row is not a published link, and approval clears its
+	// probe state anyway, so a pre-review failure must not surface in
+	// the digest as a newly broken published link.
+	where := `l."IsDeleted" = ` + a.db.False() + ` AND l."SubmissionState" <> 1 AND ` + a.db.siteVisibleLinkCond("l") + ` AND COALESCE(l."CheckSource",'') <> 'browser' AND ` + checkFailedSQL(`l."CheckStatus"`) +
 		` AND l."CheckFailedAt" IS NOT NULL AND l."CheckFailedAt" > ? AND l."CheckFailedAt" <= ?`
 	args := []any{isoTime(start), isoTime(end)}
 	var total int
@@ -123,11 +142,33 @@ func digestDomain(rawURL string) string {
 	return truncateRunes(strings.TrimSpace(rawURL), 40)
 }
 
+// digestWindowForFire returns how far back the digest for fire may look:
+// the interval since the previous fire, capped at digestMaxWindowDays. A
+// weekly schedule gets 7 days, a monthly one its whole month; a schedule
+// sparser than the cap (yearly, leap-day) is truncated to the cap rather
+// than summarising a year of failures. No previous fire within the
+// search horizon also yields the cap.
+func digestWindowForFire(sched cronSchedule, fire time.Time) time.Duration {
+	prev, ok := sched.prevFire(fire.Add(-time.Minute), (digestMaxWindowDays+9)*24*time.Hour)
+	if !ok {
+		return digestMaxWindowDays * 24 * time.Hour
+	}
+	window := fire.Sub(prev)
+	if window > digestMaxWindowDays*24*time.Hour {
+		return digestMaxWindowDays * 24 * time.Hour
+	}
+	if window <= 0 {
+		return digestWindowDays * 24 * time.Hour
+	}
+	return window
+}
+
 // digestDue reports whether the digest should fire at now, and the fire time
 // it is for. A fire time counts as due when the digest is on, it is the latest
-// cron fire at or before now (within the last 8 days, so a server that was
-// down for weeks does not send a stale digest), and no digest has been
-// recorded for it yet.
+// cron fire at or before now (within the last digestMaxWindowDays+1 days, so
+// a monthly schedule still sends when the server comes back a couple of
+// weeks after its fire, while a server down far longer does not send a
+// stale digest), and no digest has been recorded for it yet.
 func digestDue(cfg *NotifyConfig, now time.Time) (time.Time, bool) {
 	if !cfg.DigestEnabled {
 		return time.Time{}, false
@@ -136,7 +177,7 @@ func digestDue(cfg *NotifyConfig, now time.Time) (time.Time, bool) {
 	if err != nil {
 		return time.Time{}, false
 	}
-	fire, ok := sched.prevFire(now, 8*24*time.Hour)
+	fire, ok := sched.prevFire(now, (digestMaxWindowDays+1)*24*time.Hour)
 	if !ok {
 		return time.Time{}, false
 	}
@@ -165,6 +206,18 @@ func (a *App) prepareWeeklyDigest(now time.Time) (string, time.Time, *NotifyConf
 	if !due {
 		return "", time.Time{}, nil, false, nil
 	}
+	if cfg.DigestLastSentAt == nil {
+		// Legacy/first-run config with no watermark: establish it at
+		// this fire and send nothing. Backfilling the past interval
+		// would report failures from before the digest existed (the
+		// save path advances the watermark on enable for the same
+		// reason); the next fire is the first real digest.
+		cfg.DigestLastSentAt = &fire
+		if err := a.saveNotifyConfig(cfg); err != nil {
+			return "", time.Time{}, nil, false, err
+		}
+		return "", time.Time{}, nil, false, nil
+	}
 	if !cfg.DingEnabled && !cfg.MailEnabled {
 		// Channels off: advance the watermark without sending, so
 		// re-enabling later (or unhiding a library) never backfills
@@ -175,11 +228,12 @@ func (a *App) prepareWeeklyDigest(now time.Time) (string, time.Time, *NotifyConf
 		}
 		return "", time.Time{}, nil, false, nil
 	}
-	since := fire.AddDate(0, 0, -digestWindowDays)
-	if cfg.DigestLastSentAt != nil {
-		since = *cfg.DigestLastSentAt
+	since := *cfg.DigestLastSentAt
+	window := digestWindowDays * 24 * time.Hour
+	if sched, err := parseCronExpr(digestCronOrDefault(cfg.DigestCron)); err == nil {
+		window = digestWindowForFire(sched, fire)
 	}
-	text, _, err := a.buildWeeklyDigest(fire, since)
+	text, _, err := a.buildWeeklyDigestWindow(fire, since, window)
 	if err != nil {
 		return "", time.Time{}, nil, false, err
 	}
@@ -202,8 +256,43 @@ func (a *App) markDigestDelivered(fire time.Time) error {
 	if err != nil {
 		return err
 	}
+	// Never move backwards: a late-finishing older send (goroutine
+	// scheduling, a slow SMTP server) must not rewind the delivered
+	// time a newer digest already recorded.
+	if cfg.DigestLastDeliveredAt != nil && !cfg.DigestLastDeliveredAt.Before(fire) {
+		return nil
+	}
 	cfg.DigestLastDeliveredAt = &fire
 	return a.saveNotifyConfig(cfg)
+}
+
+// dispatchDigestWith sends the digest per channel and reports whether at
+// least one channel accepted it. dispatchNotifyWith's flat error list
+// cannot distinguish "both failed" from "DingTalk ok, mail failed", and
+// the delivered timestamp must be recorded for the partial success too —
+// the admin did receive the digest. Done here in digest.go (per-channel
+// sendDing/sendMail) instead of changing notify.go's shared contract.
+// The send functions are parameters so tests can stub one channel.
+func dispatchDigestWith(cfg *NotifyConfig, text string,
+	ding func(*NotifyConfig, string) error,
+	mail func(*NotifyConfig, string, string) error) (bool, []string) {
+	delivered := false
+	var errs []string
+	if cfg.DingEnabled {
+		if err := ding(cfg, text); err != nil {
+			errs = append(errs, "钉钉："+err.Error())
+		} else {
+			delivered = true
+		}
+	}
+	if cfg.MailEnabled {
+		if err := mail(cfg, notifyTitle(text, "新投稿"), text); err != nil {
+			errs = append(errs, "邮件："+err.Error())
+		} else {
+			delivered = true
+		}
+	}
+	return delivered, errs
 }
 
 // checkDigestTick runs once a minute from the scheduler loop. It never blocks
@@ -221,12 +310,17 @@ func (a *App) checkDigestTick() {
 		// Send with the config captured at prepare time: re-reading it here
 		// could see the channels disabled in between and then log "已推送"
 		// for a digest that was never sent.
-		if errs := a.dispatchNotifyWith(cfg, text); len(errs) > 0 {
-			a.logf("失效周汇总推送失败：%s", strings.Join(errs, "；"))
-		} else {
+		delivered, errs := dispatchDigestWith(cfg, text, sendDing, sendMail)
+		if delivered {
 			if err := a.markDigestDelivered(fire); err != nil {
 				a.logf("记录失效周汇总送达时间失败：%v", err)
 			}
+		}
+		if len(errs) > 0 {
+			// Partial success still records the delivery above; the
+			// failing channel is logged either way.
+			a.logf("失效周汇总推送失败：%s", strings.Join(errs, "；"))
+		} else {
 			a.logf("失效周汇总已推送")
 		}
 	}()
@@ -247,11 +341,18 @@ func (a *App) handleTestDigest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "请先启用至少一个通知渠道")
 		return
 	}
-	since := time.Now().AddDate(0, 0, -digestWindowDays)
+	now := time.Now()
+	window := digestWindowDays * 24 * time.Hour
+	if sched, err := parseCronExpr(digestCronOrDefault(cfg.DigestCron)); err == nil {
+		if fire, ok := sched.prevFire(now, (digestMaxWindowDays+1)*24*time.Hour); ok {
+			window = digestWindowForFire(sched, fire)
+		}
+	}
+	since := now.Add(-window)
 	if cfg.DigestLastSentAt != nil {
 		since = *cfg.DigestLastSentAt
 	}
-	text, total, err := a.buildWeeklyDigest(time.Now(), since)
+	text, total, err := a.buildWeeklyDigestWindow(now, since, window)
 	if err != nil {
 		writeInternalErr(w, err)
 		return

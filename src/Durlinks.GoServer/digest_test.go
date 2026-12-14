@@ -218,51 +218,65 @@ func TestDigestDue(t *testing.T) {
 	if _, due := digestDue(cfg, monday9); due {
 		t.Errorf("cron 非法时不应触发")
 	}
-	// Monthly cron whose fire time is 9 days back: stale, skip (8-day cap).
+	// Monthly cron whose fire time is 9 days back: still due — sparse
+	// schedules get a catch-up window covering their interval (the
+	// window ends at the fire time, so the content is not stale).
 	cfg.DigestCron = "0 9 1 * *"
 	cfg.DigestLastSentAt = nil
-	if _, due := digestDue(cfg, time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)); due {
-		t.Errorf("上次触发在 8 天前时不应补发过期汇总")
+	if fire, due := digestDue(cfg, time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)); !due || !fire.Equal(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)) {
+		t.Errorf("月度触发 9 天后应仍可补发，fire=%v due=%v", fire, due)
+	}
+	// Yearly cron whose fire is 45 days back: beyond the catch-up cap,
+	// skip rather than sending a stale digest.
+	cfg.DigestCron = "0 9 1 1 *"
+	if _, due := digestDue(cfg, time.Date(2026, 2, 15, 9, 0, 0, 0, time.UTC)); due {
+		t.Errorf("触发点在 32 天前时不应补发过期汇总")
 	}
 }
 
 func TestPrepareWeeklyDigest(t *testing.T) {
 	a := newTestApp(t)
-	now := time.Now()
+	// Fixed schedule: weekly Monday 9:00, watermark at last week's fire.
+	// (A nil watermark only establishes itself now — see
+	// TestPrepareWeeklyDigestNilWatermarkEstablishesOnly — and sub-daily
+	// crons are rejected at save time.)
+	monday := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	lastMonday := monday.AddDate(0, 0, -7)
 	for i := 0; i < 2; i++ {
 		id := testLink(t, a, "d", "https://example.com/d"+itoa(i), "", nil)
-		setLinkCheck(t, a, id, checkBroken, now.AddDate(0, 0, -1))
+		setLinkCheck(t, a, id, checkBroken, monday.AddDate(0, 0, -1))
 	}
 	cfg, err := a.loadNotifyConfig()
 	if err != nil {
 		t.Fatalf("loadNotifyConfig 失败：%v", err)
 	}
 	cfg.DigestEnabled = true
-	cfg.DigestCron = "* * * * *"
+	cfg.DigestCron = "0 9 * * 1"
 	cfg.DingEnabled = true
 	cfg.DingWebhook = "https://example.com/hook"
+	cfg.DigestLastSentAt = &lastMonday
 	if err := a.saveNotifyConfig(cfg); err != nil {
 		t.Fatalf("saveNotifyConfig 失败：%v", err)
 	}
-	text, fire, _, due, err := a.prepareWeeklyDigest(now)
+	text, fire, _, due, err := a.prepareWeeklyDigest(monday.Add(time.Hour))
 	if err != nil {
 		t.Fatalf("prepareWeeklyDigest 失败：%v", err)
 	}
 	if !due {
 		t.Fatalf("应触发汇总，due=false")
 	}
-	if !fire.Equal(now.Truncate(time.Minute)) {
-		t.Errorf("fire = %v, want 当前分钟 %v", fire, now.Truncate(time.Minute))
+	if !fire.Equal(monday) {
+		t.Errorf("fire = %v, want 周一 9:00 %v", fire, monday)
 	}
 	if !strings.Contains(text, "新增失效 2 条") {
 		t.Errorf("汇总文本不对：\n%s", text)
 	}
 	// Watermark advanced to the fire time: a second call is not due.
 	cfg2, _ := a.loadNotifyConfig()
-	if cfg2.DigestLastSentAt == nil {
-		t.Fatalf("触发后水位未记录")
+	if cfg2.DigestLastSentAt == nil || !cfg2.DigestLastSentAt.Equal(monday) {
+		t.Fatalf("触发后水位未记录到触发点：%v", cfg2.DigestLastSentAt)
 	}
-	if _, _, _, due2, err := a.prepareWeeklyDigest(now); err != nil || due2 {
+	if _, _, _, due2, err := a.prepareWeeklyDigest(monday.Add(time.Hour)); err != nil || due2 {
 		t.Errorf("第二次 prepareWeeklyDigest due=%v err=%v, want false/nil", due2, err)
 	}
 	// Disabled: not due, watermark untouched.
@@ -270,18 +284,23 @@ func TestPrepareWeeklyDigest(t *testing.T) {
 	if err := a.saveNotifyConfig(cfg2); err != nil {
 		t.Fatalf("saveNotifyConfig 失败：%v", err)
 	}
-	if _, _, _, due3, _ := a.prepareWeeklyDigest(now.Add(time.Hour)); due3 {
+	if _, _, _, due3, _ := a.prepareWeeklyDigest(monday.AddDate(0, 0, 7)); due3 {
 		t.Errorf("开关关闭时 prepareWeeklyDigest 不应触发")
 	}
-	// No channel: not due.
+	// No channel: not due, but the watermark still advances past the
+	// fire so re-enabling a channel later does not backfill.
 	cfg2.DigestEnabled = true
 	cfg2.DingEnabled = false
 	cfg2.MailEnabled = false
 	if err := a.saveNotifyConfig(cfg2); err != nil {
 		t.Fatalf("saveNotifyConfig 失败：%v", err)
 	}
-	if _, _, _, due4, _ := a.prepareWeeklyDigest(now.Add(2 * time.Hour)); due4 {
+	if _, _, _, due4, _ := a.prepareWeeklyDigest(monday.AddDate(0, 0, 7)); due4 {
 		t.Errorf("无通知渠道时 prepareWeeklyDigest 不应触发")
+	}
+	cfg3, _ := a.loadNotifyConfig()
+	if cfg3.DigestLastSentAt == nil || !cfg3.DigestLastSentAt.Equal(monday.AddDate(0, 0, 7)) {
+		t.Errorf("无渠道时水位应推进到触发点，实际 %v", cfg3.DigestLastSentAt)
 	}
 }
 

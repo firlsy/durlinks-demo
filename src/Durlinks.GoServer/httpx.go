@@ -165,7 +165,11 @@ func parseLinkQuery(r *http.Request) (LinkQuery, error) {
 		q.StarredOnly = true
 	}
 	// Hot list: ?hot=1 restricts to clicked links, ranked by click total.
-	if r.URL.Query().Get("hot") == "1" {
+	// Featured and hot are mutually exclusive tabs and featured wins — the
+	// same rule the SSR page, the public API and the RSS feeds apply. It is
+	// enforced here, in the shared parser, so the admin list cannot produce
+	// a featured∩hot intersection no other surface shows.
+	if !q.StarredOnly && r.URL.Query().Get("hot") == "1" {
 		q.HotOnly = true
 	}
 	// Probe-status filter: same whitelist as the SSR category page — exact

@@ -178,7 +178,13 @@ bash deploy/go/build-linux.sh amd64 && python deploy/go/remote_deploy.py \
   --remote-dir /opt/durlinks-demo --health http://127.0.0.1:8789/
 ```
 
-Credentials are read from root-level `secrets.env`, which is not committed.
+Credentials are read from root-level `secrets.env`, which is not committed. It holds
+`SERVER_HOST` / `SERVER_SSH_PORT` / `SERVER_USER` / `SERVER_PASSWORD` and must also carry an
+SSH trust anchor: `SERVER_HOST_KEY_SHA256=SHA256:<base64>` (pinned host-key fingerprint), or a
+`known_hosts` entry for the server (path overridable via `SERVER_KNOWN_HOSTS`). Without one
+the deploy scripts refuse to connect — there is no silent first-use trust. Source priority is
+CLI flag > env file > process environment, so the env file is authoritative over residual
+shell values; `--password` on the command line is refused. See `docs/DEPLOY-TEST.md`.
 
 ### 4.2 Windows one-click start
 
@@ -276,6 +282,8 @@ cp /opt/durlinks/app/appsettings.json /backup/
 ```
 
 Restore by putting the database back (or `pg_restore`) and replacing `appsettings.json`, then restart the service. The admin package export produces a zip with links, libraries, and statistics for cross-machine migration.
+
+Note on pending submissions in the data package: pending submissions in site-visible libraries are exported with the package (the count is stated in the package README.txt and stats.json as `pendingSubmissions`), and restoring the package publishes them directly without review — check them before restoring. Pending submissions in site-hidden libraries are not exported (`siteHiddenPendingSubmissions`). A `libraries.json` that fails validation no longer rejects the whole package: library creation is skipped with a warning and the links restore into the chosen library; individual over-limit link rows are likewise skipped and reported.
 
 ---
 

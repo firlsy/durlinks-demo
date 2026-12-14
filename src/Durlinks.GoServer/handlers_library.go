@@ -4,7 +4,28 @@ import (
 	"database/sql"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 )
+
+// Library field caps, shared by create/update and the backup-package
+// restore (libraries.json): a library the package path may recreate must
+// be one the admin API would accept, and vice versa.
+const (
+	maxLibraryNameRunes = 100
+	maxLibraryDescRunes = 10000
+)
+
+// libraryFieldError validates a trimmed library name/description pair
+// against the caps, returning the user-facing message ("" = valid).
+func libraryFieldError(name string, desc *string) string {
+	if utf8.RuneCountInString(name) > maxLibraryNameRunes {
+		return "名称不能超过 100 字"
+	}
+	if desc != nil && utf8.RuneCountInString(strings.TrimSpace(*desc)) > maxLibraryDescRunes {
+		return "描述不能超过 10000 字"
+	}
+	return ""
+}
 
 // publicLibraries returns publish libraries visible to the given channel (shared by the client homepage and server-side rendering).
 func (a *App) publicLibraries(channel string) ([]LibraryDto, error) {
@@ -83,8 +104,8 @@ func (a *App) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "发布库名称不能为空")
 		return
 	}
-	if len([]rune(name)) > 100 {
-		writeErr(w, http.StatusBadRequest, "名称不能超过 100 字")
+	if msg := libraryFieldError(name, dto.Description); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
 	var exists int
@@ -145,6 +166,10 @@ func (a *App) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(dto.Name)
 	if name == "" {
 		writeErr(w, http.StatusBadRequest, "发布库名称不能为空")
+		return
+	}
+	if msg := libraryFieldError(name, dto.Description); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
 	var target int
@@ -311,6 +336,11 @@ func (a *App) handleReorderLibraries(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"message": "顺序已保存", "count": len(dto.IDs)})
 }
 
+// deleteLibraryAdvisoryKey serializes library deletions on PostgreSQL.
+// Negative on purpose: the per-IP submission keys (advisoryLockKey) are
+// crc32 values in [0, 2^32), so this can never collide with one.
+const deleteLibraryAdvisoryKey = -0x4455524C // "DURL"
+
 // handleDeleteLibrary POST /api/admin/libraries/{id}/delete (password double-confirmation + cascading soft-delete of links)
 func (a *App) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r, "id")
@@ -342,9 +372,32 @@ func (a *App) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	if err := a.lockLinkWriteOrder(tx); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	// Serialize deletions before the "at least one library" count:
+	// locking only the target row let two concurrent deletes of the
+	// last two libraries each count the other as remaining and both
+	// commit, leaving zero. The advisory lock is taken after the
+	// Links/LinkTags table locks and before any library/link row lock
+	// (the established order), and only deleters take this key — a
+	// waiting deleter holds nothing but self-compatible ROW EXCLUSIVE
+	// table locks, so it can never be part of a lock cycle with the
+	// holder. SQLite serializes on its single connection instead.
+	if a.db.pg {
+		if _, err := tx.Exec(`SELECT pg_advisory_xact_lock($1)`, deleteLibraryAdvisoryKey); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+	}
 
 	var name string
-	err = tx.QueryRow(a.db.Rebind(`SELECT "Name" FROM "PublishLibraries" WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()), id).Scan(&name)
+	libQuery := `SELECT "Name" FROM "PublishLibraries" WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False()
+	if a.db.pg {
+		libQuery += ` FOR UPDATE`
+	}
+	err = tx.QueryRow(a.db.Rebind(libQuery), id).Scan(&name)
 	if err == sql.ErrNoRows {
 		writeErr(w, http.StatusNotFound, "发布库不存在或已删除")
 		return
@@ -353,11 +406,57 @@ func (a *App) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	// Counted under the advisory lock above, so a concurrent delete of
+	// another library has either committed (and is excluded here) or
+	// not started counting yet.
 	var remaining int
-	_ = tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "PublishLibraries" WHERE "IsDeleted" = `+a.db.False()+` AND "Id" <> ?`), id).Scan(&remaining)
+	if err := tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "PublishLibraries" WHERE "IsDeleted" = `+a.db.False()+` AND "Id" <> ?`), id).Scan(&remaining); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
 	if remaining == 0 {
 		writeErr(w, http.StatusBadRequest, "至少保留一个发布库")
 		return
+	}
+
+	// Pending submissions targeting this library are rejected in the
+	// same transaction and their batches recalculated: soft-deleting
+	// them while still SubmissionState=pending would leave the batch
+	// pending forever (nothing left to review, status never settles).
+	pendingRows, err := tx.Query(a.db.Rebind(`SELECT DISTINCT "SubmissionId" FROM "Links"
+		WHERE "LibraryId" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()+` AND "SubmissionId" IS NOT NULL`), id, SubmissionPending)
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	var batchIDs []int
+	for pendingRows.Next() {
+		var batchID int
+		if err := pendingRows.Scan(&batchID); err != nil {
+			pendingRows.Close()
+			writeInternalErr(w, err)
+			return
+		}
+		batchIDs = append(batchIDs, batchID)
+	}
+	pendingRows.Close()
+	if err := pendingRows.Err(); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	rejRes, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsDeleted" = ?, "IsHidden" = ?, "SubmissionState" = ?
+		WHERE "LibraryId" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()),
+		a.db.BoolValue(true), a.db.BoolValue(true), SubmissionRejected, id, SubmissionPending)
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	rejectedPending, _ := rejRes.RowsAffected()
+	for _, batchID := range batchIDs {
+		if err := a.syncBatchStatusQ(tx, batchID); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
 	}
 
 	res, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsDeleted" = ? WHERE "LibraryId" = ? AND "IsDeleted" = `+a.db.False()), a.db.BoolValue(true), id)
@@ -366,6 +465,19 @@ func (a *App) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deletedLinks, _ := res.RowsAffected()
+	deletedLinks += rejectedPending
+	// Recognition tasks that have not been imported yet lose their
+	// target with the library: null it in the same transaction so the
+	// task stays visible and re-targetable (NULL-library tasks are
+	// site-visible and follow the default-library assignment) instead
+	// of pointing at a deleted library that import would reject.
+	// Imported tasks keep their historical target.
+	taskRes, err := tx.Exec(a.db.Rebind(`UPDATE "ImportTasks" SET "LibraryId" = NULL WHERE "LibraryId" = ? AND "Status" <> ?`), id, taskImported)
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	retargetedTasks, _ := taskRes.RowsAffected()
 	if _, err := tx.Exec(a.db.Rebind(`UPDATE "PublishLibraries" SET "IsDeleted" = ? WHERE "Id" = ?`), a.db.BoolValue(true), id); err != nil {
 		writeInternalErr(w, err)
 		return
@@ -374,8 +486,8 @@ func (a *App) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
-	a.logf("发布库已删除：%s(Id=%d)，操作人 %s，连带软删除链接 %d 条", name, id, claims.UniqueName, deletedLinks)
-	writeOK(w, map[string]any{"message": "已删除", "deletedLinks": deletedLinks})
+	a.logf("发布库已删除：%s(Id=%d)，操作人 %s，连带软删除链接 %d 条（其中待审核投稿拒绝 %d 条），未导入识别任务 %d 个已解除目标库", name, id, claims.UniqueName, deletedLinks, rejectedPending, retargetedTasks)
+	writeOK(w, map[string]any{"message": "已删除", "deletedLinks": deletedLinks, "rejectedPending": rejectedPending, "retargetedTasks": retargetedTasks})
 }
 
 // handleDeleteLibraryLegacy DELETE /api/admin/libraries/{id} (kept for notice only; performs no deletion)

@@ -22,6 +22,33 @@ type enrichResult struct {
 	Summary string
 }
 
+// Model-output caps for enrichment. The prompt asks for at most 4 short
+// tags and a one-line summary, but model output is untrusted input: a
+// runaway response must not land unbounded tags (each one a dictionary
+// write in applyEnrich) or an over-long summary in the database. Clamping
+// (not rejecting) is right here — enrichment is a background nicety, and
+// a truncated result beats failing the whole batch.
+const (
+	maxEnrichTags     = 4
+	maxEnrichTagRunes = 50
+)
+
+// clampEnrichResult is the single exit gate for enrichResult values:
+// tags are trimmed, EqualFold-deduped, length- and count-capped, and the
+// summary is trimmed and capped at linkCapSummary. enrichOne,
+// githubFallbackResult and applyEnrich all pass through it, so no caller
+// can write an unclamped result.
+func clampEnrichResult(r enrichResult) enrichResult {
+	tags := dedupeFoldStrings(r.Tags, maxEnrichTags)
+	for i, tag := range tags {
+		tags[i] = clampRunes(tag, maxEnrichTagRunes)
+	}
+	// Truncation can make two distinct tags identical; dedupe again.
+	r.Tags = dedupeFoldStrings(tags, maxEnrichTags)
+	r.Summary = clampRunes(strings.TrimSpace(r.Summary), linkCapSummary)
+	return r
+}
+
 // enrichOne generates tags and a summary for a single link.
 func (a *App) enrichOne(ctx context.Context, cfg *LlmConfig, title, linkURL, remark string) (enrichResult, error) {
 	// GitHub repos carry an author-written About; fetch it before prompting so the
@@ -64,7 +91,7 @@ func (a *App) enrichOne(ctx context.Context, cfg *LlmConfig, title, linkURL, rem
 		return enrichResult{}, fmt.Errorf("解析模型输出失败: %w", err)
 	}
 	result := enrichResult{
-		Tags:    normalizeTags(parsed.Tags, 4),
+		Tags:    normalizeTags(parsed.Tags, maxEnrichTags),
 		Summary: strings.TrimSpace(parsed.Summary),
 	}
 	// "优先把 About 写进摘要": reject refusals / empty output and fall back to
@@ -72,7 +99,7 @@ func (a *App) enrichOne(ctx context.Context, cfg *LlmConfig, title, linkURL, rem
 	if about != nil && about.Description != "" && (result.Summary == "" || weakSummary(result.Summary)) {
 		result.Summary = githubAboutSummary(about)
 	}
-	return result, nil
+	return clampEnrichResult(result), nil
 }
 
 // githubFallbackResult builds tags and a summary purely from repository metadata.
@@ -85,10 +112,10 @@ func githubFallbackResult(about *githubAbout) enrichResult {
 		tags = append(tags, about.Language)
 	}
 	tags = append(tags, about.Topics...)
-	return enrichResult{
-		Tags:    normalizeTags(tags, 4),
+	return clampEnrichResult(enrichResult{
+		Tags:    normalizeTags(tags, maxEnrichTags),
 		Summary: githubRepoBlurb(about),
-	}
+	})
 }
 
 // defaultLLMConfig returns the default usable config: prefer IsDefault, then earliest created.
@@ -108,25 +135,43 @@ func (a *App) defaultLLMConfig() (*LlmConfig, error) {
 // user-initiated single enrichment and batch mode "all"; batch mode "missing" must
 // pass false, otherwise user-written summaries would be silently overwritten (data loss).
 func (a *App) applyEnrich(linkID int, r enrichResult, overwriteSummary bool) error {
+	// Defense in depth: enrichOne already clamps, but applyEnrich is the
+	// write gate, so an unclamped result from any future caller is still
+	// bounded here (tags count/length, summary at linkCapSummary).
+	r = clampEnrichResult(r)
 	tx, err := a.db.sql.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	// Global lock order (Links, LinkTags, then dictionary): the tag
+	// writes below touch the Tags dictionary, and without the table
+	// locks a concurrent category write could deadlock against this
+	// transaction on PostgreSQL.
+	if err := a.lockLinkWriteOrder(tx); err != nil {
+		return err
+	}
 
-	// AI-generated summaries are truncated, not rejected: the enrichment is
-	// one background job among many, and a 400 here would fail the whole
-	// batch. Same cap as the admin save path (linkCapSummary, not a
-	// literal, so the two cannot drift apart again — L5).
-	if len([]rune(r.Summary)) > linkCapSummary {
-		r.Summary = string([]rune(r.Summary)[:linkCapSummary])
+	// A pending-review submission (SubmissionState=1) is not an enrichable
+	// link: its content is the submitter's, awaiting a human decision, and
+	// explicit-id enrichment must not rewrite it. Deleted rows likewise.
+	// The link row is locked (PG FOR UPDATE) and re-checked under that
+	// lock, so a concurrent delete/review serializes against the
+	// enrichment instead of landing between check and tag writes.
+	eligibleQuery := `SELECT "Id" FROM "Links" WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False() + ` AND "SubmissionState" <> 1`
+	if a.db.pg {
+		eligibleQuery += ` FOR UPDATE`
+	}
+	var eligibleID int
+	if err := tx.QueryRow(a.db.Rebind(eligibleQuery), linkID).Scan(&eligibleID); err != nil {
+		return err // sql.ErrNoRows when deleted/pending/gone
 	}
 
 	if r.Summary != "" {
-		summarySQL := `UPDATE "Links" SET "Summary" = ? WHERE "Id" = ?`
+		summarySQL := `UPDATE "Links" SET "Summary" = ? WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False() + ` AND "SubmissionState" <> 1`
 		if !overwriteSummary {
 			// Only write when the original summary is empty; never touch user-written content
-			summarySQL = `UPDATE "Links" SET "Summary" = ? WHERE "Id" = ? AND COALESCE("Summary",'') = '' AND "IsDeleted" = ` + a.db.False()
+			summarySQL = `UPDATE "Links" SET "Summary" = ? WHERE "Id" = ? AND COALESCE("Summary",'') = '' AND "IsDeleted" = ` + a.db.False() + ` AND "SubmissionState" <> 1`
 		}
 		if _, err := tx.Exec(a.db.Rebind(summarySQL), r.Summary, linkID); err != nil {
 			return err
@@ -137,7 +182,7 @@ func (a *App) applyEnrich(linkID int, r enrichResult, overwriteSummary bool) err
 	// vs s) and reuse the dictionary spelling when one differs only by case,
 	// like replaceTags does — otherwise a model returning "ai" next to an
 	// existing "AI" recreates the case duplicate P1-1 closed.
-	var seenNames []string
+	seenNames := newFoldSet(0)
 	rows, err := tx.Query(a.db.Rebind(`SELECT tg."Name" FROM "LinkTags" lt JOIN "Tags" tg ON tg."Id"=lt."TagId" WHERE lt."LinkId" = ?`), linkID)
 	if err != nil {
 		return err
@@ -145,11 +190,19 @@ func (a *App) applyEnrich(linkID int, r enrichResult, overwriteSummary bool) err
 	for rows.Next() {
 		var n string
 		if err := rows.Scan(&n); err == nil {
-			seenNames = append(seenNames, n)
+			seenNames.add(n)
 		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
 	}
 	rows.Close()
 
+	// Resolve spellings first, create missing dictionary rows in
+	// global sorted order, then link them.
+	var names []string
+	var missing []dictEntryInsert
 	for _, raw := range r.Tags {
 		name := strings.TrimSpace(raw)
 		if name == "" {
@@ -159,11 +212,18 @@ func (a *App) applyEnrich(linkID int, r enrichResult, overwriteSummary bool) err
 			return err
 		} else if existing != "" {
 			name = existing
+		} else if !seenNames.has(name) {
+			missing = append(missing, dictEntryInsert{table: "Tags", name: name})
 		}
-		if containsFold(seenNames, name) {
+		if !seenNames.add(name) {
 			continue
 		}
-		seenNames = append(seenNames, name)
+		names = append(names, name)
+	}
+	if err := a.insertDictEntriesSorted(tx, missing); err != nil {
+		return err
+	}
+	for _, name := range names {
 		var tagID int
 		if err := tx.QueryRow(a.db.Rebind(`SELECT "Id" FROM "Tags" WHERE "Name" = ?`), name).Scan(&tagID); err == sql.ErrNoRows {
 			if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "Tags" ("Name") VALUES (?) ON CONFLICT ("Name") DO NOTHING`), name); err != nil {
@@ -193,7 +253,7 @@ func (a *App) handleEnrich(w http.ResponseWriter, r *http.Request) {
 		title, linkURL string
 		remark         sql.NullString
 	)
-	err := a.db.sql.QueryRow(a.db.Rebind(`SELECT "Title","Url",COALESCE("Remark",'') FROM "Links" WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond(`"Links"`)), id).
+	err := a.db.sql.QueryRow(a.db.Rebind(`SELECT "Title","Url",COALESCE("Remark",'') FROM "Links" WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND `+a.db.siteVisibleLinkCond(`"Links"`)), id).
 		Scan(&title, &linkURL, &remark)
 	if err == sql.ErrNoRows {
 		writeErr(w, http.StatusNotFound, "链接不存在")
@@ -376,45 +436,60 @@ func (a *App) handleStartBatchEnrich(w http.ResponseWriter, r *http.Request) {
 // runBatchEnrich fetches candidate links and consumes them at the given concurrency.
 // When linkIDs is non-empty, only links selected in the table are processed.
 func (a *App) runBatchEnrich(ctx context.Context, cfg *LlmConfig, mode string, limit, concurrency, libraryID int, linkIDs []int) {
-	cond := `"IsDeleted" = ` + a.db.False() + ` AND ` + a.db.siteVisibleLinkCond(`"Links"`)
-	args := make([]any, 0, len(linkIDs)+1)
+	// Pending-review submissions are never enrichment candidates, whether
+	// they arrive via explicit selection or the mode/limit scan.
+	cond := `"IsDeleted" = ` + a.db.False() + ` AND "SubmissionState" <> 1 AND ` + a.db.siteVisibleLinkCond(`"Links"`)
 	if libraryID > 0 {
 		cond += fmt.Sprintf(` AND "LibraryId" = %d`, libraryID)
-	}
-	if len(linkIDs) > 0 {
-		marks := make([]string, len(linkIDs))
-		for i, id := range linkIDs {
-			marks[i] = "?"
-			args = append(args, id)
-		}
-		cond += ` AND "Id" IN (` + strings.Join(marks, ",") + `)`
 	}
 	if mode == "missing" {
 		// Empty summary OR no tags at all
 		cond += ` AND (COALESCE("Summary",'') = '' OR NOT EXISTS (SELECT 1 FROM "LinkTags" lt WHERE lt."LinkId" = "Links"."Id"))`
 	}
-	queryLimit := limit
-	if len(linkIDs) > 0 {
-		queryLimit = len(linkIDs) // Selection mode is not limited by the "count" input
+	// Explicit selections can carry up to 200000 ids; one IN (...) for all
+	// of them would blow past SQLite's variable limit (and needlessly
+	// approach PostgreSQL's). Query in maxINChunk slices and merge — the
+	// selection-order sort below restores the user's order.
+	var ids []int
+	queryChunk := func(chunk []int, queryLimit int) error {
+		c := cond
+		args := make([]any, 0, len(chunk)+1)
+		if len(chunk) > 0 {
+			c += ` AND "Id" IN (` + placeholders(len(chunk)) + `)`
+			args = append(args, intsToArgs(chunk)...)
+		}
+		rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id" FROM "Links" WHERE `+c+` ORDER BY "SortOrder","Id" LIMIT ?`), append(args, queryLimit)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int
+			if err := rows.Scan(&id); err == nil {
+				ids = append(ids, id)
+			}
+		}
+		return rows.Err()
 	}
-	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id" FROM "Links" WHERE `+cond+` ORDER BY "SortOrder","Id" LIMIT ?`), append(args, queryLimit)...)
-	if err != nil {
+	var queryErr error
+	if len(linkIDs) > 0 {
+		for _, chunk := range chunkInts(linkIDs, maxINChunk) {
+			if queryErr = queryChunk(chunk, len(chunk)); queryErr != nil {
+				break
+			}
+		}
+	} else {
+		queryErr = queryChunk(nil, limit)
+	}
+	if queryErr != nil {
 		globalBatch.update(func(s *BatchEnrichStatus) {
 			s.Running = false
-			s.Message = "查询待补料链接失败：" + err.Error()
+			s.Message = "查询待补料链接失败：" + queryErr.Error()
 			now := isoTime(time.Now())
 			s.FinishedAt = &now
 		})
 		return
 	}
-	var ids []int
-	for rows.Next() {
-		var id int
-		if err := rows.Scan(&id); err == nil {
-			ids = append(ids, id)
-		}
-	}
-	rows.Close()
 
 	// In selection mode, process links in the user's selection order so progress maps to the selection one-to-one
 	if len(linkIDs) > 0 {
@@ -459,7 +534,7 @@ func (a *App) runBatchEnrich(ctx context.Context, cfg *LlmConfig, mode string, l
 				// No site-hidden filter here: the candidate snapshot was
 				// taken at batch start, and a started batch finishes even
 				// if its library is hidden mid-run (2B).
-				qerr := a.db.sql.QueryRow(a.db.Rebind(`SELECT "Title","Url",COALESCE("Remark",'') FROM "Links" WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()), id).
+				qerr := a.db.sql.QueryRow(a.db.Rebind(`SELECT "Title","Url",COALESCE("Remark",'') FROM "Links" WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1`), id).
 					Scan(&title, &linkURL, &remark)
 				if qerr != nil {
 					globalBatch.update(func(s *BatchEnrichStatus) {

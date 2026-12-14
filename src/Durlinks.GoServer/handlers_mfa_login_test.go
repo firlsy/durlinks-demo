@@ -31,7 +31,7 @@ func setupMfaLoginApp(t *testing.T, username string) (*App, string) {
 	// Enroll MFA: setup (idempotent) then verify with an independently
 	// computed code, exactly as a real authenticator app would produce.
 	claimsCtx := context.WithValue(context.Background(), claimsKey, &JWTClaims{UniqueName: username, Role: "Admin"})
-	req := httptest.NewRequest("POST", "/api/auth/mfa/setup", nil).WithContext(claimsCtx)
+	req := httptest.NewRequest("POST", "/api/auth/mfa/setup", strings.NewReader(`{"password":"long-enough-123"}`)).WithContext(claimsCtx)
 	rec := httptest.NewRecorder()
 	a.handleMfaSetup(rec, req)
 	if rec.Code != http.StatusOK {
@@ -41,7 +41,7 @@ func setupMfaLoginApp(t *testing.T, username string) (*App, string) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &dto); err != nil || dto.Secret == "" {
 		t.Fatalf("setup 响应解析失败: %v", err)
 	}
-	body := `{"code":` + strconv.Quote(computeTOTP(dto.Secret, time.Now().Unix()/30)) + `}`
+	body := `{"code":` + strconv.Quote(computeTOTP(dto.Secret, time.Now().Unix()/30)) + `,"password":"long-enough-123"}`
 	req = httptest.NewRequest("POST", "/api/auth/mfa/verify", strings.NewReader(body)).WithContext(claimsCtx)
 	rec = httptest.NewRecorder()
 	a.handleMfaVerify(rec, req)

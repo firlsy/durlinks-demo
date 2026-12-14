@@ -839,7 +839,8 @@ func TestBrowserSelectedCrashRecoveryAfterServerVerdict(t *testing.T) {
 }
 
 // Duplicate/concurrent reports of the same (task, link) must land exactly
-// once: one accepted, CheckFailStreak incremented once, counters once.
+// once: one accepted, verdict written once, counters once. (Browser
+// verdicts never increment CheckFailStreak — server-only state.)
 func TestBrowserDuplicateReportStreakOnce(t *testing.T) {
 	a := newTestApp(t)
 	ids := testCheckLinks(t, a, 1)
@@ -878,8 +879,8 @@ func TestBrowserDuplicateReportStreakOnce(t *testing.T) {
 	if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT "CheckFailStreak","CheckStatus" FROM "Links" WHERE "Id" = ?`), ids[0]).Scan(&streak, &status); err != nil {
 		t.Fatal(err)
 	}
-	if streak != 1 || status != checkUnreachable {
-		t.Fatalf("streak=%d status=%q, want 1/unreachable", streak, status)
+	if streak != 0 || status != checkUnreachable {
+		t.Fatalf("streak=%d status=%q, want 0/unreachable（浏览器弱结论不计 streak）", streak, status)
 	}
 	task, _ := a.loadCheckTask(dto.ID)
 	if task.Status != checkTaskDone || task.Done != 1 || task.Failed != 1 {

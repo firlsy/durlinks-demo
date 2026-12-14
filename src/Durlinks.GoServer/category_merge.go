@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // maxMergeSources caps the number of sources in one merge request: each source
@@ -253,17 +254,32 @@ func (a *App) pendingTagRefs(q dbQuerier) ([]pendingTagRef, error) {
 // foldKey canonicalizes a name for EqualFold identity: each rune maps to
 // the smallest rune in its unicode.SimpleFold cycle, so two names share a
 // key exactly when strings.EqualFold calls them the same (strings.ToLower
-// would merge U+0130 with "i", which EqualFold keeps apart).
+// would merge U+0130 with "i", which EqualFold keeps apart, and "ſ" folds
+// with "s" but lowercases to itself). Invalid UTF-8 bytes keep a
+// byte-exact marker so distinct garbage never collides (strings.Map
+// would fold every invalid byte to U+FFFD). This is the one canonical
+// implementation; the import path's foldSet keys on it too.
 func foldKey(s string) string {
-	return strings.Map(func(r rune) rune {
+	var b strings.Builder
+	b.Grow(len(s))
+	for len(s) > 0 {
+		r, size := utf8.DecodeRuneInString(s)
+		if r == utf8.RuneError && size == 1 {
+			b.WriteByte(0)
+			b.WriteByte(s[0])
+			s = s[1:]
+			continue
+		}
 		min := r
 		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
 			if f < min {
 				min = f
 			}
 		}
-		return min
-	}, s)
+		b.WriteRune(min)
+		s = s[size:]
+	}
+	return b.String()
 }
 
 // categoryUsageCount sums the counts of every spelling that is the same
@@ -282,153 +298,401 @@ func categoryUsageCount(counts map[string]int, name string) int {
 	return total
 }
 
-// mergeMultiValue moves links from one atomic value to another inside a
-// comma-separated multi-value field. A link holding both values keeps only
-// `to` (no duplicates); a link holding only `from` gets it replaced in place.
-// Returns the number of links that held `from`.
-func (a *App) mergeMultiValue(q dbQuerier, col, from, to string) (int, error) {
-	rows, err := q.Query(a.db.Rebind(`SELECT "Id", "`+col+`" FROM "Links" WHERE `+
-		a.db.concat(`','`, `"`+col+`"`, `','`)+` `+a.db.likeOp()+` ? ESCAPE '\'`), "%,"+escapeLike(from)+",%")
+// sameCategoryName is the one identity rule for category names: surrounding
+// space and case do not make a different item. Counting
+// (categoryUsageCount), dictionary identity and every migration below use
+// it, so a variant spelling ("web", " Web ") can never survive a merge or
+// rename and revive the item on the next startup backfill.
+func sameCategoryName(a, b string) bool {
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
+// lockCategoryWriteTx takes the global category write lock order —
+// Links, then LinkTags, then the dictionary — in SHARE ROW EXCLUSIVE
+// mode on PostgreSQL (blocks INSERT/UPDATE/DELETE, allows reads). Every
+// category write path (create, rename, merge, case-merge, normalize,
+// delete, batch-delete) takes it first, and link write paths take
+// lockLinkWriteOrder (ROW EXCLUSIVE on Links/LinkTags) before touching a
+// dictionary, so the two families can only wait on each other, never
+// deadlock. SQLite needs no statement: its single pooled connection
+// means the open transaction already excludes every other writer.
+func (a *App) lockCategoryWriteTx(tx *sql.Tx, k categoryKind) error {
+	if !a.db.pg {
+		return nil
+	}
+	for _, table := range []string{"Links", "LinkTags", k.table} {
+		if _, err := tx.Exec(`LOCK TABLE "` + table + `" IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// lockLinkWriteOrder is the link-write side of the global lock order:
+// ROW EXCLUSIVE table locks on Links then LinkTags, taken before any
+// dictionary write (ensureLinkCategories / replaceTags) and before
+// locking a PublishLibraries row. ROW EXCLUSIVE is self-compatible, so
+// concurrent link writes do not block each other; it only conflicts
+// with a category transaction's SHARE ROW EXCLUSIVE, which then waits
+// (or is waited on) with nothing else held — no lock cycle.
+func (a *App) lockLinkWriteOrder(tx *sql.Tx) error {
+	if !a.db.pg {
+		return nil
+	}
+	for _, table := range []string{"Links", "LinkTags"} {
+		if _, err := tx.Exec(`LOCK TABLE "` + table + `" IN ROW EXCLUSIVE MODE`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// rewritePendingTags rewrites pending submissions' PendingTags snapshots
+// in the caller's transaction: entries that are the same tag as `from`
+// (trim + EqualFold) become `to`, or are dropped when remove is true.
+// Without this, approving a submission after its tag was merged, renamed
+// or normalized away would recreate the source tag from the snapshot and
+// undo the category operation. Returns the ids of links whose snapshot
+// changed.
+func (a *App) rewritePendingTags(tx *sql.Tx, from, to string, remove bool) (map[int]bool, error) {
+	changed := map[int]bool{}
+	rows, err := tx.Query(a.db.Rebind(`SELECT "Id", COALESCE("PendingTags", '') FROM "Links"
+		WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" = ? AND COALESCE("PendingTags", '') <> ''`), SubmissionPending)
 	if err != nil {
-		return 0, err
+		return nil, err
+	}
+	type pendingRow struct {
+		id   int
+		tags []string
+	}
+	var pending []pendingRow
+	for rows.Next() {
+		var id int
+		var raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		var tags []string
+		if json.Unmarshal([]byte(raw), &tags) != nil {
+			continue
+		}
+		pending = append(pending, pendingRow{id, tags})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, row := range pending {
+		var out []string
+		touched := false
+		for _, tag := range row.tags {
+			if sameCategoryName(tag, from) && (remove || tag != to) {
+				// A snapshot entry already carrying the exact target
+				// spelling is not a move (case-merge counting: the
+				// keeper's own links must not count as migrated).
+				touched = true
+				if remove {
+					continue
+				}
+				tag = to
+			}
+			if !containsFold(out, tag) {
+				out = append(out, tag)
+			}
+		}
+		if !touched {
+			continue
+		}
+		if out == nil {
+			out = []string{}
+		}
+		raw, err := json.Marshal(out)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "PendingTags" = ? WHERE "Id" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()),
+			string(raw), row.id, SubmissionPending); err != nil {
+			return nil, err
+		}
+		changed[row.id] = true
+	}
+	return changed, nil
+}
+
+// dictVariantEntries lists every dictionary row that is the same item as
+// name under sameCategoryName, so a merge/rename can retire all variant
+// spellings, not just the exact one the caller named.
+func dictVariantEntries(q dbQuerier, table, name string) ([]dictEntry, error) {
+	rows, err := q.Query(`SELECT "Id", "Name" FROM "` + table + `" ORDER BY "Id"`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []dictEntry
+	for rows.Next() {
+		var e dictEntry
+		if err := rows.Scan(&e.id, &e.name); err != nil {
+			return nil, err
+		}
+		if sameCategoryName(e.name, name) {
+			out = append(out, e)
+		}
+	}
+	return out, rows.Err()
+}
+
+// mergeMultiValueSet moves links from one atomic value to another inside
+// a comma-separated multi-value field. Atoms match under
+// sameCategoryName, so case/padding variants migrate too; a link holding
+// both values (in any spelling) keeps only `to`, once. Soft-deleted rows
+// are rewritten as well (so no variant survives anywhere) but are not
+// counted: the returned set holds the undeleted links that held `from`.
+// The scan is a full column read on purpose: a LIKE probe for the exact
+// spelling cannot see " Web " or "web" atoms.
+func (a *App) mergeMultiValueSet(q dbQuerier, col, from, to string) (map[int]bool, error) {
+	rows, err := q.Query(`SELECT "Id", "` + col + `", "IsDeleted" FROM "Links"`)
+	if err != nil {
+		return nil, err
 	}
 	type update struct {
 		id  int
 		val string
 	}
 	var updates []update
+	moved := map[int]bool{}
 	for rows.Next() {
 		var id int
 		var v sql.NullString
-		if err := rows.Scan(&id, &v); err != nil {
+		var deleted any
+		if err := rows.Scan(&id, &v, &deleted); err != nil {
 			rows.Close()
-			return 0, err
+			return nil, err
 		}
 		if !v.Valid {
 			continue
 		}
 		parts := splitMultiValue(v.String)
-		hasFrom, hasTo := false, false
+		hasFrom := false
 		for _, p := range parts {
-			if p == from {
+			// An atom already carrying the exact target spelling is
+			// not a move (merging "web" into "Web" must not count
+			// links that already say "Web").
+			if sameCategoryName(p, from) && p != to {
 				hasFrom = true
-			}
-			if p == to {
-				hasTo = true
+				break
 			}
 		}
 		if !hasFrom {
 			continue
 		}
+		// Rebuild: the first from/to atom becomes `to` in place, every
+		// other from/to spelling drops, unrelated atoms keep order.
 		var out []string
-		if hasTo {
-			for _, p := range parts {
-				if p != from {
-					out = append(out, p)
+		placed := false
+		for _, p := range parts {
+			if sameCategoryName(p, from) || sameCategoryName(p, to) {
+				if !placed {
+					out = append(out, to)
+					placed = true
 				}
+				continue
 			}
-		} else {
-			replaced := false
-			for _, p := range parts {
-				if p == from {
-					if !replaced {
-						out = append(out, to)
-						replaced = true
-					}
-					continue
-				}
-				out = append(out, p)
-			}
+			out = append(out, p)
 		}
 		updates = append(updates, update{id, joinMultiValue(out)})
+		if !scanBool(deleted) {
+			moved[id] = true
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return nil, err
 	}
 	for _, u := range updates {
 		if _, err := q.Exec(a.db.Rebind(`UPDATE "Links" SET "`+col+`" = ? WHERE "Id" = ?`), u.val, u.id); err != nil {
-			return 0, err
+			return nil, err
 		}
 	}
-	return len(updates), nil
+	return moved, nil
 }
 
-// mergeTag moves LinkTags rows from one tag to another, skipping links that
-// already have the target tag, then clears the source tag's rows.
-// Returns the number of links that held the source tag.
-func (a *App) mergeTag(q dbQuerier, from, to string) (int, error) {
-	var fromID, toID int
-	if err := q.QueryRow(a.db.Rebind(`SELECT "Id" FROM "Tags" WHERE "Name" = ?`), from).Scan(&fromID); err != nil {
-		return 0, err
-	}
-	if err := q.QueryRow(a.db.Rebind(`SELECT "Id" FROM "Tags" WHERE "Name" = ?`), to).Scan(&toID); err != nil {
-		return 0, err
-	}
-	rows, err := q.Query(a.db.Rebind(`SELECT "LinkId" FROM "LinkTags" WHERE "TagId" = ?`), fromID)
+// mergeMultiValue is the counting form of mergeMultiValueSet.
+func (a *App) mergeMultiValue(q dbQuerier, col, from, to string) (int, error) {
+	moved, err := a.mergeMultiValueSet(q, col, from, to)
+	return len(moved), err
+}
+
+// mergeSingleValueSet is mergeMultiValueSet for single-value columns
+// (LinkType): every row whose value is the same item as `from` becomes
+// `to`; soft-deleted rows are rewritten but not counted.
+func (a *App) mergeSingleValueSet(q dbQuerier, col, from, to string) (map[int]bool, error) {
+	rows, err := q.Query(`SELECT "Id", "` + col + `", "IsDeleted" FROM "Links"`)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	var linkIDs []int
+	var ids []int
+	moved := map[int]bool{}
 	for rows.Next() {
-		var linkID int
-		if err := rows.Scan(&linkID); err != nil {
+		var id int
+		var v sql.NullString
+		var deleted any
+		if err := rows.Scan(&id, &v, &deleted); err != nil {
 			rows.Close()
-			return 0, err
+			return nil, err
 		}
-		linkIDs = append(linkIDs, linkID)
+		if !v.Valid || !sameCategoryName(v.String, from) || v.String == to {
+			continue
+		}
+		ids = append(ids, id)
+		if !scanBool(deleted) {
+			moved[id] = true
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return 0, err
+		return nil, err
 	}
-	for _, linkID := range linkIDs {
-		var exists int
-		err := q.QueryRow(a.db.Rebind(`SELECT 1 FROM "LinkTags" WHERE "LinkId" = ? AND "TagId" = ? LIMIT 1`), linkID, toID).Scan(&exists)
-		if err == sql.ErrNoRows {
-			if _, err := q.Exec(a.db.Rebind(`INSERT INTO "LinkTags" ("LinkId", "TagId") VALUES (?, ?)`), linkID, toID); err != nil {
-				return 0, err
-			}
-		} else if err != nil {
-			return 0, err
+	for _, id := range ids {
+		if _, err := q.Exec(a.db.Rebind(`UPDATE "Links" SET "`+col+`" = ? WHERE "Id" = ?`), to, id); err != nil {
+			return nil, err
 		}
-	}
-	if _, err := q.Exec(a.db.Rebind(`DELETE FROM "LinkTags" WHERE "TagId" = ?`), fromID); err != nil {
-		return 0, err
-	}
-	return len(linkIDs), nil
-}
-
-// mergeCategoryTx migrates every link association from `from` to `to` and
-// deletes the `from` dictionary entry, all inside the caller's transaction.
-// Returns how many links held `from`.
-func (a *App) mergeCategoryTx(tx *sql.Tx, kind, from, to string) (int, error) {
-	k := categoryKinds[strings.ToLower(kind)]
-	moved := 0
-	var err error
-	if kind == "tag" {
-		moved, err = a.mergeTag(tx, from, to)
-		if err != nil {
-			return 0, err
-		}
-	} else if k.linkCol != "" {
-		if isMultiValueCol(k.linkCol) {
-			moved, err = a.mergeMultiValue(tx, k.linkCol, from, to)
-			if err != nil {
-				return 0, err
-			}
-		} else {
-			var res sql.Result
-			res, err = tx.Exec(a.db.Rebind(`UPDATE "Links" SET "`+k.linkCol+`" = ? WHERE "`+k.linkCol+`" = ?`), to, from)
-			if err != nil {
-				return 0, err
-			}
-			n, _ := res.RowsAffected()
-			moved = int(n)
-		}
-	}
-	if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "`+k.table+`" WHERE "Name" = ?`), from); err != nil {
-		return 0, err
 	}
 	return moved, nil
+}
+
+// mergeTagSet moves LinkTags rows from every dictionary variant of
+// `from` to the `to` tag, skipping links that already have the target,
+// then clears the source variants' rows. PendingTags snapshots naming
+// `from` (any spelling) are rewritten to `to` in the same transaction,
+// so approval cannot resurrect the source tag. The returned set holds
+// the undeleted links that held `from` formally or in a snapshot;
+// soft-deleted associations are still cleared but not counted. The
+// dictionary rows themselves are mergeCategoryTx's job.
+func (a *App) mergeTagSet(tx *sql.Tx, from, to string) (map[int]bool, error) {
+	var toID int
+	if err := tx.QueryRow(a.db.Rebind(`SELECT "Id" FROM "Tags" WHERE "Name" = ?`), to).Scan(&toID); err != nil {
+		return nil, err
+	}
+	variants, err := dictVariantEntries(tx, "Tags", from)
+	if err != nil {
+		return nil, err
+	}
+	moved := map[int]bool{}
+	for _, variant := range variants {
+		if variant.id == toID {
+			continue
+		}
+		rows, err := tx.Query(a.db.Rebind(`SELECT lt."LinkId", l."IsDeleted" FROM "LinkTags" lt
+			JOIN "Links" l ON l."Id" = lt."LinkId" WHERE lt."TagId" = ?`), variant.id)
+		if err != nil {
+			return nil, err
+		}
+		type assoc struct {
+			linkID  int
+			deleted bool
+		}
+		var assocs []assoc
+		for rows.Next() {
+			var linkID int
+			var deleted any
+			if err := rows.Scan(&linkID, &deleted); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			assocs = append(assocs, assoc{linkID, scanBool(deleted)})
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		for _, as := range assocs {
+			var exists int
+			err := tx.QueryRow(a.db.Rebind(`SELECT 1 FROM "LinkTags" WHERE "LinkId" = ? AND "TagId" = ? LIMIT 1`), as.linkID, toID).Scan(&exists)
+			if err == sql.ErrNoRows {
+				if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "LinkTags" ("LinkId", "TagId") VALUES (?, ?)`), as.linkID, toID); err != nil {
+					return nil, err
+				}
+			} else if err != nil {
+				return nil, err
+			}
+			if !as.deleted {
+				moved[as.linkID] = true
+			}
+		}
+		if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "LinkTags" WHERE "TagId" = ?`), variant.id); err != nil {
+			return nil, err
+		}
+	}
+	pending, err := a.rewritePendingTags(tx, from, to, false)
+	if err != nil {
+		return nil, err
+	}
+	for id := range pending {
+		moved[id] = true
+	}
+	return moved, nil
+}
+
+// mergeTag is the counting form of mergeTagSet. It needs a transaction
+// (snapshot rewrite), so unlike the old dbQuerier form it takes *sql.Tx.
+func (a *App) mergeTag(tx *sql.Tx, from, to string) (int, error) {
+	moved, err := a.mergeTagSet(tx, from, to)
+	return len(moved), err
+}
+
+// mergeCategoryTxSet migrates every link association from `from` to `to`
+// (all variant spellings, pending snapshots included for tags) and
+// deletes every dictionary variant of `from` except the `to` row itself,
+// all inside the caller's transaction. Deleting a source that vanished
+// concurrently is an error (RowsAffected checked), never a silent
+// moved: 0. Returns the undeleted links that held `from`.
+func (a *App) mergeCategoryTxSet(tx *sql.Tx, kind, from, to string) (map[int]bool, error) {
+	k, ok := categoryKinds[strings.ToLower(kind)]
+	if !ok {
+		return nil, fmt.Errorf("unknown category kind %q", kind)
+	}
+	var moved map[int]bool
+	var err error
+	switch {
+	case kind == "tag":
+		moved, err = a.mergeTagSet(tx, from, to)
+	case isMultiValueCol(k.linkCol):
+		moved, err = a.mergeMultiValueSet(tx, k.linkCol, from, to)
+	default:
+		moved, err = a.mergeSingleValueSet(tx, k.linkCol, from, to)
+	}
+	if err != nil {
+		return nil, err
+	}
+	variants, err := dictVariantEntries(tx, k.table, from)
+	if err != nil {
+		return nil, err
+	}
+	deleted := 0
+	for _, variant := range variants {
+		if variant.name == to {
+			continue
+		}
+		res, err := tx.Exec(a.db.Rebind(`DELETE FROM "`+k.table+`" WHERE "Id" = ?`), variant.id)
+		if err != nil {
+			return nil, err
+		}
+		n, _ := res.RowsAffected()
+		deleted += int(n)
+	}
+	if deleted == 0 && !sameCategoryName(from, to) {
+		return nil, fmt.Errorf("被合并项「%s」不存在", from)
+	}
+	// deleted == 0 with from/to the same item means an earlier source in
+	// this batch already retired every variant (case-duplicate sweep):
+	// converged, not an error. The handler still rejects merging the
+	// keeper row into itself when nothing else exists.
+	return moved, nil
+}
+
+// mergeCategoryTx is the counting form of mergeCategoryTxSet.
+func (a *App) mergeCategoryTx(tx *sql.Tx, kind, from, to string) (int, error) {
+	moved, err := a.mergeCategoryTxSet(tx, kind, from, to)
+	return len(moved), err
 }

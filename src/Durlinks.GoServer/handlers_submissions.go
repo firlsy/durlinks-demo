@@ -155,6 +155,10 @@ func (a *App) reviewSubmission(w http.ResponseWriter, r *http.Request, approve b
 		return
 	}
 	defer tx.Rollback()
+	if err := a.lockLinkWriteOrder(tx); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
 
 	var batchID sql.NullInt64
 	// P3-6/L3: remember whether the row exists at all, so a 0-row update
@@ -164,6 +168,17 @@ func (a *App) reviewSubmission(w http.ResponseWriter, r *http.Request, approve b
 		if err == sql.ErrNoRows {
 			exists = false
 		} else {
+			writeInternalErr(w, err)
+			return
+		}
+	}
+	// Lock the row before snapshotting its metadata (PG): a concurrent
+	// admin edit serializes against the review, so approval applies the
+	// latest manual tags/group, never a stale PendingTags snapshot.
+	if a.db.pg {
+		var lockedID int
+		err := tx.QueryRow(a.db.Rebind(`SELECT "Id" FROM "Links" WHERE "Id" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()+` FOR UPDATE`), id, SubmissionPending).Scan(&lockedID)
+		if err != nil && err != sql.ErrNoRows {
 			writeInternalErr(w, err)
 			return
 		}
@@ -246,6 +261,13 @@ func (a *App) reviewSubmission(w http.ResponseWriter, r *http.Request, approve b
 	if err := tx.Commit(); err != nil {
 		writeInternalErr(w, err)
 		return
+	}
+	if approve {
+		// The row just became a published link; pending rows never got
+		// icon resolution, so queue it now (async, like the import
+		// tail). Rows that already carry an icon are skipped by
+		// iconCandidates.
+		a.startIconsForIDs([]int{id})
 	}
 	writeOK(w, map[string]any{"id": id, "state": state, "adopted": adopted})
 }

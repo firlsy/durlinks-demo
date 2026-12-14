@@ -94,6 +94,12 @@ type browserCheckResultItem struct {
 	Result    string `json:"result"`
 	LatencyMs int    `json:"latencyMs"`
 	Detail    string `json:"detail,omitempty"`
+	// URL optionally echoes the URL the page probed. The server-side
+	// capture at hand-out time is authoritative (see browserCheckState);
+	// this is only a fallback for a report that arrives after a restart
+	// lost the capture. Either way the verdict is bound to that URL at
+	// write time and dropped if the row's URL has since changed.
+	URL string `json:"url,omitempty"`
 }
 
 // browserReportResponse answers a report: the updated task, how many items
@@ -108,13 +114,51 @@ type browserReportResponse struct {
 }
 
 // browserCheckState is the per-task in-memory tail the DB does not keep:
-// the failed link ids a browser task reported, so the completion path can
-// send the same failure notification / AI analysis as a server run. It is
-// dropped when the task finishes or is stopped; a restart loses it, and the
-// completion then simply notifies nothing (same as a run with no failures).
+// the failed link ids a browser task reported (kept for the completion
+// tail's bookkeeping; browser tasks send no failure notification / AI
+// analysis — see finishCheckTaskTail), plus the URL handed out for each
+// target, so a reported verdict can be bound to the URL the page
+// actually probed (the snapshot table stores ids only). It is dropped
+// when the task finishes or is stopped; a restart loses it, while a
+// post-restart report falls back to the URL the page echoes (or
+// unbound, like the legacy path).
 type browserCheckState struct {
 	mu        sync.Mutex
 	failedIDs []int
+	urls      map[int]string
+}
+
+// captureBrowserTargets records the URL handed to the page for each
+// target, overwriting any earlier hand-out of the same link (a re-claim
+// re-offers the batch with the row's current URL, and that is the URL
+// the page will probe).
+func (a *App) captureBrowserTargets(taskID int, targets []browserCheckTarget) {
+	if len(targets) == 0 {
+		return
+	}
+	st := a.browserStateFor(taskID)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.urls == nil {
+		st.urls = map[int]string{}
+	}
+	for _, tg := range targets {
+		st.urls[tg.ID] = tg.URL
+	}
+}
+
+// expectedBrowserURL returns the URL captured when linkID was handed out
+// for this task, or "" when there is no capture (restart, or a report for
+// a batch this process never handed out).
+func (a *App) expectedBrowserURL(taskID, linkID int) string {
+	v, ok := a.browserCheckState.Load(taskID)
+	if !ok {
+		return ""
+	}
+	st := v.(*browserCheckState)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.urls[linkID]
 }
 
 func (a *App) browserStateFor(id int) *browserCheckState {
@@ -157,7 +201,12 @@ func (a *App) browserTargetsForTask(t *CheckTask) ([]browserCheckTarget, error) 
 	}
 	out := make([]browserCheckTarget, 0, len(targets))
 	for _, tg := range targets {
-		out = append(out, browserCheckTarget{ID: tg.ID, URL: tg.URL})
+		// Hand out the first URL only, exactly what the server probe
+		// fetches (cleanCheckURL → extractFirstURL): a multi-line Url
+		// cell probed whole would fail in the browser for a link the
+		// server calls healthy, and the verdict binding compares
+		// first URLs on both sides.
+		out = append(out, browserCheckTarget{ID: tg.ID, URL: extractFirstURL(tg.URL)})
 	}
 	return out, nil
 }
@@ -169,7 +218,7 @@ func (a *App) loadBrowserCheckTargets(ids []int) ([]browserCheckTarget, error) {
 	}
 	out := make([]browserCheckTarget, 0, len(rows))
 	for _, tg := range rows {
-		out = append(out, browserCheckTarget{ID: tg.ID, URL: tg.URL})
+		out = append(out, browserCheckTarget{ID: tg.ID, URL: extractFirstURL(tg.URL)})
 	}
 	return out, nil
 }
@@ -286,6 +335,7 @@ func (a *App) claimBrowserCheckTask(id int, claimedBy string) (*CheckTask, []bro
 	if err != nil {
 		return nil, nil, err
 	}
+	a.captureBrowserTargets(id, targets)
 	return claimed, targets, nil
 }
 
@@ -485,7 +535,11 @@ func (a *App) reportBrowserCheckResults(id int, claimedBy string, items []browse
 		if err != nil {
 			return nil, err
 		}
-		if err := a.storeCheckResultTx(tx, item.LinkID, res, checkTaskSourceBrowser); err != nil {
+		expectedURL := a.expectedBrowserURL(id, item.LinkID)
+		if expectedURL == "" {
+			expectedURL = item.URL
+		}
+		if err := a.storeCheckResultTxForURL(tx, item.LinkID, res, checkTaskSourceBrowser, expectedURL); err != nil {
 			return nil, err
 		}
 		accepted++
@@ -579,6 +633,7 @@ func (a *App) reportBrowserCheckResults(id int, claimedBy string, items []browse
 			if err != nil {
 				return nil, err
 			}
+			a.captureBrowserTargets(id, next)
 			resp.NextTargets = next
 		}
 		resp.Task = a.checkTaskDto(fresh, false)
@@ -603,6 +658,7 @@ func (a *App) reportBrowserCheckResults(id int, claimedBy string, items []browse
 			if n, _ := res.RowsAffected(); n == 0 {
 				return nil, errBrowserNotRunning
 			}
+			a.captureBrowserTargets(id, next)
 			resp.NextTargets = next
 			if fresh2, err := a.loadCheckTask(id); err == nil {
 				resp.Task = a.checkTaskDto(fresh2, false)
@@ -659,9 +715,9 @@ func (a *App) filterExistingLinkIDsTx(q dbQuerier, ids []int) ([]int, error) {
 }
 
 // finishBrowserCheckTask ends a browser task as done: counters final,
-// PendingIds cleared, claim released. The failure notification / AI analysis
-// tail mirrors the server worker's finish() (only for finished tasks with
-// failures, never for selected scope).
+// PendingIds cleared, claim released. The shared completion tail is
+// called with the browser source, which suppresses the failure
+// notification / AI analysis (browser verdicts are display-only).
 func (a *App) finishBrowserCheckTask(t *CheckTask) (*CheckTask, error) {
 	fresh, err := a.loadCheckTask(t.ID)
 	if err != nil {
@@ -715,7 +771,7 @@ func (a *App) finishBrowserCheckTask(t *CheckTask) (*CheckTask, error) {
 		bs.mu.Unlock()
 	}
 	a.browserStateDrop(t.ID)
-	a.finishCheckTaskTail(done.ID, done.Scope, msg, done.Done, done.Failed, snapshotFailed, memFailedIDs)
+	a.finishCheckTaskTail(done.ID, done.Scope, done.Source, msg, done.Done, done.Failed, snapshotFailed, memFailedIDs)
 	return done, nil
 }
 

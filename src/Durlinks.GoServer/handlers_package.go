@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // handleExportPackage POST /api/admin/export/package
@@ -61,6 +62,26 @@ func (a *App) handleExportPackage(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	// Pending submissions in site-visible libraries ride along in
+	// links.xlsx (collectAllLinks keeps them so a restore loses no
+	// rows), but the sheet carries no review state: restoring the
+	// package publishes them directly, without review. Say so in the
+	// readme and stats instead of letting it surprise the admin.
+	// Pending rows in site-hidden libraries are NOT exported at all.
+	pendingInPackage := 0
+	for _, it := range items {
+		if it.SubmissionState == SubmissionPending {
+			pendingInPackage++
+		}
+	}
+	var hiddenPending int
+	if err := a.db.sql.QueryRow(`SELECT COUNT(*) FROM "Links" l WHERE l."IsDeleted" = ` + a.db.False() +
+		` AND l."SubmissionState" = 1 AND NOT ` + a.db.siteVisibleLinkCond("l")).Scan(&hiddenPending); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	stats["pendingSubmissions"] = pendingInPackage
+	stats["siteHiddenPendingSubmissions"] = hiddenPending
 
 	libJSON, _ := json.MarshalIndent(libs, "", "  ")
 	statJSON, _ := json.MarshalIndent(stats, "", "  ")
@@ -73,6 +94,7 @@ func (a *App) handleExportPackage(w http.ResponseWriter, r *http.Request) {
 链接条数：%d
 发布库数：%d
 全站隐藏：%d 个发布库、%d 条链接（未导出）
+待审核投稿：%d 条随包导出（恢复导入后将直接发布，不再经过审核，请先确认内容）；全站隐藏库中的待审核投稿 %d 条不随包导出
 
 文件说明
   links.xlsx      全部未隐藏发布库的未删除链接（全站隐藏库不导出），14 列结构与本系统导入模板一致，可原样再导入
@@ -83,7 +105,7 @@ func (a *App) handleExportPackage(w http.ResponseWriter, r *http.Request) {
 安全说明
   本包不包含数据库口令、JWT 密钥、LLM API Key 或任何用户的密码哈希。
   如需完整数据库备份，请在服务器上直接备份 SQLite 文件（data/durlinks.db）或 PostgreSQL 库。
-`, now.Format("2006-01-02 15:04:05"), claims.UniqueName, len(items), len(libs), stats["siteHiddenLibraries"], stats["siteHiddenLinks"])
+`, now.Format("2006-01-02 15:04:05"), claims.UniqueName, len(items), len(libs), stats["siteHiddenLibraries"], stats["siteHiddenLinks"], pendingInPackage, hiddenPending)
 
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", `attachment; filename="durlinks-demo-export.zip"`)
@@ -218,6 +240,17 @@ func (a *App) queryStatsMap() (map[string]int, error) {
 const (
 	maxPackageFileBytes  = 10 << 20
 	maxPackageTotalBytes = 128 << 20
+	// maxPackageEntries bounds the central-directory walk; a real package
+	// has four entries, so anything beyond a small slack is hostile.
+	maxPackageEntries = 16
+	// Per-entry caps: libraries.json is a small manifest (1000 libraries
+	// of name+description fit easily), and the ignored stats/README
+	// entries are documentation, never megabytes of payload.
+	maxPackageLibrariesBytes = 1 << 20
+	maxPackageLibraries      = 1000
+	maxPackageIgnoredBytes   = 1 << 20
+	// Library name/description caps are the admin API's
+	// (maxLibraryNameRunes / maxLibraryDescRunes in handlers_library.go).
 )
 
 // packageEntryNames is the allowlist for zip entries. Anything else —
@@ -250,11 +283,31 @@ var packageEntryNames = map[string]bool{
 //     library is skipped, never duplicated.
 //   - Nothing secret is ever written: the package contains no passwords,
 //     keys or hashes, and only the four expected entries are read.
+//   - Transaction semantics: recreating missing libraries is atomic
+//     (one transaction, all-or-nothing, and the created count is only
+//     reported after that commit). Link restore itself is NOT one
+//     transaction — it uses the shared import pipeline, which commits in
+//     500-row batches with a SAVEPOINT per row, so a mid-restore failure
+//     keeps earlier batches and reports imported/skipped/failed counts
+//     instead of rolling the whole package back. Libraries created by a
+//     restore whose links then partially fail are kept (they are valid
+//     empty libraries the admin can delete).
 //   - Restored links become ImportManual (the export does not carry the
 //     original source), keep their original "添加时间", sort order, tags,
 //     sub-links and extract codes. Fields the export does not carry —
 //     per-link library, hidden flag, probe/check data, extra LinkUrls
-//     lines — are not restored.
+//     lines — are not restored. Pending submissions exported from
+//     site-visible libraries therefore publish directly on restore
+//     (the export readme/stats state their count); pending rows in
+//     site-hidden libraries are not in the package at all.
+//   - A libraries.json that fails validation (unparseable, over the
+//     count/name/description caps) degrades instead of rejecting the
+//     package: library creation is skipped, a warning naming the
+//     library and the limit is reported, and the links still restore
+//     into the chosen/default library. Only when no usable target
+//     library exists at all does the restore fail, with no side
+//     effects. Likewise one over-cap links.xlsx row is skipped and
+//     counted as failed with a warning, never a whole-package reject.
 func (a *App) handleImportPackage(w http.ResponseWriter, r *http.Request) {
 	file, header, err := readUpload(w, r, 16<<20)
 	if err != nil {
@@ -323,22 +376,14 @@ func (a *App) handleImportPackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := parseXlsx(bytes.NewReader(xlsxBlob))
+	var warnings []string
+	// Per-row parse (shared pipeline report form): one over-cap row is
+	// skipped and reported in failures, it no longer rejects the whole
+	// package.
+	parsed, parseFailures, err := parseXlsxLinksReport(bytes.NewReader(xlsxBlob), &warnings, nil)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
-	}
-	var warnings []string
-	var parsed []*parsedLink
-	for i, row := range rows {
-		pl, err := mapXlsxRow(row, i+2, i+1, &warnings)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if pl != nil {
-			parsed = append(parsed, pl)
-		}
 	}
 
 	// The whole restore runs under the import lock (see importMu): the
@@ -361,7 +406,13 @@ func (a *App) handleImportPackage(w http.ResponseWriter, r *http.Request) {
 		if existing == nil {
 			creatable, err := a.packageHasCreatableVisibleLibrary(libBlob)
 			if err != nil {
-				writeErr(w, http.StatusBadRequest, err.Error())
+				if errors.Is(err, errPackageInvalid) {
+					// Degraded libraries.json gives no target either:
+					// fail before any side effect, naming both causes.
+					writeErr(w, http.StatusBadRequest, "没有可用的发布库（全部已全站隐藏），且 libraries.json 校验失败无法新建："+strings.TrimPrefix(err.Error(), errPackageInvalid.Error()+"："))
+					return
+				}
+				writeInternalErr(w, err)
 				return
 			}
 			if !creatable {
@@ -376,11 +427,17 @@ func (a *App) handleImportPackage(w http.ResponseWriter, r *http.Request) {
 		createdLibs, err = a.ensurePackageLibraries(libBlob)
 		if err != nil {
 			if errors.Is(err, errPackageInvalid) {
-				writeErr(w, http.StatusBadRequest, err.Error())
+				// Degrade, don't reject: the links are the payload, the
+				// library manifest is auxiliary. Skip creation, warn
+				// with the library name and limit, and restore into
+				// the chosen/default library below.
+				createdLibs = 0
+				warnings = append([]string{"libraries.json 校验失败，已跳过新建发布库，链接恢复到所选/默认发布库：" +
+					strings.TrimPrefix(err.Error(), errPackageInvalid.Error()+"：")}, warnings...)
 			} else {
 				writeInternalErr(w, err)
+				return
 			}
-			return
 		}
 	}
 	// Resolve after ensuring package libraries: with every existing
@@ -405,8 +462,16 @@ func (a *App) handleImportPackage(w http.ResponseWriter, r *http.Request) {
 	// The 4th return (Phase 3 replace candidates) is intentionally dropped
 	// here: a backup restore must not resurrect auto-hidden links — the
 	// skipped rows stay skipped, exactly as the backup recorded them.
-	imported, skipped, failed, _ := a.importParsedLinksLocked(parsed, *libID, ImportManual, nil, nil)
+	report := a.importParsedLinksLockedReport(parsed, *libID, ImportManual, nil, nil)
+	imported, skipped := report.Imported, report.Skipped
+	failed, failures := mergeImportFailures(parseFailures, report)
 	msg := fmt.Sprintf("已恢复 %d 条，跳过重复 %d 条，失败 %d 条，新建发布库 %d 个", imported, skipped, failed, createdLibs)
+	if len(failures) > 0 {
+		msg += "；失败原因：" + failures[0].Reason
+		if failed > 1 {
+			msg += fmt.Sprintf("（等 %d 条，详见 failures）", failed)
+		}
+	}
 	if len(warnings) > 0 {
 		if len(warnings) > 20 {
 			warnings = warnings[:20]
@@ -414,16 +479,24 @@ func (a *App) handleImportPackage(w http.ResponseWriter, r *http.Request) {
 		msg += "；警告：" + strings.Join(warnings, "；")
 	}
 	a.logf("已导入备份包：%s，恢复 %d 条，跳过 %d 条，失败 %d 条，新建库 %d 个", claims.UniqueName, imported, skipped, failed, createdLibs)
-	writeOK(w, map[string]any{"imported": imported, "skipped": skipped, "failed": failed, "librariesCreated": createdLibs, "message": msg})
+	writeOK(w, map[string]any{"imported": imported, "skipped": skipped, "failed": failed, "librariesCreated": createdLibs, "message": msg, "failures": failures})
 }
 
 // readPackageZip validates the zip entries against the allowlist and returns
 // the links.xlsx and libraries.json contents (either may be absent; the
-// caller requires links.xlsx).
+// caller requires links.xlsx). The ignored entries (stats.json /
+// README.txt) are never opened: only their declared uncompressed size is
+// checked against the caps, so a package cannot make the server inflate
+// megabytes of documentation it is going to throw away. (A lying declared
+// size is harmless for the same reason — the content is discarded unread.)
+// Entry count, per-entry size and total uncompressed size are all capped.
 func readPackageZip(blob []byte) (xlsxBlob, libBlob []byte, err error) {
 	zr, err := zip.NewReader(bytes.NewReader(blob), int64(len(blob)))
 	if err != nil {
 		return nil, nil, fmt.Errorf("不是有效的 zip 备份包")
+	}
+	if len(zr.File) > maxPackageEntries {
+		return nil, nil, fmt.Errorf("备份包条目过多（%d，上限 %d）", len(zr.File), maxPackageEntries)
 	}
 	seen := map[string]bool{}
 	var total int64
@@ -439,24 +512,35 @@ func readPackageZip(blob []byte) (xlsxBlob, libBlob []byte, err error) {
 			return nil, nil, fmt.Errorf("备份包包含重复文件：%s", name)
 		}
 		seen[name] = true
-		if f.UncompressedSize64 > maxPackageTotalBytes {
-			return nil, nil, fmt.Errorf("备份包解压后过大")
+		// Per-entry cap by role; the total cap below still applies to all.
+		entryCap := int64(maxPackageTotalBytes)
+		switch name {
+		case "libraries.json":
+			entryCap = maxPackageLibrariesBytes
+		case "stats.json", "README.txt":
+			entryCap = maxPackageIgnoredBytes
+		}
+		if f.UncompressedSize64 > uint64(entryCap) || f.UncompressedSize64 > maxPackageTotalBytes {
+			return nil, nil, fmt.Errorf("备份包条目过大：%s", name)
 		}
 		total += int64(f.UncompressedSize64)
 		if total > maxPackageTotalBytes {
 			return nil, nil, fmt.Errorf("备份包解压后过大")
 		}
+		if name != "links.xlsx" && name != "libraries.json" {
+			continue // ignored entry: size-checked above, content never read
+		}
 		rc, err := f.Open()
 		if err != nil {
 			return nil, nil, fmt.Errorf("无法读取备份包条目：%s", name)
 		}
-		data, err := io.ReadAll(io.LimitReader(rc, maxPackageTotalBytes+1))
+		data, err := io.ReadAll(io.LimitReader(rc, entryCap+1))
 		rc.Close()
 		if err != nil {
 			return nil, nil, fmt.Errorf("无法读取备份包条目：%s", name)
 		}
-		if int64(len(data)) > maxPackageTotalBytes {
-			return nil, nil, fmt.Errorf("备份包解压后过大")
+		if int64(len(data)) > entryCap {
+			return nil, nil, fmt.Errorf("备份包条目过大：%s", name)
 		}
 		switch name {
 		case "links.xlsx":
@@ -468,60 +552,140 @@ func readPackageZip(blob []byte) (xlsxBlob, libBlob []byte, err error) {
 	return xlsxBlob, libBlob, nil
 }
 
-// ensurePackageLibraries recreates the libraries listed in libraries.json
-// that do not already exist (exact match first, then case-insensitive, so a
-// package exported before a case cleanup does not recreate a library that
-// only differs by case). It returns how many libraries were created.
 // errPackageInvalid marks package-content validation failures (400), as
 // opposed to database errors during ensure (500).
 var errPackageInvalid = errors.New("备份包内容无效")
 
+// parsePackageLibraries decodes and fully validates libraries.json before
+// anything is written: size and count caps, every name 1..100 runes, every
+// description within maxLibraryDescRunes (the admin API caps). Every
+// failure names the offending library and the limit it broke, because the
+// restore degrades to "skip library creation + warning" and the warning
+// is all the admin gets to fix the package by. Validating the whole list
+// up front is what lets ensurePackageLibraries run as one transaction
+// with no mid-list validation failure.
+func parsePackageLibraries(libBlob []byte) ([]LibraryDto, error) {
+	if len(libBlob) > maxPackageLibrariesBytes {
+		return nil, fmt.Errorf("%w：libraries.json 大小 %d 字节超过上限 %d 字节", errPackageInvalid, len(libBlob), maxPackageLibrariesBytes)
+	}
+	var libs []LibraryDto
+	if err := json.Unmarshal(libBlob, &libs); err != nil {
+		return nil, fmt.Errorf("%w：libraries.json 无法解析（%v）", errPackageInvalid, err)
+	}
+	if len(libs) > maxPackageLibraries {
+		return nil, fmt.Errorf("%w：发布库个数 %d 超过上限 %d", errPackageInvalid, len(libs), maxPackageLibraries)
+	}
+	for i, lib := range libs {
+		name := strings.TrimSpace(lib.Name)
+		if name == "" {
+			return nil, fmt.Errorf("%w：第 %d 个发布库名称为空（名称上限 %d 字）", errPackageInvalid, i+1, maxLibraryNameRunes)
+		}
+		if n := utf8.RuneCountInString(name); n > maxLibraryNameRunes {
+			return nil, fmt.Errorf("%w：发布库「%s」名称 %d 字超过上限 %d 字", errPackageInvalid, truncateRunes(name, 40), n, maxLibraryNameRunes)
+		}
+		if lib.Description != nil {
+			if n := utf8.RuneCountInString(strings.TrimSpace(*lib.Description)); n > maxLibraryDescRunes {
+				return nil, fmt.Errorf("%w：发布库「%s」描述 %d 字超过上限 %d 字", errPackageInvalid, name, n, maxLibraryDescRunes)
+			}
+		}
+	}
+	return libs, nil
+}
+
+// existingLibraryFoldNames loads every non-deleted library name once as an
+// EqualFold set, replacing the old per-library full-table scan
+// (O(package × existing) with a query per library).
+func (a *App) existingLibraryFoldNames(q dbQuerier) (foldSet, error) {
+	rows, err := q.Query(`SELECT "Name" FROM "PublishLibraries" WHERE "IsDeleted" = ` + a.db.False())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := newFoldSet(0)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names.add(name)
+	}
+	return names, rows.Err()
+}
+
 // packageHasCreatableVisibleLibrary reports whether libraries.json carries
 // a site-visible library that ensurePackageLibraries would actually create.
+// It simulates ensure's in-order dedupe exactly: every first occurrence of
+// a name — hidden or visible — claims the name, so a hidden library listed
+// before a visible same-name one means the visible entry would be skipped
+// as a duplicate and gives no restore target. (The old check skipped
+// hidden entries without claiming their names, promised a target, and
+// the restore then created the hidden library as a side effect before
+// failing with "no usable library".)
 func (a *App) packageHasCreatableVisibleLibrary(libBlob []byte) (bool, error) {
 	if libBlob == nil {
 		return false, nil
 	}
-	var libs []LibraryDto
-	if err := json.Unmarshal(libBlob, &libs); err != nil {
-		return false, fmt.Errorf("%w：libraries.json 无法解析", errPackageInvalid)
+	libs, err := parsePackageLibraries(libBlob)
+	if err != nil {
+		return false, err
+	}
+	existing, err := a.existingLibraryFoldNames(a.db.sql)
+	if err != nil {
+		return false, err
 	}
 	for _, lib := range libs {
 		name := strings.TrimSpace(lib.Name)
-		if name == "" || lib.SiteHidden {
-			continue
+		if !existing.add(name) {
+			continue // already in the DB, or claimed by an earlier entry
 		}
-		if !a.libraryExistsByName(name) {
+		if !lib.SiteHidden {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
+// ensurePackageLibraries recreates the libraries listed in libraries.json
+// that do not already exist (exact match first, then case-insensitive, so a
+// package exported before a case cleanup does not recreate a library that
+// only differs by case — both collapse into the EqualFold name set). The
+// whole list is validated before the transaction opens, duplicates inside
+// the package itself are created once, and all inserts commit or roll
+// back together; the returned count is exact because it is only reported
+// after a successful commit.
 func (a *App) ensurePackageLibraries(libBlob []byte) (int, error) {
-	var libs []LibraryDto
-	if err := json.Unmarshal(libBlob, &libs); err != nil {
-		return 0, fmt.Errorf("%w：libraries.json 无法解析", errPackageInvalid)
+	libs, err := parsePackageLibraries(libBlob)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	existing, err := a.existingLibraryFoldNames(tx)
+	if err != nil {
+		return 0, err
 	}
 	created := 0
 	for _, lib := range libs {
 		name := strings.TrimSpace(lib.Name)
-		if name == "" || len([]rune(name)) > 100 {
-			return 0, fmt.Errorf("%w：发布库名称无效", errPackageInvalid)
-		}
-		if a.libraryExistsByName(name) {
-			continue
+		if !existing.add(name) {
+			continue // already in the DB, or listed twice in the package
 		}
 		desc := lib.Description
 		if desc != nil {
 			trimmed := strings.TrimSpace(*desc)
 			desc = &trimmed
 		}
-		if _, err := a.db.sql.Exec(a.db.Rebind(`INSERT INTO "PublishLibraries" ("Name","Description","VisibleOnWeb","VisibleOnClient","IsSiteHidden","SortOrder","IsDeleted","CreatedAt") VALUES (?,?,?,?,?,?,?,?)`),
+		if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "PublishLibraries" ("Name","Description","VisibleOnWeb","VisibleOnClient","IsSiteHidden","SortOrder","IsDeleted","CreatedAt") VALUES (?,?,?,?,?,?,?,?)`),
 			name, nptr(desc), a.db.BoolValue(lib.VisibleOnWeb), a.db.BoolValue(lib.VisibleOnClient), a.db.BoolValue(lib.SiteHidden), lib.SortOrder, a.db.BoolValue(false), a.db.now()); err != nil {
 			return 0, err
 		}
 		created++
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
 	}
 	return created, nil
 }
@@ -534,16 +698,6 @@ func (a *App) libraryExistsByName(name string) bool {
 	if n > 0 {
 		return true
 	}
-	rows, err := a.db.sql.Query(`SELECT "Name" FROM "PublishLibraries" WHERE "IsDeleted" = ` + a.db.False())
-	if err != nil {
-		return false
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var existing string
-		if err := rows.Scan(&existing); err == nil && strings.EqualFold(existing, name) {
-			return true
-		}
-	}
-	return false
+	names, err := a.existingLibraryFoldNames(a.db.sql)
+	return err == nil && names.has(name)
 }

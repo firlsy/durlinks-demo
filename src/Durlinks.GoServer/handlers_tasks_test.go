@@ -817,7 +817,7 @@ func TestImportTaskConcurrentDoubleImport(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		go func() {
 			<-start
-			imp, _, _, _, _, err := a.importTaskRows(task, libID, items)
+			imp, _, _, _, _, _, err := a.importTaskRows(task, libID, items)
 			results <- outcome{imp, err}
 		}()
 	}
@@ -860,7 +860,7 @@ func TestImportTaskCancelRaceInvariant(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		<-start
-		_, _, _, _, _, _ = a.importTaskRows(task, libID, items)
+		_, _, _, _, _, _, _ = a.importTaskRows(task, libID, items)
 	}()
 	go func() {
 		defer wg.Done()

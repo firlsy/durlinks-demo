@@ -180,6 +180,11 @@ bash deploy/go/build-linux.sh amd64 && python deploy/go/remote_deploy.py \
 ```
 
 （凭据从根目录 `secrets.env` 读取，不入库；Git Bash 下路径参数前加 `MSYS_NO_PATHCONV=1`。）
+`secrets.env` 含 `SERVER_HOST` / `SERVER_SSH_PORT` / `SERVER_USER` / `SERVER_PASSWORD`，且必须带
+SSH 信任锚：`SERVER_HOST_KEY_SHA256=SHA256:<base64>`（固定主机密钥指纹），或服务器在
+`known_hosts` 中的条目（路径可用 `SERVER_KNOWN_HOSTS` 指定）。两者皆无时部署脚本拒绝连接，
+不做静默首次信任。来源优先级为命令行参数 > env 文件 > 进程环境，env 文件为准、残留的
+shell 环境值不得覆盖；命令行 `--password` 一律拒绝。详见 `docs/DEPLOY-TEST.md`。
 
 防火墙只放行反代机器；直接暴露时放行 8789/8788，但**管理端 8788 不要裸露公网**。
 
@@ -298,6 +303,8 @@ cp /opt/durlinks/app/appsettings.json /backup/
 恢复时反向操作：放回数据库文件 / `pg_restore` 导入，再把 `appsettings.json` 放回程序目录，重启服务。
 
 跨机器换系统时用管理端「导出数据包」拿到 zip（含链接、发布库、统计），在新机导入即可。数据库配置详见 `docs/DATABASE.md`。
+
+数据包与待审核投稿：未隐藏发布库中的待审核投稿会随包导出（条数明示在包内 README.txt 与 stats.json 的 `pendingSubmissions`），恢复导入后将直接发布、不再经过审核，恢复前请先确认内容；全站隐藏库中的待审核投稿不随包导出（`siteHiddenPendingSubmissions`）。`libraries.json` 校验失败时不再整包拒绝：跳过新建发布库并给出警告，链接照常恢复到所选发布库；单条超限链接行同样跳过并在报告中计数。
 
 ---
 
