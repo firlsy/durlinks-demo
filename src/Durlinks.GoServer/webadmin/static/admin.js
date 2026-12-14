@@ -1846,6 +1846,10 @@
     }
     document.getElementById('tabPaste').style.display = tab === 'paste' ? '' : 'none';
     document.getElementById('tabExcel').style.display = tab === 'excel' ? '' : 'none';
+    var tb = document.getElementById('tabBookmark');
+    if (tb) tb.style.display = tab === 'bookmark' ? '' : 'none';
+    var to = document.getElementById('tabOpml');
+    if (to) to.style.display = tab === 'opml' ? '' : 'none';
   };
   function importMsg(text, isErr) {
     var el = document.getElementById('importMsg');
@@ -1980,6 +1984,42 @@
         }
       })
       .catch(function () { btn.disabled = false; btn.textContent = t0; importMsg('上传失败', true); });
+  };
+  window.showImportFile = function (input, hintId) {
+    var hint = document.getElementById(hintId);
+    if (!hint) return;
+    if (!input.files || !input.files.length) { hint.style.display = 'none'; return; }
+    var f = input.files[0];
+    hint.textContent = '已选择：' + f.name + '（' + (Math.round(f.size / 102.4) / 10) + ' KB）';
+    hint.style.display = '';
+  };
+  // Bookmark HTML / OPML import: synchronous like the small-Excel path,
+  // target library is the import modal's (site-hidden libraries are
+  // never offered there and the server rejects them regardless).
+  window.importBookmarkFile = function (kind) {
+    var input = document.getElementById(kind === 'opml' ? 'opmlFile' : 'bookmarkFile');
+    if (!input || !input.files || !input.files.length) { importMsg('请选择文件', true); return; }
+    if (input.files[0].size > 20 * 1024 * 1024) { importMsg('文件不能超过 20MB', true); return; }
+    var fd = new FormData();
+    fd.append('file', input.files[0]);
+    var modal = document.getElementById('importModal');
+    var lib = Number((modal && modal.getAttribute('data-lib')) || 0);
+    var ep = '/api/admin/import/' + (kind === 'opml' ? 'opml' : 'bookmarks') + (lib ? '?libraryId=' + lib : '');
+    var btn = document.getElementById(kind === 'opml' ? 'opmlBtn' : 'bookmarkBtn');
+    btn.disabled = true; var t0 = btn.textContent; btn.textContent = '导入中…';
+    apiForm(ep, fd)
+      .then(function (r) {
+        btn.disabled = false; btn.textContent = t0;
+        if (!r.ok) { importMsg(r.data.message || '导入失败', true); return; }
+        if (r.data.imported === undefined) { importMsg('导入失败：服务端返回异常', true); return; }
+        importMsg(r.data.message || ('导入完成：新增 ' + (r.data.imported || 0) + ' 条'));
+        offerReplaceImport(r.data.replaceable, function () { setTimeout(function () { location.reload(); }, 1600); });
+      })
+      .catch(function () { btn.disabled = false; btn.textContent = t0; importMsg('上传失败', true); });
+  };
+  window.exportOpml = function () {
+    var lib = new URL(location.href).searchParams.get('lib');
+    location.href = '/api/admin/export/opml' + (lib ? '?libraryId=' + encodeURIComponent(lib) : '');
   };
   window.cancelExcel = function () {
     api('/api/admin/import/excel/jobs/cancel', 'POST').then(function () { refreshImportStatus(); });

@@ -5,7 +5,8 @@
 Durlinks collects links scattered across browser bookmarks, chat history, and Excel files into one self-hosted repository. The public site is read-only and needs no login; the admin console centralizes curation. Data stays in your own database. A single Go binary serves both the public port (`8789`) and the admin port (`8788`), backed by SQLite or PostgreSQL.
 
 - Public: keyword, group, platform, tag, and source filters; card layout; mobile-friendly
-- Admin: link CRUD, publishing libraries, category dictionaries, Excel import, AI enrichment, users, and MFA
+- Admin: link CRUD, publishing libraries, category dictionaries, Excel / browser-bookmark / OPML import, OPML export (title/link/group only — use the data package for a full backup), AI enrichment, users, and MFA
+- RSS: public feeds for latest / featured / hot links at `/rss.xml`, `/rss.xml?featured=1`, `/rss.xml?hot=1`
 - Deployment: no runtime dependency; build one binary and run it on Linux or Windows
 - Default admin account: `admin`; the initial password is generated on first start and written to `data/admin-initial-password.txt`
 

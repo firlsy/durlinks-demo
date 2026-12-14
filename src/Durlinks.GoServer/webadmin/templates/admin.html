@@ -1408,6 +1408,8 @@
           <div class="modal-tabs">
             <button type="button" class="import-tab on" data-tab="paste" onclick="importTab('paste')">AI 接入</button>
             <button type="button" class="import-tab" data-tab="excel" onclick="importTab('excel')">Excel 导入</button>
+            <button type="button" class="import-tab" data-tab="bookmark" onclick="importTab('bookmark')">书签导入</button>
+            <button type="button" class="import-tab" data-tab="opml" onclick="importTab('opml')">OPML</button>
           </div>
           <p class="hint">导入到发布库「{{ .ImportLibName }}」{{ if eq .CurLib 0 }}（当前为「全部发布库」视图，导入落到默认发布库）{{ end }}；识别任务默认导入该发布库，可在任务中心改成其它库。</p>
 
@@ -1432,6 +1434,27 @@
                 <div class="ip-line"><span class="ip-dot"></span><b>导入进行中</b><span id="excelLine"></span></div>
                 <div class="ip-bar"><span id="excelBar"></span></div>
                 <button onclick="cancelExcel()">取消导入</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="tabBookmark" style="display:none">
+            <div class="import-excel">
+              <p class="hint" style="margin:0">上传浏览器导出的书签文件（Chrome/Edge/Firefox：书签管理器 → 导出书签，.html）。文件夹层级转为分组路径（如 开发/前端，浏览器根文件夹如「书签栏」自动剥离），重复链接自动跳过并出报告。单次最多 10000 条，超出请拆分导入。</p>
+              <input type="file" id="bookmarkFile" accept=".html,.htm" onchange="showImportFile(this,'bookmarkFileHint')">
+              <p class="hint" id="bookmarkFileHint" style="display:none"></p>
+              <button class="primary" id="bookmarkBtn" onclick="importBookmarkFile('bookmark')">上传并导入</button>
+            </div>
+          </div>
+
+          <div id="tabOpml" style="display:none">
+            <div class="import-excel">
+              <p class="hint" style="margin:0">OPML 导入：文件夹层级转为分组路径，重复链接自动跳过，单次最多 10000 条。导出：当前发布库（全部视图为全部可见库）的链接导出为 OPML，分组转为文件夹；全站隐藏库与隐藏链接不导出，超过 10000 条只导出前 10000 条（文件名带 -partial，请按发布库分开导出）。OPML 只含标题/链接/分组，完整备份请用数据包导出。</p>
+              <input type="file" id="opmlFile" accept=".opml,.xml" onchange="showImportFile(this,'opmlFileHint')">
+              <p class="hint" id="opmlFileHint" style="display:none"></p>
+              <div class="btn-row">
+                <button class="primary" id="opmlBtn" onclick="importBookmarkFile('opml')">上传并导入</button>
+                <button type="button" onclick="exportOpml()">↓ 导出 OPML</button>
               </div>
             </div>
           </div>

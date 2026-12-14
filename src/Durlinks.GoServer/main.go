@@ -616,6 +616,9 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("GET /api/admin/import/excel/jobs/status", a.handleExcelImportStatus)
 	mux.HandleFunc("POST /api/admin/import/excel/jobs/cancel", a.handleCancelExcelImport)
 	mux.HandleFunc("POST /api/admin/import/replace-hidden", a.handleReplaceHiddenLinks)
+	mux.HandleFunc("POST /api/admin/import/bookmarks", a.handleImportBookmarks)
+	mux.HandleFunc("POST /api/admin/import/opml", a.handleImportOPML)
+	mux.HandleFunc("GET /api/admin/export/opml", a.handleExportOPML)
 	mux.HandleFunc("GET /api/admin/ai/enrich/export", a.handleExportEnriched)
 
 	// AI enrichment
@@ -663,6 +666,11 @@ func (a *App) publicHandler() http.Handler {
 		// Conventional icon locations, fetched by clients that never parse HTML.
 		if path == "/favicon.ico" || path == "/apple-touch-icon.png" {
 			serveEmbeddedFile(w, r, webAssets, "web/static", strings.TrimPrefix(path, "/"))
+			return
+		}
+		// RSS feeds (latest / ?featured=1 / ?hot=1), public port only.
+		if path == "/rss.xml" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			a.handleRSS(w, r)
 			return
 		}
 		// go mode: the public site is rendered directly by Go, with no frontend build artifacts
