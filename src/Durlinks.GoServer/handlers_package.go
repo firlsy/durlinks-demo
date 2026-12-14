@@ -104,10 +104,12 @@ func (a *App) handleExportPackage(w http.ResponseWriter, r *http.Request) {
 
 安全说明
   本包不包含数据库口令、JWT 密钥、LLM API Key 或任何用户的密码哈希。
+  点击统计不随包导出：周榜（ClickDaily 每日点击明细）恢复导入后不恢复、重新累计。
   如需完整数据库备份，请在服务器上直接备份 SQLite 文件（data/durlinks.db）或 PostgreSQL 库。
 `, now.Format("2006-01-02 15:04:05"), claims.UniqueName, len(items), len(libs), stats["siteHiddenLibraries"], stats["siteHiddenLinks"], pendingInPackage, hiddenPending)
 
 	w.Header().Set("Content-Type", "application/zip")
+	a.auditLog(r, auditExportPackage, "export", "", auditDetailf("导出数据包：链接 %d 条，发布库 %d 个", len(items), len(libs)))
 	w.Header().Set("Content-Disposition", `attachment; filename="durlinks-demo-export.zip"`)
 	w.Header().Set("Cache-Control", "no-store")
 
@@ -479,6 +481,7 @@ func (a *App) handleImportPackage(w http.ResponseWriter, r *http.Request) {
 		msg += "；警告：" + strings.Join(warnings, "；")
 	}
 	a.logf("已导入备份包：%s，恢复 %d 条，跳过 %d 条，失败 %d 条，新建库 %d 个", claims.UniqueName, imported, skipped, failed, createdLibs)
+	a.auditLog(r, auditImportPackage, "import", "", auditDetailf("数据包恢复导入 %d 条，跳过 %d 条，失败 %d 条，新建发布库 %d 个", imported, skipped, failed, createdLibs))
 	writeOK(w, map[string]any{"imported": imported, "skipped": skipped, "failed": failed, "librariesCreated": createdLibs, "message": msg, "failures": failures})
 }
 

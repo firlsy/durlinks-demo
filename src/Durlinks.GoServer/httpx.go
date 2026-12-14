@@ -164,13 +164,19 @@ func parseLinkQuery(r *http.Request) (LinkQuery, error) {
 	if r.URL.Query().Get("featured") == "1" {
 		q.StarredOnly = true
 	}
-	// Hot list: ?hot=1 restricts to clicked links, ranked by click total.
+	// Hot list: ?hot=1 restricts to clicked links, ranked by click total;
+	// ?hot=week is the weekly variant (last-7-days ClickDaily sum).
 	// Featured and hot are mutually exclusive tabs and featured wins — the
 	// same rule the SSR page, the public API and the RSS feeds apply. It is
 	// enforced here, in the shared parser, so the admin list cannot produce
 	// a featured∩hot intersection no other surface shows.
-	if !q.StarredOnly && r.URL.Query().Get("hot") == "1" {
-		q.HotOnly = true
+	if !q.StarredOnly {
+		switch r.URL.Query().Get("hot") {
+		case "1":
+			q.HotOnly = true
+		case "week":
+			q.HotWeek = true
+		}
 	}
 	// Probe-status filter: same whitelist as the SSR category page — exact
 	// status values plus the "failed" / "unprobed" sentinels. Unknown values

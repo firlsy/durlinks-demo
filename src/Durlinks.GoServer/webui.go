@@ -141,6 +141,12 @@ type webData struct {
 	// all libraries, same composition rules as Featured. The two tabs are
 	// mutually exclusive; featured wins a hand-made ?featured=1&hot=1.
 	Hot bool
+	// HotMode is the hot tab's current ranking: "1" cumulative,
+	// "week" last 7 days, "" when the hot tab is off. SSR renders it
+	// directly (hidden search input, switch on-state, count label) so
+	// the page is correct with JavaScript disabled; the inline script
+	// only re-syncs the same state.
+	HotMode string
 	// DefaultLibrary is the ID of the default publish library: the first entry
 	// of Libraries, which publicLibraries returns ordered by SortOrder, Id
 	// (the seeded "默认发布库" has SortOrder 0). The submission dialog defaults
@@ -234,6 +240,19 @@ func (a *App) fillCheckSources(items []LinkDto) {
 	}
 }
 
+// hotModeOf names the hot ranking a query is in, for SSR (see
+// webData.HotMode). Featured wins over hot, so a featured query is "".
+func hotModeOf(lq LinkQuery) string {
+	switch {
+	case lq.HotWeek:
+		return "week"
+	case lq.HotOnly:
+		return "1"
+	default:
+		return ""
+	}
+}
+
 // handleWebIndex GET / — server-renders the search page; interactions use plain forms and
 // links, with no frontend framework.
 func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
@@ -262,13 +281,16 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 		LibraryID:   queryIntPtr(r, "libraryId"),
 		StarredOnly: qs.Get("featured") == "1",
 		HotOnly:     qs.Get("hot") == "1",
+		HotWeek:     qs.Get("hot") == "week",
 	}
 	// Featured is cross-library: a library filter would only narrow the
-	// featured set, so it is dropped when the tab is on. Same for hot.
+	// featured set, so it is dropped when the tab is on. Same for hot
+	// (cumulative and weekly alike; featured wins over both).
 	if lq.StarredOnly {
 		lq.LibraryID = nil
 		lq.HotOnly = false
-	} else if lq.HotOnly {
+		lq.HotWeek = false
+	} else if lq.HotOnly || lq.HotWeek {
 		lq.LibraryID = nil
 	}
 	if source == "0" || source == "1" || source == "2" {
@@ -329,7 +351,8 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 		Filters: filters, Libraries: libs, Cats: cats,
 		AssetCSS: webAssetVersion(),
 		Featured: lq.StarredOnly,
-		Hot:      lq.HotOnly,
+		Hot:      lq.HotOnly || lq.HotWeek,
+		HotMode:  hotModeOf(lq),
 		base:     qs,
 	}
 	if len(libs) > 0 {

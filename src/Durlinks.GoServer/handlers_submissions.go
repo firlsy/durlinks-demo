@@ -269,6 +269,11 @@ func (a *App) reviewSubmission(w http.ResponseWriter, r *http.Request, approve b
 		// iconCandidates.
 		a.startIconsForIDs([]int{id})
 	}
+	subAction := auditSubmissionReject
+	if approve {
+		subAction = auditSubmissionApprove
+	}
+	a.auditLog(r, subAction, "submission", auditID(id), auditDetailf("投稿审核%s（采用 AI 建议 %d 项）", map[bool]string{true: "通过", false: "拒绝"}[approve], adopted))
 	writeOK(w, map[string]any{"id": id, "state": state, "adopted": adopted})
 }
 

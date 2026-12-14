@@ -90,6 +90,10 @@ type App struct {
 	// Weekly failed-links digest (digest.go): serializes the decide-build-mark
 	// unit so two concurrent ticks cannot both claim the same fire time.
 	digestMu sync.Mutex
+	// Audit login-failure coalescing windows (audit.go): bounded map,
+	// lazily initialized so hand-built test Apps work without setup.
+	auditFailMu      sync.Mutex
+	auditFailWindows map[string]*auditFailEntry
 }
 
 func (a *App) logf(format string, args ...any) { log.Printf(format, args...) }
@@ -271,6 +275,9 @@ func main() {
 	// task center). The queue worker runs submitted tasks serially.
 	app.startCheckQueueWorker()
 	app.startCheckScheduler()
+	// Retention sweep for CheckHistory / AuditLog / ClickDaily: once at
+	// startup, then daily (jobs.go).
+	app.startRetentionCleanup()
 
 	// Print the entry URLs before deciding whether to detach: after detaching, output
 	// to the window stops.
@@ -526,6 +533,11 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	// Dashboard
 	mux.HandleFunc("GET /api/admin/stats", a.handleStats)
 
+	// Audit log: super-admin only (contains IPs and the full operation
+	// trail), same tier as LLM configs / user management.
+	mux.HandleFunc("GET /api/admin/audit-logs", superAdminOnly(a.handleListAuditLogs))
+	mux.HandleFunc("GET /api/admin/audit-logs/filters", superAdminOnly(a.handleAuditLogFilters))
+
 	// Links
 	mux.HandleFunc("GET /api/admin/links", a.handleAdminLinks)
 	mux.HandleFunc("POST /api/admin/links", a.handleCreateLink)
@@ -533,6 +545,9 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("DELETE /api/admin/links/{id}", a.handleSoftDelete)
 	mux.HandleFunc("PATCH /api/admin/links/{id}/hidden", a.handleSetHidden)
 	mux.HandleFunc("POST /api/admin/links/{id}/star", a.handleSetStarred)
+	// Per-link probe history (CheckHistory), admin-only like the other
+	// probe details; hidden-library and soft-deleted links included.
+	mux.HandleFunc("GET /api/admin/links/{id}/check-history", a.handleAdminLinkCheckHistory)
 	mux.HandleFunc("PATCH /api/admin/links/batch/hidden", a.handleBatchHidden)
 	mux.HandleFunc("DELETE /api/admin/links/batch", a.handleBatchDelete)
 	mux.HandleFunc("POST /api/admin/links/move", a.handleMoveLinks)

@@ -8,19 +8,19 @@
                 {{ if .WithSelect }}<col style="width:30px">{{ end }}<col style="width:260px"><col><col style="width:50px">
                 <col style="width:56px"><col style="width:76px"><col style="width:68px">
                 <col style="width:62px"><col style="width:56px"><col style="width:72px">
-                <col style="width:56px"><col style="width:270px">
+                <col style="width:66px"><col style="width:260px">
               </colgroup>
   {{ else }}
               <colgroup>
                 {{ if .WithSelect }}<col style="width:30px">{{ end }}<col style="width:170px"><col><col style="width:54px">
                 <col style="width:62px"><col style="width:84px"><col style="width:78px">
-                <col style="width:52px"><col style="width:56px"><col style="width:56px"><col style="width:270px">
+                <col style="width:52px"><col style="width:56px"><col style="width:66px"><col style="width:260px">
               </colgroup>
   {{ end }}
               <thead><tr>
                 {{ if .WithSelect }}<th title="全选/取消全选当前列表"><input type="checkbox" id="checkAll"></th>{{ end }}
                 <th>名称</th><th>链接</th><th>形式</th><th>分组</th>
-                <th>平台</th><th>发布库</th><th>来源</th><th>状态</th>{{ if .WithCheck }}<th>检测</th>{{ end }}<th title="前台主链接累计点击">点击</th><th>操作</th>
+                <th>平台</th><th>发布库</th><th>来源</th><th>状态</th>{{ if .WithCheck }}<th>检测</th>{{ end }}<th title="前台主链接点击：累计 / 近 7 天（近 7 天自功能上线起统计，上线前的点击不计入）">点击</th><th>操作</th>
               </tr></thead>
 {{ end }}
 
@@ -47,7 +47,7 @@
                   <td><span class="badge {{ if isAI .ImportSource }}ai{{ else if isSub .ImportSource }}sub{{ else }}manual{{ end }}">{{ if isAI .ImportSource }}AI{{ else if isSub .ImportSource }}投稿{{ else }}人工{{ end }}</span></td>
                   <td>{{ if eq .SubmissionState 1 }}待审核{{ else if .AutoHiddenAt }}自动隐藏{{ else if .IsHidden }}已隐藏{{ else if not .LibraryID }}无发布库{{ else if not .LibraryVisible }}库不可见{{ else }}可见{{ end }}</td>
                   {{ if $withCheck }}<td class="publish-check-cell"><span class="badge {{ if .CheckStatus }}check-{{ .CheckStatus }}{{ else }}check-none{{ end }}" title="{{ .CheckError }}">{{ .CheckStatusLabel }}</span></td>{{ end }}
-                  <td{{ if .LastClickedAt }} title="最近点击 {{ ptr .LastClickedAt }}"{{ end }}>{{ .ClickCount }}</td>
+                  <td class="click-cell" title="累计 {{ .ClickCount }} · 近7天 {{ .Clicks7d }}（近 7 天自功能上线起统计）{{ if .LastClickedAt }} · 最近点击 {{ ptr .LastClickedAt }}{{ end }}">{{ .ClickCount }}<span class="clicks-7d">7天 {{ .Clicks7d }}</span></td>
                   <td class="row-actions">
                     <div class="row-actions-in">
                     {{ if $withCheck }}<button onclick="runCheckOne({{ .ID }},this)" title="检测这条链接是否有效">检测</button>{{ end }}
@@ -104,6 +104,7 @@
       <button class="{{ if eq .View "users" }}active{{ end }}" onclick="go('{{ .Link "view" "users" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9.2" cy="8" r="3.2"/><path d="M3.6 19c0-2.9 2.5-4.7 5.6-4.7s5.6 1.8 5.6 4.7"/><path d="M16.2 5.6a3 3 0 0 1 0 5.6M17.8 14.8c2 .5 3.4 1.9 3.4 4.2"/></svg></span>用户管理</button>
       <button class="{{ if eq .View "llm" }}active{{ end }}" onclick="go('{{ .Link "view" "llm" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 3.5l1.7 4.8 4.8 1.7-4.8 1.7L11 16.5 9.3 11.7 4.5 10l4.8-1.7z"/><path d="M18 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg></span>LLM 设置</button>
       <button class="{{ if eq .View "account" }}active{{ end }}" onclick="go('{{ .Link "view" "account" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 3.2v2.3M12 18.5v2.3M4.8 4.8l1.6 1.6M17.6 17.6l1.6 1.6M3.2 12h2.3M18.5 12h2.3M4.8 19.2l1.6-1.6M17.6 6.4l1.6-1.6"/></svg></span>系统设置</button>
+      {{ if .IsSuperAdmin }}<button onclick="goAudit('{{ .Link "view" "account" }}#auditLog')" title="查看管理端写操作的审计记录"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h9L19 7.5v13H6z"/><path d="M14.5 3.5v4.5H19"/><path d="M9 12h6M9 15.5h6"/></svg></span>审计日志</button>{{ end }}
     </nav>
     <div class="side-spacer"></div>
     <div class="side-bottom">
@@ -125,7 +126,7 @@
     <header class="topbar">
       <div>
         <h1>{{ .Title }}</h1>
-        <div class="top-sub">{{ if eq .View "dashboard" }}链接仓库运行概览 · 数据实时统计{{ else if eq .View "publish" }}按发布库维护链接，支持批量补料、导入与去重{{ else if eq .View "featured" }}管理前台精选频道 · 加星的链接集中展示{{ else if eq .View "tasks" }}AI 识别任务队列 · 后台执行，完成后入库{{ else if eq .View "submissions" }}审核用户提交的链接 · 支持整批处理与 IP 风控{{ else if eq .View "categories" }}维护分组、标签、平台与链接形式{{ else if eq .View "users" }}管理员账号、角色与登录安全策略{{ else if eq .View "llm" }}配置识别与补料使用的模型服务{{ else if eq .View "account" }}账号安全、数据导出与投稿通知{{ end }}</div>
+        <div class="top-sub">{{ if eq .View "dashboard" }}链接仓库运行概览 · 数据实时统计{{ else if eq .View "publish" }}按发布库维护链接，支持批量补料、导入与去重{{ else if eq .View "featured" }}管理前台精选频道 · 加星的链接集中展示{{ else if eq .View "tasks" }}AI 识别任务队列 · 后台执行，完成后入库{{ else if eq .View "submissions" }}审核用户提交的链接 · 支持整批处理与 IP 风控{{ else if eq .View "categories" }}维护分组、标签、平台与链接形式{{ else if eq .View "users" }}管理员账号、角色与登录安全策略{{ else if eq .View "llm" }}配置识别与补料使用的模型服务{{ else if eq .View "account" }}账号安全、数据导出、投稿通知与审计日志{{ end }}</div>
       </div>
       <div class="top-actions">
         <button class="ghost" onclick="location.reload()">⟳ 刷新</button>
@@ -1160,6 +1161,28 @@
       <p class="hint">通知渠道仅超级管理员可配置。</p>
       {{ end }}
       </div>
+
+      {{ if .IsSuperAdmin }}<div class="panel audit-panel" id="auditLog">
+        <div class="panel-title">审计日志 <span class="hint">审计范围：管理端写操作（及登录成功/失败，谁在何时改了什么）；仅超级管理员可见，保留 180 天</span></div>
+        <div class="audit-toolbar">
+          <label>操作者
+            <select id="auditActor" onchange="loadAuditLogs(1)"><option value="">全部操作者</option></select>
+          </label>
+          <label>动作
+            <select id="auditAction" onchange="loadAuditLogs(1)"><option value="">全部动作</option></select>
+          </label>
+          <label>从 <input type="date" id="auditFrom" onchange="loadAuditLogs(1)"></label>
+          <label>到 <input type="date" id="auditTo" onchange="loadAuditLogs(1)"></label>
+          <button type="button" onclick="resetAuditFilters()">重置筛选</button>
+          <button type="button" onclick="loadAuditLogs()">刷新</button>
+        </div>
+        <div id="auditList"><div class="sub-empty">正在加载审计日志…</div></div>
+        <div class="check-pager" id="auditPager" style="display:none">
+          <button id="auditPrev" onclick="auditPagerPrev()">上一页</button>
+          <span id="auditPageInfo"></span>
+          <button id="auditNext" onclick="auditPagerNext()">下一页</button>
+        </div>
+      </div>{{ end }}
     {{ end }}
     </div>
 
@@ -1270,6 +1293,11 @@
             <textarea id="lfRemark" rows="3" placeholder="可换行"></textarea>
             <label>AI 摘要（对应导入模板第 13 列，可留空）</label>
             <textarea id="lfSummary" rows="2" placeholder="一句话摘要"></textarea>
+            <div class="check-history" id="checkHistory" style="display:none">
+              <div class="check-history-head"><span>检查历史</span><span class="hint" id="checkHistoryMeta"></span></div>
+              <div id="checkHistoryList"></div>
+              <div class="check-history-more"><button type="button" id="checkHistoryMore" onclick="loadMoreCheckHistory()" style="display:none">加载更多</button></div>
+            </div>
           </div>
           <!-- New mode: batch draft table -->
           <div id="linkFormDrafts" style="display:none">
@@ -1293,6 +1321,26 @@
           <button onclick="closeModal('linkModal')">取消</button>
           <button onclick="saveTaskEdits()">保存修改</button>
           <button class="primary" id="taskImportBtn" onclick="importTaskFromPreview()">导入</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ========== Check history modal (same list as the editor section, opened from check-list rows) ========== -->
+    <div class="modal-mask" id="checkHistoryModal" style="display:none">
+      <div class="modal wide" onclick="event.stopPropagation()">
+        <div class="modal-head">
+          <span id="checkHistoryModalTitle">检查历史</span>
+          <span class="hint" id="checkHistoryModalMeta"></span>
+          <span style="margin-left:auto;display:flex;gap:8px;align-items:center">
+            <button class="modal-x" onclick="closeModal('checkHistoryModal')">×</button>
+          </span>
+        </div>
+        <div class="modal-body">
+          <div id="checkHistoryModalList"></div>
+          <div class="check-history-more"><button type="button" id="checkHistoryModalMore" onclick="loadMoreCheckHistoryModal()" style="display:none">加载更多</button></div>
+        </div>
+        <div class="modal-foot">
+          <button onclick="closeModal('checkHistoryModal')">关闭</button>
         </div>
       </div>
     </div>

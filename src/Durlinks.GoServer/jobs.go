@@ -2,6 +2,7 @@ package main
 
 import (
 	"sync"
+	"time"
 )
 
 // runBounded applies work to every item with at most workers goroutines in flight, and
@@ -32,4 +33,21 @@ func runBounded[T any](items []T, workers int, cancelled func() bool, work func(
 		}(it)
 	}
 	wg.Wait()
+}
+
+// startRetentionCleanup sweeps expired CheckHistory (90d), AuditLog
+// (180d) and ClickDaily (400d) rows once at startup and then daily for
+// the lifetime of the process. Only started from main(), never in
+// tests; the sweep itself (cleanupRetentionTables) is directly
+// testable. Deletes are batched, so the startup pass cannot hold the
+// writer for long even after months offline.
+func (a *App) startRetentionCleanup() {
+	go func() {
+		a.cleanupRetentionTables(time.Now())
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
+			a.cleanupRetentionTables(time.Now())
+		}
+	}()
 }

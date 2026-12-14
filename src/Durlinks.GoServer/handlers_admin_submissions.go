@@ -158,6 +158,14 @@ func (a *App) handleRecognizeSubmissionBatch(w http.ResponseWriter, r *http.Requ
 		}(i)
 	}
 	wg.Wait()
+	recognized := 0
+	for _, it := range out {
+		if it.Recognized {
+			recognized++
+		}
+	}
+	a.auditLog(r, auditSubmissionRecognize, "submission_batch", auditID(id),
+		auditDetailf("投稿批次 AI 识别 %d 条，识别成功 %d 条", len(items), recognized))
 	writeOK(w, map[string]any{"id": id, "items": out})
 }
 
@@ -249,6 +257,11 @@ func (a *App) handleAdminBatchDecision(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	batchAction := auditSubmissionReject
+	if approve {
+		batchAction = auditSubmissionApprove
+	}
+	a.auditLog(r, batchAction, "submission_batch", auditID(id), auditDetailf("投稿批次审核，影响 %d 条", n))
 	writeOK(w, map[string]any{"id": id, "affected": n, "approved": approve, "adopted": adopted})
 }
 
@@ -297,6 +310,11 @@ func (a *App) handleAdminBatchDecide(w http.ResponseWriter, r *http.Request) {
 		}
 		affected += n
 	}
+	batchAction := auditSubmissionReject
+	if req.Approve {
+		batchAction = auditSubmissionApprove
+	}
+	a.auditLog(r, batchAction, "submission_batch", "", auditDetailf("投稿批次批量审核，影响 %d 条，失败 %d 批", affected, failed))
 	writeOK(w, map[string]any{"affected": affected, "approved": req.Approve, "failed": failed, "already": already})
 }
 
@@ -560,6 +578,7 @@ func (a *App) handleAdminSetIPRule(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	a.auditLog(r, auditSubmissionIPRule, "ip_rule", ip, auditDetailf("投稿 IP 规则 %s kind=%d", ip, req.Kind))
 	writeOK(w, map[string]any{"ip": ip, "kind": req.Kind})
 }
 
@@ -574,6 +593,7 @@ func (a *App) handleAdminDeleteIPRule(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	a.auditLog(r, auditSubmissionIPRule, "ip_rule", ip, "删除投稿 IP 规则 "+ip)
 	writeOK(w, map[string]any{"ip": ip})
 }
 
@@ -757,6 +777,59 @@ func (a *App) handleSaveNotifyConfig(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	// Changed-item names only: webhook / secret / password values never
+	// enter the audit log (masked-or-empty submissions kept the old
+	// value above, so a difference here is a real rotation/change).
+	var notifyChanged []string
+	if cfg.DingEnabled != old.DingEnabled {
+		notifyChanged = append(notifyChanged, "钉钉开关")
+	}
+	if cfg.DingWebhook != old.DingWebhook {
+		notifyChanged = append(notifyChanged, "webhook 已变更")
+	}
+	if cfg.DingSecret != old.DingSecret {
+		notifyChanged = append(notifyChanged, "钉钉密钥已轮换")
+	}
+	if cfg.MailEnabled != old.MailEnabled {
+		notifyChanged = append(notifyChanged, "邮件开关")
+	}
+	if cfg.SmtpHost != old.SmtpHost {
+		notifyChanged = append(notifyChanged, "SMTP 主机已变更")
+	}
+	if cfg.SmtpPort != old.SmtpPort {
+		notifyChanged = append(notifyChanged, "SMTP 端口已变更")
+	}
+	if cfg.SmtpUser != old.SmtpUser {
+		notifyChanged = append(notifyChanged, "SMTP 账号已变更")
+	}
+	if cfg.SmtpPassword != old.SmtpPassword {
+		notifyChanged = append(notifyChanged, "SMTP 密码已轮换")
+	}
+	if cfg.MailFrom != old.MailFrom {
+		notifyChanged = append(notifyChanged, "发件人已变更")
+	}
+	if cfg.MailTo != old.MailTo {
+		notifyChanged = append(notifyChanged, "收件人已变更")
+	}
+	if cfg.UseTLS != old.UseTLS {
+		notifyChanged = append(notifyChanged, "TLS 开关")
+	}
+	oldTemplate := old.Template
+	if oldTemplate == "" {
+		oldTemplate = defaultNotifyTemplate
+	}
+	if cfg.Template != oldTemplate {
+		notifyChanged = append(notifyChanged, "模板已变更")
+	}
+	if cfg.DigestEnabled != old.DigestEnabled {
+		notifyChanged = append(notifyChanged, "周报开关")
+	}
+	if cronChanged {
+		notifyChanged = append(notifyChanged, "周报计划已变更")
+	}
+	a.auditLog(r, auditSettingsUpdate, "settings", "notify",
+		auditDetailf("通知设置变更：钉钉=%v 邮件=%v 周报=%v；%s", cfg.DingEnabled, cfg.MailEnabled, cfg.DigestEnabled,
+			auditChangedDetail(notifyChanged)))
 	writeOK(w, notifyToDto(cfg))
 }
 
@@ -775,7 +848,11 @@ func (a *App) handleTestNotify(w http.ResponseWriter, r *http.Request) {
 		Code: "S202612030042", IP: "127.0.0.1", Count: 1, Library: "测试发布库",
 		Items: []string{"1. 这是一条测试投稿 https://example.com/test"}, At: time.Now(),
 	})
-	if errs := a.dispatchNotify(text); len(errs) > 0 {
+	errs := a.dispatchNotify(text)
+	a.auditLog(r, auditNotifyTest, "settings", "notify",
+		auditDetailf("发送通知测试（钉钉=%v 邮件=%v；结果：%s）", cfg.DingEnabled, cfg.MailEnabled,
+			map[bool]string{true: "成功", false: "失败"}[len(errs) == 0]))
+	if len(errs) > 0 {
 		// The response body may contain intranet info; log it server-side only and return fixed text to the client.
 		for _, e := range errs {
 			a.logf("通知测试失败：%s", e)

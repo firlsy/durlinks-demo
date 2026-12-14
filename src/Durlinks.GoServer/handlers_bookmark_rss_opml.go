@@ -566,6 +566,11 @@ func (a *App) handleImportBookmarkFile(w http.ResponseWriter, r *http.Request, k
 	if cancelled {
 		msg += "；连接已断开，后续批次已停止，已导入部分保留"
 	}
+	importAction := auditImportBookmarks
+	if kind == "OPML" {
+		importAction = auditImportOPML
+	}
+	a.auditLog(r, importAction, "library", auditID(*libID), auditDetailf("%s 导入 %d 条，跳过重复 %d 条，失败 %d 条", kind, imported, skipped, failed))
 	writeOK(w, map[string]any{
 		"imported": imported, "skipped": skipped, "failed": failed,
 		"skippedNonHTTP": res.skippedNonHTTP, "skippedInvalid": res.skippedInvalid,
@@ -676,11 +681,11 @@ func (a *App) handleExportOPML(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	where, args := a.db.buildLinkWhere(LinkQuery{LibraryID: libPtr}, false)
+	join, where, args := a.db.buildLinkWhere(LinkQuery{LibraryID: libPtr}, false)
 	where += ` AND l."IsHidden" = ` + a.db.False() + ` AND l."SubmissionState" <> 1`
 	rows, err := a.db.sql.Query(a.db.Rebind(
 		`SELECT l."Title", l."Url", l."GroupName", l."CreatedAt" FROM "Links" l
-		 LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"`+where+
+		 LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"`+join+where+
 			` ORDER BY l."SortOrder", l."Id" LIMIT ?`),
 		append(args, maxBookmarkEntries+1)...)
 	if err != nil {
@@ -721,6 +726,7 @@ func (a *App) handleExportOPML(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-Export-Count", itoa(len(items)))
 	w.Header().Set("Content-Type", "text/x-opml; charset=utf-8")
+	a.auditLog(r, auditExportOPML, "export", "", auditDetailf("导出 OPML 链接 %d 条", len(items)))
 	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 	w.Header().Set("Content-Length", itoa(len(blob)))
 	w.Header().Set("Cache-Control", "no-store")
@@ -778,30 +784,36 @@ func (a *App) requestBaseURL(r *http.Request) string {
 	return scheme + "://" + host
 }
 
-// handleRSS GET /rss.xml[?featured=1|?hot=1] — public feeds, latest 50.
-// Visibility is exactly the public list's (buildLinkWhere public=true:
-// not hidden/deleted/pending, library web-visible and not site-hidden);
-// only title/link/summary/group/created leave the server — no probe
-// details, no click counts. Featured wins over hot, like the SSR tabs.
+// handleRSS GET /rss.xml[?featured=1|?hot=1|?hot=week] — public feeds,
+// latest 50. Visibility is exactly the public list's (buildLinkWhere
+// public=true: not hidden/deleted/pending, library web-visible and not
+// site-hidden); only title/link/summary/group/created leave the server —
+// no probe details, no click counts. Featured wins over hot, like the
+// SSR tabs; ?hot=week is the last-7-days hot list, same window and order as
+// the API/SSR.
 func (a *App) handleRSS(w http.ResponseWriter, r *http.Request) {
 	featured := r.URL.Query().Get("featured") == "1"
 	hot := !featured && r.URL.Query().Get("hot") == "1"
-	q := LinkQuery{StarredOnly: featured, HotOnly: hot}
-	where, args := a.db.buildLinkWhere(q, true)
+	hotWeek := !featured && r.URL.Query().Get("hot") == "week"
+	q := LinkQuery{StarredOnly: featured, HotOnly: hot, HotWeek: hotWeek}
+	join, where, args := a.db.buildLinkWhere(q, true)
 	order := ` ORDER BY l."CreatedAt" DESC, l."Id" DESC`
+	var orderArgs []any
 	feedName, selfPath := "最新收录", "/rss.xml"
-	if featured || hot {
+	if featured || hot || hotWeek {
 		// Same tie-breaking as the SSR tabs (Id ASC), not a second copy.
-		order = featuredOrderBy(q)
+		order, orderArgs = featuredOrderBy(q)
 	}
 	if featured {
 		feedName, selfPath = "精选", "/rss.xml?featured=1"
 	} else if hot {
 		feedName, selfPath = "热门", "/rss.xml?hot=1"
+	} else if hotWeek {
+		feedName, selfPath = "近7天热门", "/rss.xml?hot=week"
 	}
 	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT l."Id", l."Title", l."Url", COALESCE(l."Summary",''), l."GroupName", l."CreatedAt"
-		FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"`+where+order+` LIMIT ?`),
-		append(args, rssItemLimit)...)
+		FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"`+join+where+order+` LIMIT ?`),
+		append(append(args, orderArgs...), rssItemLimit)...)
 	if err != nil {
 		writeInternalErr(w, err)
 		return
@@ -872,7 +884,7 @@ func (a *App) handleRSS(w http.ResponseWriter, r *http.Request) {
 	// Channel/self links embed the request Host; shared caches must not
 	// serve one host's feed under another.
 	w.Header().Set("Vary", "Host")
-	if !featured && !hot {
+	if !featured && !hot && !hotWeek {
 		// Only the latest feed's content time is the newest CreatedAt;
 		// featured/hot change on star/click, which this would not show.
 		w.Header().Set("Last-Modified", latest.UTC().Format(http.TimeFormat))

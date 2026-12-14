@@ -1442,3 +1442,28 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; -webkit-
 .lib-order-item.site-hidden .lib-order-count { color: #c3ccd6; }
 button.ch-pill.site-pill { font-weight: 600; }
 button.ch-pill.site-pill.off { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
+
+/* ===== Check history / audit log / 7-day clicks (B round) ===== */
+.click-cell { white-space: nowrap; }
+.clicks-7d { display: block; font-size: 10.5px; color: #9ca3af; }
+.check-history { margin-top: 16px; border-top: 1px solid #eef0f3; padding-top: 12px; }
+.check-history-head { display: flex; align-items: baseline; gap: 8px; font-size: 13px;
+  font-weight: 600; color: #1f2937; margin-bottom: 8px; }
+.check-history-head .hint { font-weight: 400; }
+.check-history-grid td { padding: 5px 10px; }
+.check-history-err { color: #b91c1c; word-break: break-all; }
+.check-history-more { display: flex; justify-content: center; margin-top: 8px; }
+.check-history-more button { border: 1px solid #dbe3ec; background: #fff; color: #374151;
+  border-radius: 6px; padding: 4px 14px; font-size: 12px; cursor: pointer; }
+.check-history-more button:hover:not(:disabled) { background: #f1f5f9; }
+.check-history-more button:disabled { opacity: .55; cursor: default; }
+.audit-panel { margin-top: 16px; scroll-margin-top: 16px; }
+.audit-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 12px; }
+.audit-toolbar label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #6b7280; }
+.audit-toolbar select, .audit-toolbar input[type=date] { padding: 6px 8px; font-size: 12.5px;
+  border: 1px solid #dbe3ec; border-radius: 6px; background: #fff; color: #1f2937; }
+.audit-toolbar button { border: 1px solid #dbe3ec; background: #fff; color: #374151;
+  border-radius: 6px; padding: 6px 12px; font-size: 12.5px; cursor: pointer; }
+.audit-toolbar button:hover { background: #f1f5f9; }
+.audit-grid td { padding: 6px 10px; vertical-align: top; }
+.audit-detail { word-break: break-all; color: #4b5563; }

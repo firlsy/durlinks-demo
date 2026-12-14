@@ -799,6 +799,13 @@ func (a *App) storeCheckResultForURL(id int, res checkResult, expectedURL string
 	a.storeCheckResultSourceForURL(id, res, checkTaskSourceServer, expectedURL)
 }
 
+// storeCheckResultForURLTask is storeCheckResultForURL for a probe that
+// ran inside check task taskID: the id is recorded on the CheckHistory
+// row so the admin history can name the run that produced a verdict.
+func (a *App) storeCheckResultForURLTask(id int, res checkResult, expectedURL string, taskID int) {
+	a.storeCheckResultSourceForURLTask(id, res, checkTaskSourceServer, expectedURL, taskID)
+}
+
 // storeCheckResultSource writes one probe outcome onto a link row. The source
 // marks which probe produced the current CheckStatus ('server' or 'browser'):
 // a browser probe never writes an HTTP code (a no-cors fetch cannot see one),
@@ -842,13 +849,20 @@ func (a *App) storeCheckResultSource(id int, res checkResult, source string) {
 // URL bound to the write (empty expectedURL = unbound legacy callers; the
 // deleted/pending guard still applies).
 func (a *App) storeCheckResultSourceForURL(id int, res checkResult, source, expectedURL string) {
+	a.storeCheckResultSourceForURLTask(id, res, source, expectedURL, 0)
+}
+
+// storeCheckResultSourceForURLTask is storeCheckResultSourceForURL with
+// the owning check task named for the CheckHistory row (taskID <= 0 =
+// no task, stored as NULL).
+func (a *App) storeCheckResultSourceForURLTask(id int, res checkResult, source, expectedURL string, taskID int) {
 	tx, err := a.db.sql.Begin()
 	if err != nil {
 		a.logf("写入检测结果失败 #%d：%v", id, err)
 		return
 	}
 	defer tx.Rollback()
-	if err := a.storeCheckResultTxForURL(tx, id, res, source, expectedURL); err != nil {
+	if err := a.storeCheckResultTxForURLTask(tx, id, res, source, expectedURL, taskID); err != nil {
 		a.logf("写入检测结果失败 #%d：%v", id, err)
 		return
 	}
@@ -880,6 +894,21 @@ func (a *App) storeCheckResultTx(tx *sql.Tx, id int, res checkResult, source str
 // counts the probe it ran. A manual hide is never touched by a probe
 // either way (existing rule, kept in the streak logic below).
 func (a *App) storeCheckResultTxForURL(tx *sql.Tx, id int, res checkResult, source, expectedURL string) error {
+	return a.storeCheckResultTxForURLTask(tx, id, res, source, expectedURL, 0)
+}
+
+// storeCheckResultTxForURLTask is storeCheckResultTxForURL with the
+// owning check task named for the CheckHistory row. History rule: a
+// verdict that lands (RowsAffected > 0) appends an Applied=true row;
+// a browser verdict that loses to a stronger server verdict already
+// on the row (stampOnly) appends an Applied=false row, so the admin
+// can see the browser probe happened without it masquerading as the
+// judgement in force. Genuinely dropped verdicts — deleted/pending
+// row, URL changed since dispatch, unreadable row — record nothing.
+// The append is best-effort (SAVEPOINT-wrapped, see
+// appendCheckHistoryBestEffort): a history failure never rolls back
+// the verdict or the caller's batch transaction.
+func (a *App) storeCheckResultTxForURLTask(tx *sql.Tx, id int, res checkResult, source, expectedURL string, taskID int) error {
 	// Read-modify-write under a row lock (PG: SELECT ... FOR UPDATE;
 	// SQLite: the single-connection pool serialises the tx), so a server
 	// and a browser probe landing concurrently on the same link cannot
@@ -896,12 +925,42 @@ func (a *App) storeCheckResultTxForURL(tx *sql.Tx, id int, res checkResult, sour
 	var oldStreak, submissionState int
 	readErr := tx.QueryRow(a.db.Rebind(selectSQL), id).
 		Scan(&curURL, &deletedRaw, &submissionState, &oldStatus, &oldSource, &oldFailedAtRaw, &oldStreak, &oldAutoHiddenRaw, &oldHiddenRaw)
+	// probeURL is the first URL the probe actually fetched, recorded on
+	// the history row: the dispatch-time URL when bound, else the row's
+	// current first URL (unbound legacy callers probed the row itself).
+	probeURL := extractFirstURL(expectedURL)
+	if probeURL == "" {
+		probeURL = extractFirstURL(curURL)
+	}
 	stampOnly := func() error {
 		// Stamp CheckedAt (the probe happened) without touching the
 		// verdict or its streak. Deleted/pending rows are never stamped:
 		// they are outside the check universe (candidates, list, counts).
 		_, werr := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "CheckedAt" = ? WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1`), isoTime(time.Now()), id)
 		return werr
+	}
+	// stampBrowserLoser is stampOnly for a browser verdict that lost to
+	// the server verdict on the row: stamp, then record the browser
+	// verdict in history as Applied=false with the preserved
+	// streak/hidden state, so "the browser said unreachable but the
+	// server verdict stands" is visible instead of silently dropped.
+	stampBrowserLoser := func() error {
+		checked := isoTime(time.Now())
+		wres, werr := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "CheckedAt" = ? WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1`), checked, id)
+		if werr != nil {
+			return werr
+		}
+		if n, _ := wres.RowsAffected(); n == 0 {
+			// Row left the check universe (deleted/pending): dropped
+			// verdicts record no history, unapplied ones included.
+			return nil
+		}
+		a.appendCheckHistoryBestEffort(tx, id, checkHistoryEntry{
+			checkedAt: checked, res: res, source: source, taskID: taskID,
+			url: probeURL, streakAfter: oldStreak, hiddenAfter: scanBool(oldHiddenRaw),
+			applied: false,
+		})
+		return nil
 	}
 	if readErr == sql.ErrNoRows {
 		return nil // row is gone; nothing to write a verdict onto
@@ -931,7 +990,7 @@ func (a *App) storeCheckResultTxForURL(tx *sql.Tx, id int, res checkResult, sour
 		// Stronger server verdict already on the row: neither a browser
 		// ok (opaque, weak) nor a browser unreachable/timeout (possibly
 		// a mixed-content false negative) replaces it.
-		return stampOnly()
+		return stampBrowserLoser()
 	}
 	checked := isoTime(time.Now())
 	// Streak / auto-hide / CheckFailedAt are server-only state (see the
@@ -1009,13 +1068,28 @@ func (a *App) storeCheckResultTxForURL(tx *sql.Tx, id int, res checkResult, sour
 	if err != nil {
 		return err
 	}
-	if n, _ := wres.RowsAffected(); n == 0 && source == checkTaskSourceBrowser {
-		// Guard tripped: a server verdict landed first. Keep it; stamp
-		// CheckedAt only, like the read-side branch above (the stamp's
-		// own deleted/pending guard makes it a no-op if the row left
-		// the check universe instead).
-		return stampOnly()
+	if n, _ := wres.RowsAffected(); n == 0 {
+		if source == checkTaskSourceBrowser {
+			// Guard tripped: a server verdict landed first. Keep it; stamp
+			// CheckedAt and record the unapplied browser verdict, like
+			// the read-side branch above (the stamp's own
+			// deleted/pending guard makes it a no-op if the row left
+			// the check universe instead).
+			return stampBrowserLoser()
+		}
+		// The row left the check universe between the locked read and
+		// the UPDATE (deleted / turned pending): verdict dropped.
+		return nil
 	}
+	// The verdict landed: append its CheckHistory row in the same
+	// transaction, best-effort (checked is the exact CheckedAt just
+	// written; newStreak/newHidden are the state this verdict left —
+	// for a browser verdict, the preserved server-side state).
+	a.appendCheckHistoryBestEffort(tx, id, checkHistoryEntry{
+		checkedAt: checked, res: res, source: source, taskID: taskID,
+		url: probeURL, streakAfter: newStreak, hiddenAfter: newHidden,
+		applied: true,
+	})
 	return nil
 }
 

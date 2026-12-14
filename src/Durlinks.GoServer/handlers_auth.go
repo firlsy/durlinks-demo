@@ -461,6 +461,7 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// username. Behind a reverse proxy, realClientIP reads X-Real-IP; for direct
 	// connections it falls back to RemoteAddr, so forged headers don't work.
 	if !a.loginIPGuard.allow(a.realClientIP(r)) {
+		a.auditLoginRateLimited(r, "", "登录请求过于频繁（IP 限流）")
 		writeErr(w, http.StatusTooManyRequests, "登录请求过于频繁，请稍后再试")
 		return
 	}
@@ -486,6 +487,7 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		// requests could lock the target account for 5 minutes — well below the
 		// 60-per-5-minute overall limit, making scripting easy.
 		if !a.captchaGuard.allow(a.realClientIP(r)) {
+			a.auditLoginRateLimited(r, req.Username, "验证码错误次数过多（限流）")
 			writeErr(w, http.StatusTooManyRequests, "验证码错误次数过多，请稍后再试")
 			return
 		}
@@ -503,6 +505,7 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// Atomically reserve one attempt to avoid concurrent requests passing the
 	// check before counting (TOCTOU bypass)
 	if blocked, left := a.loginGuard.reserve(loginKey); blocked {
+		a.auditLoginRateLimited(r, req.Username, "登录失败次数过多（账号限流）")
 		minutes := int(left.Minutes()) + 1
 		writeJSON(w, http.StatusTooManyRequests, APIError{Message: fmt.Sprintf("登录失败次数过多，请 %d 分钟后再试", minutes)})
 		return
@@ -514,7 +517,17 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil || !a.verifyPassword(user, req.Password) {
-		// Counting was already done atomically in reserve(); don't fail again here
+		// Counting was already done atomically in reserve(); don't fail again here.
+		// Audit: a known account is recorded under its canonical username;
+		// an unknown one stays anonymous with only a truncated attempted
+		// name in Detail (see auditLoginFailed).
+		failedID := 0
+		attempted := req.Username
+		if user != nil {
+			failedID = user.ID
+			attempted = user.Username
+		}
+		a.auditLoginFailed(r, attempted, failedID, "用户名或密码错误")
 		writeErr(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
@@ -525,6 +538,7 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// The password was correct, so the attempt is not a guessing failure.
 	if user.Disabled {
 		a.loginGuard.success(loginKey)
+		a.auditLoginFailed(r, user.Username, user.ID, "账号已禁用")
 		writeErr(w, http.StatusForbidden, "账号已禁用，请联系超级管理员")
 		return
 	}
@@ -545,9 +559,11 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 			// 200 + challenge for a completed login.
 			if ok, over := claimTotpLogin(user.ID, secret, totp); !ok {
 				if over {
+					a.auditLoginFailed(r, user.Username, user.ID, "MFA 动态码错误次数过多")
 					writeErr(w, http.StatusTooManyRequests, "动态码错误次数过多，请稍后再试")
 					return
 				}
+				a.auditLoginFailed(r, user.Username, user.ID, "MFA 动态码错误")
 				writeErr(w, http.StatusUnauthorized, "MFA 动态码错误")
 				return
 			}
@@ -591,6 +607,7 @@ func (a *App) issueSession(w http.ResponseWriter, r *http.Request, user *User) {
 		Name: authCookieName, Value: tokenStr, Path: "/", HttpOnly: true,
 		SameSite: http.SameSiteStrictMode, MaxAge: 12 * 3600, Secure: a.cookieSecure(r),
 	})
+	a.auditLogAs(r, user.Username, user.ID, auditAuthLogin, "user", auditID(user.ID), "登录成功")
 	writeOK(w, LoginResponse{
 		Token:       tokenStr,
 		Username:    user.Username,
@@ -610,6 +627,7 @@ func (a *App) issueSession(w http.ResponseWriter, r *http.Request, user *User) {
 // still gets one more futile submission.
 func (a *App) handleMfaLogin(w http.ResponseWriter, r *http.Request) {
 	if !a.loginIPGuard.allow(a.realClientIP(r)) {
+		a.auditLoginRateLimited(r, "", "登录请求过于频繁（IP 限流）")
 		writeErr(w, http.StatusTooManyRequests, "登录请求过于频繁，请稍后再试")
 		return
 	}
@@ -644,6 +662,7 @@ func (a *App) handleMfaLogin(w http.ResponseWriter, r *http.Request) {
 	// accurate error instead of "too many attempts".
 	if user == nil || user.Username != ch.username || user.TokenVersion != ch.tokenVer ||
 		!user.MfaEnabled || user.Disabled {
+		a.auditLoginFailed(r, ch.username, ch.userID, "MFA 验证已失效")
 		writeErrCode(w, http.StatusUnauthorized, "challenge_dead", "验证已失效，请重新登录")
 		return
 	}
@@ -664,14 +683,17 @@ func (a *App) handleMfaLogin(w http.ResponseWriter, r *http.Request) {
 	case mfaSettleSuccess:
 		// fall through to session issue below
 	case mfaSettleWrong:
+		a.auditLoginFailed(r, user.Username, user.ID, "MFA 动态码错误")
 		writeJSON(w, http.StatusUnauthorized, APIError{Message: "MFA 动态码错误", AttemptsLeft: &left})
 		return
 	case mfaSettleOverBudget:
+		a.auditLoginFailed(r, user.Username, user.ID, "MFA 动态码错误次数过多")
 		// Account budget exhausted: the challenge was not re-inserted,
 		// so re-issuing challenges cannot reset the guess budget.
 		writeErr(w, http.StatusTooManyRequests, "动态码错误次数过多，请稍后再试")
 		return
 	default: // mfaSettleDead
+		a.auditLoginFailed(r, user.Username, user.ID, "MFA 验证已失效")
 		if ch.attempts >= mfaChallengeMaxTries {
 			writeErrCode(w, http.StatusUnauthorized, "challenge_dead", "验证次数过多，请重新登录")
 		} else {
@@ -709,6 +731,7 @@ func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
 		Name: authCookieName, Value: "", Path: "/", HttpOnly: true,
 		SameSite: http.SameSiteStrictMode, MaxAge: -1, Secure: a.cookieSecure(r),
 	})
+	a.auditLog(r, auditAuthLogout, "user", "", "退出登录")
 	writeOK(w, map[string]string{"message": "已退出"})
 }
 
@@ -793,6 +816,7 @@ func (a *App) handleMfaDisable(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "MFA 未开启")
 		return
 	}
+	a.auditLog(r, auditAuthMfaDisable, "user", auditID(user.ID), user.Username+" 关闭 MFA")
 	writeOK(w, map[string]string{"message": "MFA 已关闭"})
 }
 
@@ -849,6 +873,7 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "该账号密码已被修改，请重试")
 		return
 	}
+	a.auditLog(r, auditAuthPassword, "user", auditID(user.ID), user.Username+" 修改密码")
 	writeOK(w, map[string]string{"message": "密码已修改，请重新登录"})
 }
 
@@ -1043,6 +1068,7 @@ func (a *App) handleMfaVerify(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "密钥已失效，请重新获取")
 		return
 	}
+	a.auditLog(r, auditAuthMfaEnable, "user", auditID(user.ID), user.Username+" 绑定 MFA")
 	writeOK(w, map[string]string{"message": "MFA 已开启"})
 }
 
@@ -1155,6 +1181,7 @@ func (a *App) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		last, _ := res.LastInsertId()
 		id = int(last)
 	}
+	a.auditLog(r, auditUserCreate, "user", auditID(id), "新建用户 "+username)
 	writeOK(w, UserDto{ID: id, Username: username, Role: RoleAdmin.String(), MfaEnabled: false, CreatedAt: isoTime(time.Now())})
 }
 
@@ -1320,6 +1347,7 @@ func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	a.auditLog(r, auditUserDelete, "user", auditID(target.ID), "删除用户 "+target.Username)
 	writeOK(w, map[string]string{"message": "已删除 " + target.Username})
 }
 
@@ -1402,6 +1430,7 @@ func (a *App) handleResetUserPassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "该账号密码已被修改，请重试")
 		return
 	}
+	a.auditLog(r, auditUserResetPassword, "user", auditID(target.ID), "重置用户 "+target.Username+" 的密码")
 	msg := "已重置 " + target.Username + " 的密码，该账号需重新登录"
 	if fresh.Disabled {
 		msg = "已重置 " + target.Username + " 的密码，该账号当前已禁用，启用后需用新密码重新登录"
@@ -1529,6 +1558,7 @@ func (a *App) handleChangeUserRole(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "该账号状态已变化，请重试")
 		return
 	}
+	a.auditLog(r, auditUserRole, "user", auditID(target.ID), target.Username+" 角色设为 "+role.String())
 	msg := target.Username + " 已设为 " + role.String() + "，该账号需重新登录"
 	if fresh.Disabled {
 		msg = target.Username + " 已设为 " + role.String() + "，该账号当前已禁用，启用后需重新登录"
@@ -1624,8 +1654,10 @@ func (a *App) handleSetUserDisabled(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if disabled {
+		a.auditLog(r, auditUserDisable, "user", auditID(target.ID), "禁用用户 "+target.Username)
 		writeOK(w, map[string]string{"message": "已禁用 " + target.Username + "，该账号已无法登录"})
 	} else {
+		a.auditLog(r, auditUserEnable, "user", auditID(target.ID), "启用用户 "+target.Username)
 		writeOK(w, map[string]string{"message": "已启用 " + target.Username + "，该账号需重新登录"})
 	}
 }
@@ -1697,6 +1729,7 @@ func (a *App) handleDisableUserMfa(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "该账号未开启 MFA")
 		return
 	}
+	a.auditLog(r, auditUserMfaDisable, "user", auditID(target.ID), "关闭用户 "+target.Username+" 的 MFA")
 	writeOK(w, map[string]string{"message": "已关闭 " + target.Username + " 的 MFA，该账号需重新登录并由本人重新绑定"})
 }
 

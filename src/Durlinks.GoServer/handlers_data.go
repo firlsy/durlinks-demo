@@ -268,6 +268,7 @@ func (a *App) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.logf("数据备份完成：%s（%d 字节）", info.Name, info.Size)
+	a.auditLog(r, auditBackupCreate, "backup", info.Name, auditDetailf("创建数据备份 %s（%d 字节）", info.Name, info.Size))
 	writeOK(w, info)
 }
 
@@ -281,6 +282,7 @@ func (a *App) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+filepath.Base(path)+`"`)
 	w.Header().Set("Cache-Control", "no-store")
+	a.auditLog(r, auditBackupDownload, "backup", filepath.Base(path), "下载数据备份 "+filepath.Base(path))
 	http.ServeFile(w, r, path)
 }
 
@@ -300,6 +302,7 @@ func (a *App) handleDeleteBackup(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	a.auditLog(r, auditBackupDelete, "backup", filepath.Base(path), "删除数据备份 "+filepath.Base(path))
 	writeOK(w, map[string]any{"deleted": true})
 }
 
@@ -330,6 +333,7 @@ func (a *App) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.logf("数据恢复完成：%s（恢复前备份 %s）", req.Name, safety.Name)
+	a.auditLog(r, auditBackupRestore, "backup", req.Name, "从备份恢复数据 "+req.Name)
 	writeOK(w, map[string]any{
 		"restored": true,
 		"safety":   safety.Name,

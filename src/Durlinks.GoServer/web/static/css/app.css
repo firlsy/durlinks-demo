@@ -286,6 +286,32 @@ a { color: var(--link); }
 
 .lib.on .lib-num { color: var(--muted); }
 
+/* Hot ranking switch （累计热门 / 近7天热门）, only inside the hot tab */
+.hot-switch {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    margin: 0 0 12px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--fill);
+}
+.hot-switch-item {
+    padding: 4px 14px;
+    border-radius: 7px;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.5;
+    text-decoration: none;
+    transition: background .12s ease, color .12s ease;
+}
+.hot-switch-item:hover { color: var(--ink); }
+.hot-switch-item.on {
+    background: #eef2f8;
+    color: var(--ink);
+    font-weight: 600;
+}
+
 .list {
     flex: 1 1 auto;
     min-width: 0;

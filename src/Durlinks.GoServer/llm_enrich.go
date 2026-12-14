@@ -429,7 +429,8 @@ func (a *App) handleStartBatchEnrich(w http.ResponseWriter, r *http.Request) {
 		}()
 		a.runBatchEnrich(jobCtx, cfg, mode, limit, concurrency, req.LibraryID, linkIDs)
 	}()
-
+	a.auditLog(r, auditEnrichBatchStart, "enrich_task", "",
+		auditDetailf("启动 AI 批量补料 mode=%s 上限=%d 并发=%d 选中=%d 发布库=%d", mode, limit, concurrency, len(linkIDs), req.LibraryID))
 	writeOK(w, map[string]any{"started": true, "status": globalBatch.snapshot()})
 }
 
@@ -603,5 +604,8 @@ func (a *App) handleBatchEnrichStatus(w http.ResponseWriter, r *http.Request) {
 // handleCancelBatchEnrich POST /api/admin/ai/enrich/batch/cancel
 func (a *App) handleCancelBatchEnrich(w http.ResponseWriter, r *http.Request) {
 	ok := globalBatch.requestCancel()
+	if ok {
+		a.auditLog(r, auditEnrichBatchCancel, "enrich_task", "", "取消 AI 批量补料")
+	}
 	writeOK(w, map[string]any{"requested": ok, "status": globalBatch.snapshot()})
 }

@@ -22,7 +22,8 @@ func (a *App) handlePublicLinks(w http.ResponseWriter, r *http.Request) {
 	if q.StarredOnly {
 		q.LibraryID = nil
 		q.HotOnly = false
-	} else if q.HotOnly {
+		q.HotWeek = false
+	} else if q.HotOnly || q.HotWeek {
 		q.LibraryID = nil
 	}
 	// Clamped like the SSR pages: an out-of-range page reports the last valid
@@ -71,16 +72,41 @@ func (a *App) handleLinkClick(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	counted := false
-	res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Links" SET "ClickCount" = "ClickCount" + 1, "LastClickedAt" = ?
-		WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND "IsHidden" = `+a.db.False()+
-		` AND "SubmissionState" <> 1 AND EXISTS (SELECT 1 FROM "PublishLibraries" lib
-			WHERE lib."Id" = "Links"."LibraryId" AND lib."IsDeleted" = `+a.db.False()+
-		` AND lib."IsSiteHidden" = `+a.db.False()+` AND lib."VisibleOnWeb" = `+a.db.True()+`)`),
-		isoTime(time.Now()), id)
+	now := time.Now()
+	// The cumulative ClickCount and the ClickDaily row land in one
+	// transaction: either both count or neither does, so the
+	// cumulative and last-7-days rankings can never drift apart by a
+	// half-written click. Any failure rolls back, counts nothing, and
+	// still answers the uniform 204; the quota charge below then
+	// treats it as a database error (invalid bucket), exactly like a
+	// failed UPDATE before.
+	tx, err := a.db.sql.Begin()
 	if err != nil {
 		a.logf("记录点击失败 #%d：%v", id, err)
-	} else if n, rerr := res.RowsAffected(); rerr == nil && n > 0 {
-		counted = true
+	} else {
+		defer tx.Rollback()
+		res, uerr := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "ClickCount" = "ClickCount" + 1, "LastClickedAt" = ?
+			WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND "IsHidden" = `+a.db.False()+
+			` AND "SubmissionState" <> 1 AND EXISTS (SELECT 1 FROM "PublishLibraries" lib
+				WHERE lib."Id" = "Links"."LibraryId" AND lib."IsDeleted" = `+a.db.False()+
+			` AND lib."IsSiteHidden" = `+a.db.False()+` AND lib."VisibleOnWeb" = `+a.db.True()+`)`),
+			isoTime(now), id)
+		switch {
+		case uerr != nil:
+			a.logf("记录点击失败 #%d：%v", id, uerr)
+		default:
+			if n, rerr := res.RowsAffected(); rerr == nil && n > 0 {
+				if derr := a.recordClickDailyQ(tx, id, now); derr != nil {
+					a.logf("记录每日点击失败，点击未计数 #%d：%v", id, derr)
+				} else if cerr := tx.Commit(); cerr != nil {
+					a.logf("记录点击提交失败，点击未计数 #%d：%v", id, cerr)
+				} else {
+					counted = true
+				}
+			}
+			// RowsAffected == 0 (missing/hidden/pending/invisible id):
+			// nothing written; the deferred rollback ends the tx.
+		}
 	}
 	// A database error charges the invalid bucket too: a failing writer
 	// must not turn the beacon into an unbounded retry amplifier.

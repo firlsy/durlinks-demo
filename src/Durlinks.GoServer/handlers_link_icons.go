@@ -94,6 +94,8 @@ func (a *App) handleRunIconBackfill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "已有补图标任务在运行，请稍候")
 		return
 	}
+	a.auditLog(r, auditIconBackfillStart, "icon_task", "",
+		auditDetailf("启动图标补全 scope=%s 共 %d 条", scope, len(targets)))
 	writeOK(w, globalIconJob.snapshot())
 }
 
@@ -108,5 +110,6 @@ func (a *App) handleCancelIconBackfill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "没有正在运行的补图标任务")
 		return
 	}
+	a.auditLog(r, auditIconBackfillCancel, "icon_task", "", "取消图标补全")
 	writeOK(w, map[string]any{"cancelling": true})
 }

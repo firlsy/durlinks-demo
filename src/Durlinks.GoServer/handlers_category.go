@@ -347,6 +347,7 @@ func (a *App) handleCreateCategory(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	a.auditLog(r, auditCategoryCreate, "category:"+kind, name, "新建分类 "+name)
 	writeOK(w, map[string]string{"name": name})
 }
 
@@ -464,6 +465,7 @@ func (a *App) handleRenameCategory(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	a.auditLog(r, auditCategoryRename, "category:"+kind, newName, "分类重命名 "+oldName+" → "+newName)
 	writeOK(w, map[string]string{"name": newName})
 }
 
@@ -592,6 +594,7 @@ func (a *App) handleDeleteCategory(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	a.auditLog(r, auditCategoryDelete, "category:"+kind, name, "删除分类 "+name)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -732,6 +735,7 @@ func (a *App) handleBatchDeleteCategories(w http.ResponseWriter, r *http.Request
 	}
 	sort.Strings(result.Deleted)
 	sort.Strings(result.Skipped)
+	a.auditLog(r, auditCategoryDelete, "category:"+kind, "", auditDetailf("批量删除空分类 %d 项，跳过 %d 项", len(result.Deleted), len(result.Skipped)))
 	writeOK(w, result)
 }
 
@@ -960,6 +964,7 @@ func (a *App) handleNormalizeTags(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	a.auditLog(r, auditCategoryNormalize, "category:tag", "", auditDetailf("标签规范化：规范 %d 项，合并 %d 项，删除 %d 项", renamed, merged, removed))
 	writeOK(w, map[string]any{
 		"ok":      true,
 		"renamed": renamed,
@@ -1129,6 +1134,7 @@ func (a *App) handleMergeCategory(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	a.auditLog(r, auditCategoryMerge, "category:"+kind, to, auditDetailf("分类合并到 %s，迁移 %d 条链接", to, len(movedUnion)))
 	writeOK(w, CategoryMergeResult{To: to, Moved: len(movedUnion), Details: details})
 }
 
@@ -1230,5 +1236,6 @@ func (a *App) handleMergeCaseDuplicates(w http.ResponseWriter, r *http.Request) 
 		writeInternalErr(w, err)
 		return
 	}
+	a.auditLog(r, auditCategoryMerge, "category:"+kind, "", auditDetailf("大小写重复分类合并 %d 组，迁移 %d 条链接", result.MergedGroups, result.Moved))
 	writeOK(w, result)
 }

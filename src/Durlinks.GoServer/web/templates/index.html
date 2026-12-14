@@ -14,6 +14,7 @@
 <link rel="alternate" type="application/rss+xml" title="DurLinks-demo 最新收录" href="/rss.xml">
 <link rel="alternate" type="application/rss+xml" title="DurLinks-demo 精选" href="/rss.xml?featured=1">
 <link rel="alternate" type="application/rss+xml" title="DurLinks-demo 热门" href="/rss.xml?hot=1">
+<link rel="alternate" type="application/rss+xml" title="DurLinks-demo 近7天热门" href="/rss.xml?hot=week">
 </head>
 <body>
 
@@ -28,7 +29,7 @@
     <form class="search-row" method="get" action="/" role="search">
       {{ if .SelLibrary }}<input type="hidden" name="libraryId" value="{{ .SelLibrary }}">{{ end }}
       {{ if .Featured }}<input type="hidden" name="featured" value="1">{{ end }}
-      {{ if .Hot }}<input type="hidden" name="hot" value="1">{{ end }}
+      {{ if .Hot }}<input type="hidden" name="hot" value="{{ .HotMode }}">{{ end }}
       <input class="search-input" type="search" name="q" value="{{ .Q }}"
              placeholder="搜索名称、链接、摘要…（回车）" autocomplete="off" aria-label="搜索关键词">
       <select class="filter-select" name="group" onchange="this.form.submit()" aria-label="分组">
@@ -57,7 +58,7 @@
       {{ end }}
     </form>
 
-    <p class="count">共 <b>{{ .Total }}</b> 条结果 · 第 {{ .Page }}/{{ .MaxPage }} 页{{ if .Featured }}<span class="count-x">精选</span>{{ end }}{{ if .SelLibrary }}<span class="count-x">{{ .LibName }}</span>{{ end }}{{ if .Q }}<span class="count-x">关键词「{{ .Q }}」</span>{{ end }}</p>
+    <p class="count">共 <b>{{ .Total }}</b> 条结果 · 第 {{ .Page }}/{{ .MaxPage }} 页{{ if .Featured }}<span class="count-x">精选</span>{{ end }}{{ if .Hot }}<span class="count-x" id="hotCountLabel">{{ if eq .HotMode "week" }}近7天热门{{ else }}累计热门{{ end }}</span>{{ end }}{{ if .SelLibrary }}<span class="count-x">{{ .LibName }}</span>{{ end }}{{ if .Q }}<span class="count-x">关键词「{{ .Q }}」</span>{{ end }}</p>
   </div>
 </header>
 
@@ -76,6 +77,12 @@
   </aside>
 
   <main class="list">
+    {{ if .Hot }}
+    <nav class="hot-switch" aria-label="热门榜单范围">
+      <a class="hot-switch-item{{ if eq .HotMode "1" }} on{{ end }}" data-hot="1"{{ if eq .HotMode "1" }} aria-current="page"{{ end }} href="{{ .Link "hot" 1 "featured" 0 "libraryId" 0 }}">累计热门</a>
+      <a class="hot-switch-item{{ if eq .HotMode "week" }} on{{ end }}" data-hot="week"{{ if eq .HotMode "week" }} aria-current="page"{{ end }} href="{{ .Link "hot" "week" "featured" 0 "libraryId" 0 }}">近7天热门</a>
+    </nav>
+    {{ end }}
     {{ if .Items }}
     <div class="rows">
       {{ range .Items }}{{ $icon := .IconURL }}{{ $id := .ID }}
@@ -125,7 +132,7 @@
       {{ end }}
     </div>
     {{ else }}
-    <p class="empty">{{ if and .Featured (not (or .Q .Group .Tag .Platform)) }}还没有精选链接，管理员可以在管理端给链接加星。{{ else if and .Hot (not (or .Q .Group .Tag .Platform)) }}还没有链接被点击过，热门榜会按点击量自动生成。{{ else }}没有匹配的链接，换个关键词试试。{{ end }}</p>
+    <p class="empty">{{ if and .Featured (not (or .Q .Group .Tag .Platform)) }}还没有精选链接，管理员可以在管理端给链接加星。{{ else if and (eq .HotMode "week") (not (or .Q .Group .Tag .Platform)) }}近 7 天还没有链接被点击过，近7天热门榜会按近 7 天点击量自动生成。{{ else if and .Hot (not (or .Q .Group .Tag .Platform)) }}还没有链接被点击过，热门榜会按点击量自动生成。{{ else }}没有匹配的链接，换个关键词试试。{{ end }}</p>
     {{ end }}
 
     {{ if gt .TotalPages 1 }}
@@ -232,6 +239,25 @@
 {{ end }}
 
 <script>
+// Hot ranking switch state: ?hot=1 cumulative, ?hot=week last 7 days.
+// SSR already renders this state (HotMode); the script only re-syncs it.
+(function () {
+  var hot = new URLSearchParams(location.search).get('hot');
+  if (hot !== '1' && hot !== 'week') return;
+  var items = document.querySelectorAll('.hot-switch-item');
+  if (!items.length) return; // featured wins a hand-made featured+hot URL
+  for (var i = 0; i < items.length; i++) {
+    var on = items[i].getAttribute('data-hot') === hot;
+    items[i].classList.toggle('on', on);
+    if (on) items[i].setAttribute('aria-current', 'page');
+    else items[i].removeAttribute('aria-current');
+  }
+  var hidden = document.querySelector('input[name="hot"]');
+  if (hidden) hidden.value = hot;
+  var label = document.getElementById('hotCountLabel');
+  if (label) label.textContent = hot === 'week' ? '近7天热门' : '累计热门';
+})();
+
 // Click beacon for the hot list: main-URL clicks (title / 打开 / URL chips,
 // marked with data-click-id) count once per click; sub-links do not count.
 // sendBeacon survives the new tab opening; the link itself stays direct.

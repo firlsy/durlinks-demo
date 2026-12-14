@@ -659,6 +659,8 @@ func (a *App) handleApplyTaskDefaultLibrary(w http.ResponseWriter, r *http.Reque
 			writeInternalErr(w, err)
 			return
 		}
+		a.auditLog(r, auditRecognizeApplyDefaultLibrary, "recognize_task", "",
+			auditDetailf("识别任务改默认发布库 %d，影响 %d 个任务，排除 %d 个", *resolved, n, len(req.ExcludeIDs)))
 		writeOK(w, map[string]any{"updated": n, "libraryId": *resolved})
 		return
 	}
@@ -713,6 +715,8 @@ func (a *App) handleApplyTaskDefaultLibrary(w http.ResponseWriter, r *http.Reque
 		writeInternalErr(w, err)
 		return
 	}
+	a.auditLog(r, auditRecognizeApplyDefaultLibrary, "recognize_task", "",
+		auditDetailf("识别任务改默认发布库 %d，影响 %d 个任务，排除 %d 个", *resolved, n, len(req.ExcludeIDs)))
 	writeOK(w, map[string]any{"updated": n, "libraryId": *resolved})
 }
 
@@ -786,6 +790,7 @@ func (a *App) handleCreateImportTask(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, errors.New("识别任务写入失败"))
 		return
 	}
+	a.auditLog(r, auditRecognizeCreate, "recognize_task", auditID(t.ID), auditDetailf("创建识别任务，共 %d 条", len(t.Items)))
 	writeOK(w, t)
 }
 
@@ -854,6 +859,7 @@ func (a *App) handleUpdateImportTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "任务正在导入中，请稍后再修改")
 		return
 	}
+	a.auditLog(r, auditRecognizeUpdate, "recognize_task", auditID(id), auditDetailf("编辑识别任务，共 %d 条", len(items)))
 	if out, err := a.loadTask(id); err == nil {
 		writeOK(w, out)
 		return
@@ -896,6 +902,8 @@ func (a *App) handleRetryImportTask(w http.ResponseWriter, r *http.Request) {
 	// re-runs recognition below.
 	if t.Status == taskCancelled && len(t.Items) > 0 {
 		a.updateTaskProgress(id, taskReady, len(t.Items), "", t.Items)
+		a.auditLog(r, auditRecognizeRetry, "recognize_task", auditID(id),
+			auditDetailf("重试识别任务（恢复已取消任务的 %d 条识别结果）", len(t.Items)))
 		writeOK(w, map[string]any{"started": true, "restored": true})
 		return
 	}
@@ -906,6 +914,8 @@ func (a *App) handleRetryImportTask(w http.ResponseWriter, r *http.Request) {
 	taskRunGuard.release(id)
 	a.updateTaskProgress(id, taskRunning, 0, "重新识别中…", []TaskItem{})
 	go a.runTaskRecognition(id, lines)
+	a.auditLog(r, auditRecognizeRetry, "recognize_task", auditID(id),
+		auditDetailf("重试识别任务（重新识别 %d 条）", len(lines)))
 	writeOK(w, map[string]any{"started": true})
 }
 
@@ -978,6 +988,7 @@ func (a *App) handleCancelImportTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "任务状态已变化，请刷新后重试")
 		return
 	}
+	a.auditLog(r, auditRecognizeCancel, "recognize_task", auditID(id), "取消识别任务")
 	writeOK(w, map[string]any{"cancelled": true, "status": taskCancelled})
 }
 
@@ -1004,6 +1015,7 @@ func (a *App) handleDeleteImportTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	a.auditLog(r, auditRecognizeDelete, "recognize_task", auditID(id), "删除识别任务")
 	writeOK(w, map[string]any{"deleted": true})
 }
 
@@ -1090,6 +1102,7 @@ func (a *App) handleImportImportTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	a.auditLog(r, auditRecognizeImport, "recognize_task", auditID(id), auditDetailf("识别任务导入 %d 条，跳过 %d 条，失败 %d 条", imported, skipped, failed))
 	writeOK(w, map[string]any{"imported": imported, "skipped": skipped, "failed": failed, "message": msg, "libraryId": libID, "replaceable": replaceable, "failures": failures})
 }
 
@@ -1290,6 +1303,7 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, lastErr)
 		return
 	}
+	a.auditLog(r, auditRecognizeImport, "recognize_task", "", auditDetailf("识别任务批量导入 %d 个任务共 %d 条，跳过 %d 条，失败 %d 条", done, imported, skipped, failed))
 	writeOK(w, map[string]any{
 		"tasks": done, "imported": imported, "skipped": skipped,
 		"failed": failed, "ignored": skippedTasks, "message": msg,

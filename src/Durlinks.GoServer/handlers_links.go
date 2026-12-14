@@ -79,6 +79,7 @@ func (a *App) handleSetHidden(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "链接不存在")
 		return
 	}
+	a.auditLog(r, auditLinkHide, "link", auditID(id), auditDetailf("链接隐藏=%v", dto.Hidden))
 	writeOK(w, map[string]any{"id": id, "isHidden": dto.Hidden})
 }
 
@@ -128,6 +129,7 @@ func (a *App) handleSetStarred(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	a.auditLog(r, auditLinkStar, "link", auditID(id), auditDetailf("链接精选=%v", scanBool(stored)))
 	writeOK(w, map[string]any{"id": id, "isStarred": scanBool(stored)})
 }
 
@@ -138,6 +140,8 @@ func (a *App) handleSoftDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "链接不存在")
 		return
 	}
+	var delTitle string
+	_ = a.db.sql.QueryRow(a.db.Rebind(`SELECT "Title" FROM "Links" WHERE "Id" = ?`), id).Scan(&delTitle)
 	n, err := a.softDeleteLinks([]int{id})
 	if err != nil {
 		writeInternalErr(w, err)
@@ -147,6 +151,7 @@ func (a *App) handleSoftDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "链接不存在")
 		return
 	}
+	a.auditLog(r, auditLinkDelete, "link", auditID(id), "删除链接 "+delTitle)
 	writeOK(w, map[string]any{"id": id, "isDeleted": true})
 }
 
@@ -183,6 +188,7 @@ func (a *App) handleBatchHidden(w http.ResponseWriter, r *http.Request) {
 	if len(dto.IDs) > 0 {
 		_ = a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND NOT `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (`+placeholders(len(dto.IDs))+`)`), intsToArgs(dto.IDs)...).Scan(&skippedSiteHidden)
 	}
+	a.auditLog(r, auditLinkBatchEdit, "link", "", auditDetailf("批量设置隐藏=%v，影响 %d 条；%s", dto.Hidden, affected, auditIDListDetail(dto.IDs)))
 	writeOK(w, map[string]any{"affected": affected, "hidden": dto.Hidden, "skippedPending": skippedPending, "skippedSiteHidden": skippedSiteHidden})
 }
 
@@ -205,6 +211,7 @@ func (a *App) handleBatchDelete(w http.ResponseWriter, r *http.Request) {
 	if len(dto.IDs) > 0 {
 		_ = a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND NOT `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (`+placeholders(len(dto.IDs))+`)`), intsToArgs(dto.IDs)...).Scan(&skippedSiteHidden)
 	}
+	a.auditLog(r, auditLinkBatchDelete, "link", "", auditDetailf("批量删除链接 %d 条；%s", affected, auditIDListDetail(dto.IDs)))
 	writeOK(w, map[string]any{"affected": affected, "deleted": true, "skippedSiteHidden": skippedSiteHidden})
 }
 
@@ -497,6 +504,11 @@ func (a *App) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 	if dto.ReplaceID == nil || strings.TrimSpace(storedIcon) == "" {
 		a.refreshLinkIcon(newID, urlText)
 	}
+	createDetail := "新建链接 " + title
+	if dto.ReplaceID != nil {
+		createDetail = "替换自动隐藏链接 " + title
+	}
+	a.auditLog(r, auditLinkCreate, "link", auditID(newID), createDetail)
 	writeOK(w, map[string]int{"id": newID})
 }
 
@@ -591,7 +603,7 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for attempt := 0; attempt < 5; attempt++ {
-		if a.updateLinkOnce(w, id, dto) {
+		if a.updateLinkOnce(w, r, id, dto) {
 			return
 		}
 	}
@@ -602,7 +614,7 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 // when the response has been written (success or a definitive error)
 // and false when the row changed under the locks and the caller should
 // retry with a fresh unlocked read.
-func (a *App) updateLinkOnce(w http.ResponseWriter, id int, dto LinkUpdateRequest) bool {
+func (a *App) updateLinkOnce(w http.ResponseWriter, r *http.Request, id int, dto LinkUpdateRequest) bool {
 	// Unlocked pre-read: which library rows to lock, and the state the
 	// locked re-check must still see.
 	var preLibID sql.NullInt64
@@ -675,17 +687,26 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, id int, dto LinkUpdateReques
 		}
 		libStates[libID] = libState{exists: true, deleted: scanBool(deleted), hidden: scanBool(hidden)}
 	}
-	// Then the link row itself.
+	// Then the link row itself. The editable columns ride along so the
+	// audit detail can name the fields that actually changed (field names
+	// only — values are compared here and never written to the audit log).
 	var storedURL, storedIcon sql.NullString
+	var storedTitle, storedLinkType, storedGroup, storedPlatform sql.NullString
+	var storedVersion, storedExtract, storedExpire, storedRemark, storedSummary sql.NullString
+	var storedHiddenRaw any
 	var storedAutoHiddenRaw any
 	var storedSubState int
 	var storedLibID sql.NullInt64
-	storedQuery := `SELECT "Url", COALESCE("IconUrl", ''), "AutoHiddenAt", "SubmissionState", "LibraryId" FROM "Links" WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False()
+	storedQuery := `SELECT "Url", COALESCE("IconUrl", ''), "AutoHiddenAt", "SubmissionState", "LibraryId",
+		"Title", "LinkType", "GroupName", "Platform", "Version", "ExtractCode", "ExpireAt", "Remark", "Summary", "IsHidden"
+		FROM "Links" WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False()
 	if a.db.pg {
 		storedQuery += ` FOR UPDATE`
 	}
 	if err := tx.QueryRow(a.db.Rebind(storedQuery), id).
-		Scan(&storedURL, &storedIcon, &storedAutoHiddenRaw, &storedSubState, &storedLibID); err != nil {
+		Scan(&storedURL, &storedIcon, &storedAutoHiddenRaw, &storedSubState, &storedLibID,
+			&storedTitle, &storedLinkType, &storedGroup, &storedPlatform, &storedVersion,
+			&storedExtract, &storedExpire, &storedRemark, &storedSummary, &storedHiddenRaw); err != nil {
 		if err == sql.ErrNoRows {
 			// Deleted concurrently (or never existed): 404, not 500.
 			writeErr(w, http.StatusNotFound, "链接不存在")
@@ -744,6 +765,55 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, id int, dto LinkUpdateReques
 	if err != nil {
 		writeInternalErr(w, err)
 		return true
+	}
+
+	// Audit changed-field names: supplied fields whose normalized new
+	// value differs from the stored one. Best-effort for tags/sub-links
+	// (a failed read marks the field changed rather than failing the edit).
+	changedSet := map[string]bool{}
+	markChanged := func(name string, changed bool) {
+		if changed {
+			changedSet[name] = true
+		}
+	}
+	if targetLibID != nil {
+		markChanged("发布库", !storedLibID.Valid || int64(*targetLibID) != storedLibID.Int64)
+	}
+	if dto.Title != nil {
+		markChanged("标题", strings.TrimSpace(*dto.Title) != storedTitle.String)
+	}
+	if dto.LinkType != nil {
+		markChanged("链接形式", canon.linkType != storedLinkType.String)
+	}
+	if dto.GroupName != nil {
+		markChanged("分组", canon.groupName != storedGroup.String)
+	}
+	if dto.Platform != nil {
+		markChanged("平台", canon.platform != storedPlatform.String)
+	}
+	if dto.Version != nil {
+		markChanged("版本", *dto.Version != storedVersion.String)
+	}
+	if dto.ExtractCode != nil {
+		markChanged("提取码", *dto.ExtractCode != storedExtract.String)
+	}
+	if dto.ExpireAt != nil {
+		markChanged("有效期", *dto.ExpireAt != storedExpire.String)
+	}
+	if dto.Remark != nil {
+		markChanged("备注", *dto.Remark != storedRemark.String)
+	}
+	if dto.Summary != nil {
+		markChanged("摘要", *dto.Summary != storedSummary.String)
+	}
+	if dto.IsHidden != nil {
+		markChanged("隐藏状态", *dto.IsHidden != scanBool(storedHiddenRaw))
+	}
+	if dto.Tags != nil {
+		markChanged("标签", a.auditTagsChanged(tx, id, dto.Tags))
+	}
+	if dto.SubLinks != nil {
+		markChanged("附属链接", a.auditSubLinksChanged(tx, id, *dto.SubLinks))
 	}
 
 	sets := []string{}
@@ -805,6 +875,7 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, id int, dto LinkUpdateReques
 		}
 		add("Url", u)
 		finalURL = u
+		markChanged("URL", u != storedURL.String)
 		// A different host means the stored favicon belongs to the previous site:
 		// clear it so the row shows the placeholder until the new icon arrives,
 		// instead of displaying another site's logo next to this link.
@@ -904,6 +975,13 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, id int, dto LinkUpdateReques
 	if dto.URL != nil && !curLibHidden && (iconStale || strings.TrimSpace(storedIcon.String) == "") {
 		a.refreshLinkIcon(id, finalURL)
 	}
+	changedNames := []string{}
+	for _, name := range []string{"发布库", "标题", "URL", "链接形式", "分组", "平台", "版本", "提取码", "有效期", "备注", "摘要", "标签", "附属链接", "隐藏状态"} {
+		if changedSet[name] {
+			changedNames = append(changedNames, name)
+		}
+	}
+	a.auditLog(r, auditLinkUpdate, "link", auditID(id), "编辑链接；"+auditChangedDetail(changedNames))
 	writeOK(w, map[string]string{"message": "已保存"})
 	return true
 }
@@ -1031,6 +1109,7 @@ func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	a.auditLog(r, auditLinkMove, "library", auditID(target), auditDetailf("移动 %d 条链接到发布库 %d；%s", len(moveIDs), target, auditIDListDetail(moveIDs)))
 	writeOK(w, map[string]any{"moved": len(moveIDs), "skippedPending": skippedPending, "skippedSiteHidden": skippedSiteHidden})
 }
 
@@ -1131,6 +1210,11 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	srcIDs := make([]int, 0, len(srcs))
+	for _, src := range srcs {
+		srcIDs = append(srcIDs, src.ID)
+	}
+	a.auditLog(r, auditLinkCopy, "library", auditID(target), auditDetailf("复制 %d 条链接到发布库 %d；%s", len(srcs), target, auditIDListDetail(srcIDs)))
 	writeOK(w, map[string]any{"copied": len(srcs), "skippedPending": skippedPending, "skippedSiteHidden": skippedSiteHidden})
 }
 
@@ -1196,6 +1280,7 @@ func (a *App) handleImportLinks(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	report := a.importParsedLinksReport(parsed, *libID, ImportAI, nil, nil)
+	a.auditLog(r, auditImportLinks, "library", auditID(*libID), auditDetailf("AI 接入导入 %d 条，跳过 %d 条，失败 %d 条", report.Imported, report.Skipped, report.Failed))
 	writeOK(w, map[string]any{"imported": report.Imported, "skipped": report.Skipped, "failed": report.Failed, "replaceable": report.Replaceable, "failures": report.Failures, "source": "AI接入"})
 }
 
@@ -1360,6 +1445,7 @@ func (a *App) handleDedupe(w http.ResponseWriter, r *http.Request) {
 	}
 	if result.Removed > 0 {
 		result.Message = fmt.Sprintf("去重完成：保留 %d 条，删除重复 %d 条%s", result.Kept, result.Removed, pendingNote)
+		a.auditLog(r, auditLinkDedupe, "link", "", auditDetailf("去重删除重复链接 %d 条（保留 %d 组）", result.Removed, result.Kept))
 	} else {
 		result.Message = "没有发现重复链接" + pendingNote
 	}

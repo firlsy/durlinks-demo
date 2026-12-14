@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // likeOp PostgreSQL's LIKE is case-sensitive; ILIKE keeps the loose matching consistent with SQLite.
@@ -26,11 +27,24 @@ func (d *DB) concat(parts ...string) string {
 	return strings.Join(parts, " || ")
 }
 
+// ensureHotWeekWindow pins the ?hot=week window on q exactly once, so
+// every query built from this copy (COUNT, page, RSS) uses identical
+// dates even across midnight.
+func (q *LinkQuery) ensureHotWeekWindow() {
+	if q.HotWeek && q.hotWeekStart == "" {
+		q.hotWeekStart, q.hotWeekEnd = clickWeekRange(time.Now())
+	}
+}
+
 // buildLinkWhere generates filter conditions. With public=true it appends the
-// "library visible + not hidden" constraints.
-func (d *DB) buildLinkWhere(q LinkQuery, public bool) (string, []any) {
+// "library visible + not hidden" constraints. It also returns an extra
+// JOIN clause ("" normally; the ?hot=week ClickDaily aggregate) that the
+// caller must splice into the FROM clause after the PublishLibraries
+// join and before the WHERE. args are in textual placeholder order:
+// JOIN placeholders first, then WHERE placeholders.
+func (d *DB) buildLinkWhere(q LinkQuery, public bool) (join, where string, args []any) {
 	var conds []string
-	var args []any
+	var joinArgs []any
 
 	if public {
 		conds = append(conds, `l."IsHidden" = `+d.False(), `l."IsDeleted" = `+d.False())
@@ -80,6 +94,30 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (string, []any) {
 	// state instead of the whole catalogue in arbitrary order.
 	if q.HotOnly {
 		conds = append(conds, `l."ClickCount" > 0`)
+	}
+
+	// Last-7-days hot list: only links clicked in the window (today
+	// included, Asia/Shanghai dates). One derived-table aggregate
+	// joined once serves both the s > 0 filter here and the ORDER BY
+	// in featuredOrderBy — no per-row correlated subquery, and the
+	// window is computed once per request (ensureHotWeekWindow), so
+	// filter and ranking can never disagree across midnight. A link
+	// whose clicks are all older than the window drops out however
+	// large its cumulative ClickCount is.
+	if q.HotWeek {
+		q.ensureHotWeekWindow()
+		join = ` JOIN (SELECT "LinkId", SUM("Count") AS s FROM "ClickDaily"
+			WHERE "Day" BETWEEN ? AND ? GROUP BY "LinkId") cd7 ON cd7."LinkId" = l."Id"`
+		joinArgs = append(joinArgs, q.hotWeekStart, q.hotWeekEnd)
+		conds = append(conds, `cd7.s > 0`)
+		if !public {
+			// The admin hot-week list matches the public one: hidden
+			// and pending-review links are excluded even though the
+			// general admin list shows them — a ranking of what
+			// visitors clicked must not surface rows visitors cannot
+			// see (their clicks predate the hide / review).
+			conds = append(conds, `l."IsHidden" = `+d.False(), `l."SubmissionState" <> 1`)
+		}
 	}
 
 	if q.Q != "" {
@@ -165,7 +203,7 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (string, []any) {
 		}
 	}
 
-	return " WHERE " + strings.Join(conds, " AND "), args
+	return join, " WHERE " + strings.Join(conds, " AND "), append(joinArgs, args...)
 }
 
 // Page-size cap: aligned with the frontend dropdown options (20/50/100/200/500/1000);
@@ -177,8 +215,8 @@ const (
 
 // countLinks only counts (uses the same WHERE as queryLinks, so the numbers always agree).
 func (d *DB) countLinks(q LinkQuery, public bool) (int, error) {
-	where, args := d.buildLinkWhere(q, public)
-	base := ` FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"` + where
+	join, where, args := d.buildLinkWhere(q, public)
+	base := ` FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"` + join + where
 	var total int
 	err := d.sql.QueryRow(d.Rebind(`SELECT COUNT(*)`+base), args...).Scan(&total)
 	return total, err
@@ -193,6 +231,7 @@ func (d *DB) countLinks(q LinkQuery, public bool) (int, error) {
 // The COUNT runs exactly once: queryLinkPage takes the already-counted total
 // instead of counting again like queryLinks does.
 func (d *DB) queryLinksClamped(q LinkQuery, public bool, maxSize int) (items []LinkDto, total, page, pageSize int, err error) {
+	q.ensureHotWeekWindow() // COUNT and page share one window
 	q.Page = max(1, q.Page)
 	pageSize = clamp(q.PageSize, 1, maxSize)
 	q.PageSize = pageSize
@@ -218,6 +257,7 @@ func (d *DB) queryLinksClamped(q LinkQuery, public bool, maxSize int) (items []L
 
 // queryLinks queries links with pagination and fills in urls / subLinks / tags.
 func (d *DB) queryLinks(q LinkQuery, public bool) ([]LinkDto, int, error) {
+	q.ensureHotWeekWindow() // COUNT and page share one window
 	total, err := d.countLinks(q, public)
 	if err != nil {
 		return nil, 0, err
@@ -248,8 +288,8 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 		q.Page = 1
 	}
 
-	where, args := d.buildLinkWhere(q, public)
-	base := ` FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"` + where
+	join, where, args := d.buildLinkWhere(q, public)
+	base := ` FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"` + join + where
 
 	items := []LinkDto{}
 	if total == 0 {
@@ -257,6 +297,7 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 	}
 
 	offset := (q.Page - 1) * q.PageSize
+	orderBy, orderArgs := featuredOrderBy(q)
 	listSQL := d.Rebind(`SELECT l."Id", l."SortOrder", l."LinkType", l."GroupName", l."Title", l."Url",
 		l."ExtractCode", l."ExpireAt", l."Platform", l."Version", l."Remark", l."Summary",
 		l."CreatedAt", l."ImportSource", l."IsHidden", l."IsDeleted", l."LibraryId", lib."Name", lib."VisibleOnWeb",
@@ -264,8 +305,8 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 		l."CheckFailStreak", l."AutoHiddenAt", l."SubmissionState",
 		COALESCE(l."IconUrl", ''), l."IsStarred", l."StarredAt", l."ClickCount", l."LastClickedAt",
 		COALESCE(l."PendingTags", '')` + base +
-		featuredOrderBy(q) + ` LIMIT ? OFFSET ?`)
-	rows, err := d.sql.Query(listSQL, append(args, q.PageSize, offset)...)
+		orderBy + ` LIMIT ? OFFSET ?`)
+	rows, err := d.sql.Query(listSQL, append(append(args, orderArgs...), q.PageSize, offset)...)
 	if err != nil {
 		return nil, err
 	}
@@ -384,6 +425,12 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 		return nil, err
 	}
 	if !public {
+		// clicks7d is admin-only, like clickCount above: the public
+		// query leaves it 0 (stripped), the admin list shows the
+		// last-7-days sum next to the cumulative count.
+		if err := d.attachClicks7d(items); err != nil {
+			return nil, err
+		}
 		// A pending submission's tags live in the PendingTags snapshot until
 		// approval writes them into LinkTags. Without this fill the admin
 		// edit form opened with empty tags and saving wiped the snapshot.
@@ -410,19 +457,28 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 // normal flow — but if one ever did (a manual DB edit, a future import
 // path), it must sort last, not first. Both engines accept the syntax
 // (PostgreSQL natively, SQLite since 3.30). Every other list keeps the
-// existing SortOrder order.
-func featuredOrderBy(q LinkQuery) string {
+// existing SortOrder order. The returned args belong to placeholders in
+// the ORDER BY (weekly hot window) and follow the WHERE args.
+func featuredOrderBy(q LinkQuery) (string, []any) {
 	if q.StarredOnly {
-		return ` ORDER BY l."StarredAt" DESC NULLS LAST, l."Id"`
+		return ` ORDER BY l."StarredAt" DESC NULLS LAST, l."Id"`, nil
+	}
+	// Last-7-days hot list: the cd7 aggregate joined by buildLinkWhere
+	// (same window, same sum as the s > 0 filter) first; ties go to
+	// the most recently clicked, then Id. Callers must splice
+	// buildLinkWhere's join into the FROM clause — cd7 does not exist
+	// without it.
+	if q.HotWeek {
+		return ` ORDER BY cd7.s DESC, l."LastClickedAt" DESC NULLS LAST, l."Id"`, nil
 	}
 	// Hot list: click total first; ties go to the most recently clicked,
 	// then Id for a stable order. Featured wins when both are set (the
 	// tabs are mutually exclusive in the UI; this only settles a hand-made
 	// API query).
 	if q.HotOnly {
-		return ` ORDER BY l."ClickCount" DESC, l."LastClickedAt" DESC NULLS LAST, l."Id"`
+		return ` ORDER BY l."ClickCount" DESC, l."LastClickedAt" DESC NULLS LAST, l."Id"`, nil
 	}
-	return ` ORDER BY l."SortOrder", l."Id"`
+	return ` ORDER BY l."SortOrder", l."Id"`, nil
 }
 
 // attachDetails batch-loads urls / subLinks / tags (avoids N+1).

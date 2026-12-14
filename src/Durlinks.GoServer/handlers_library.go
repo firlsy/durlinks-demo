@@ -145,6 +145,7 @@ func (a *App) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 		last, _ := res.LastInsertId()
 		id = int(last)
 	}
+	a.auditLog(r, auditLibraryCreate, "library", auditID(id), "新建发布库 "+name+auditDetailf("（全站隐藏=%v）", siteHidden))
 	writeOK(w, LibraryDto{
 		ID: id, Name: name, Description: desc, VisibleOnWeb: dto.VisibleOnWeb,
 		VisibleOnClient: dto.VisibleOnClient, SiteHidden: siteHidden, SortOrder: sortOrder, LinkCount: 0, CreatedAt: isoTime(nowTime()),
@@ -208,6 +209,13 @@ func (a *App) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	libAction := auditLibraryUpdate
+	libDetail := "编辑发布库 " + name
+	if dto.SiteHidden != nil {
+		libAction = auditLibraryHide
+		libDetail = auditDetailf("发布库 %s 全站隐藏=%v", name, *dto.SiteHidden)
+	}
+	a.auditLog(r, libAction, "library", auditID(id), libDetail)
 	writeOK(w, map[string]string{"message": "已保存"})
 }
 
@@ -247,6 +255,7 @@ func (a *App) handleSetAllLibraryChannel(w http.ResponseWriter, r *http.Request)
 	if *dto.Visible {
 		msg = "已显示全部可见发布库"
 	}
+	a.auditLog(r, auditLibraryChannel, "library", "", auditDetailf("全部发布库渠道 %s 可见=%v，影响 %d 个", dto.Channel, *dto.Visible, n))
 	writeOK(w, map[string]any{"message": msg, "count": n})
 }
 
@@ -333,6 +342,7 @@ func (a *App) handleReorderLibraries(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	a.auditLog(r, auditLibraryReorder, "library", "", auditDetailf("发布库重排 %d 个", len(dto.IDs)))
 	writeOK(w, map[string]any{"message": "顺序已保存", "count": len(dto.IDs)})
 }
 
@@ -487,6 +497,7 @@ func (a *App) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.logf("发布库已删除：%s(Id=%d)，操作人 %s，连带软删除链接 %d 条（其中待审核投稿拒绝 %d 条），未导入识别任务 %d 个已解除目标库", name, id, claims.UniqueName, deletedLinks, rejectedPending, retargetedTasks)
+	a.auditLog(r, auditLibraryDelete, "library", auditID(id), auditDetailf("删除发布库 %s，连带删除链接 %d 条", name, deletedLinks))
 	writeOK(w, map[string]any{"message": "已删除", "deletedLinks": deletedLinks, "rejectedPending": rejectedPending, "retargetedTasks": retargetedTasks})
 }
 

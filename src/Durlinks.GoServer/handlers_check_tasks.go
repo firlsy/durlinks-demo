@@ -190,6 +190,7 @@ func (a *App) handlePauseCheckTask(w http.ResponseWriter, r *http.Request) {
 		a.writeCheckTaskErr(w, err)
 		return
 	}
+	a.auditLog(r, auditCheckTaskPause, "check_task", auditID(t.ID), "暂停检测任务")
 	writeOK(w, a.checkTaskDto(out, false))
 }
 
@@ -204,6 +205,7 @@ func (a *App) handleResumeCheckTask(w http.ResponseWriter, r *http.Request) {
 		a.writeCheckTaskErr(w, err)
 		return
 	}
+	a.auditLog(r, auditCheckTaskResume, "check_task", auditID(t.ID), "恢复检测任务")
 	writeOK(w, a.checkTaskDto(out, false))
 }
 
@@ -218,6 +220,7 @@ func (a *App) handleStopCheckTask(w http.ResponseWriter, r *http.Request) {
 		a.writeCheckTaskErr(w, err)
 		return
 	}
+	a.auditLog(r, auditCheckTaskStop, "check_task", auditID(t.ID), "停止检测任务")
 	writeOK(w, a.checkTaskDto(out, false))
 }
 
@@ -232,5 +235,6 @@ func (a *App) handleCancelCheckTask(w http.ResponseWriter, r *http.Request) {
 		a.writeCheckTaskErr(w, err)
 		return
 	}
+	a.auditLog(r, auditCheckTaskCancel, "check_task", auditID(t.ID), "取消检测任务")
 	writeOK(w, a.checkTaskDto(out, false))
 }

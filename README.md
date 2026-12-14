@@ -7,6 +7,7 @@ Durlinks collects links scattered across browser bookmarks, chat history, and Ex
 - Public: keyword, group, platform, tag, and source filters; card layout; mobile-friendly
 - Admin: link CRUD, publishing libraries, category dictionaries, Excel / browser-bookmark / OPML import, OPML export (title/link/group only — use the data package for a full backup), AI enrichment, users, and MFA
 - RSS: public feeds for latest / featured / hot links at `/rss.xml`, `/rss.xml?featured=1`, `/rss.xml?hot=1`
+- History & audit: per-link validity-check history kept for 90 days (editor section + check-list rows), an admin audit log covering admin write operations (plus login success/failure), visible to super admins only and kept for 180 days, filterable by actor / action / date range, and a hot list ranked by all-time clicks (`?hot=1`) or this week's (`?hot=week`, last 7 days; the admin list shows each link's 7-day clicks next to its total)
 - Deployment: no runtime dependency; build one binary and run it on Linux or Windows
 - Default admin account: `admin`; the initial password is generated on first start and written to `data/admin-initial-password.txt`
 

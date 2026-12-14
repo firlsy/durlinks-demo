@@ -123,6 +123,10 @@ func (d *DB) Init(logf func(string, ...any)) error {
 	if err := d.migrate(); err != nil {
 		return err
 	}
+	// B-round tables are created best-effort inside migrate(); verify
+	// they really exist and warn loudly if not (never refuse to start:
+	// history/audit/daily-click writes all degrade gracefully).
+	d.verifyBRoundTables(logf)
 	if err := d.seed(logf); err != nil {
 		return err
 	}

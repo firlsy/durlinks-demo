@@ -159,6 +159,10 @@ type LinkDto struct {
 	// count; the public hot tab ranks by it.
 	ClickCount    int     `json:"clickCount"`
 	LastClickedAt *string `json:"lastClickedAt"`
+	// Clicks7d is the last-7-days click sum (ClickDaily, today
+	// included), admin-only like ClickCount: the public DTO never
+	// fills it, so it stays 0 there.
+	Clicks7d int `json:"clicks7d"`
 	// AutoHiddenAt is set when Phase 3 auto-hide hid the row (3 consecutive
 	// failed probes). It is admin-only: the public list never sees a hidden
 	// row at all, and a manual hide leaves it NULL.
@@ -629,9 +633,20 @@ type LinkQuery struct {
 	// still does not appear.
 	StarredOnly bool
 	// HotOnly restricts the query to links with at least one counted click
-	// and orders by click total (the public hot tab). Same visibility
-	// composition as StarredOnly.
+	// and orders by click total (the public hot tab, ?hot=1). Same
+	// visibility composition as StarredOnly.
 	HotOnly bool
+	// HotWeek is the last-7-days hot list (?hot=week): only links
+	// clicked in the window (ClickDaily sum > 0), ordered by that sum.
+	// Mutually exclusive with StarredOnly (featured wins) like HotOnly;
+	// parsers set at most one of HotOnly/HotWeek.
+	HotWeek bool
+	// hotWeekStart/End pin the HotWeek window (Asia/Shanghai dates) so
+	// the COUNT and the page query of one request share it — computing
+	// it per query could straddle midnight and make total and items
+	// disagree. Set once by ensureHotWeekWindow; empty = not yet set.
+	hotWeekStart string
+	hotWeekEnd   string
 	// CheckStatus filters by probe status: an exact status value (ok/broken/...),
 	// or the sentinels "failed" (broken set) and "unprobed" (never checked).
 	CheckStatus string

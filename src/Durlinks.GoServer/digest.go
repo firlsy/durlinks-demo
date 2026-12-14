@@ -357,7 +357,11 @@ func (a *App) handleTestDigest(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
-	if errs := a.dispatchNotify(text); len(errs) > 0 {
+	errs := a.dispatchNotify(text)
+	a.auditLog(r, auditNotifyDigestTest, "settings", "notify",
+		auditDetailf("发送失效周报测试（新增失效 %d 条；结果：%s）", total,
+			map[bool]string{true: "成功", false: "失败"}[len(errs) == 0]))
+	if len(errs) > 0 {
 		for _, e := range errs {
 			a.logf("汇总测试发送失败：%s", e)
 		}

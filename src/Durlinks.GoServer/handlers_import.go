@@ -1413,6 +1413,7 @@ func (a *App) handleReplaceHiddenLinks(w http.ResponseWriter, r *http.Request) {
 			len(skipped), skippedReasons["overLimit"], skippedReasons["recovered"],
 			skippedReasons["notFound"], skippedReasons["invalid"], skippedReasons["other"])
 	}
+	a.auditLog(r, auditImportReplace, "link", "", auditDetailf("替换自动隐藏链接 %d 条，跳过 %d 条", replaced, len(skipped)))
 	writeOK(w, map[string]any{"replaced": replaced, "skipped": skipped, "skippedReasons": skippedReasons, "message": msg})
 }
 
@@ -1514,6 +1515,7 @@ func (a *App) handleImportExcel(w http.ResponseWriter, r *http.Request) {
 		}
 		msg += "；警告：" + strings.Join(warnings, "；")
 	}
+	a.auditLog(r, auditImportExcel, "import", "", auditDetailf("Excel 导入 %d 条，跳过 %d 条，失败 %d 条", report.Imported, report.Skipped, failed))
 	writeOK(w, map[string]any{"imported": report.Imported, "skipped": report.Skipped, "failed": failed, "message": msg, "replaceable": report.Replaceable, "failures": failures})
 }
 
@@ -1684,6 +1686,7 @@ func (a *App) handleStartExcelImport(w http.ResponseWriter, r *http.Request) {
 			}
 		})
 	}()
+	a.auditLog(r, auditImportExcel, "import", "", "Excel 后台导入已启动")
 	writeOK(w, map[string]any{"started": true, "status": globalImportJob.snapshot()})
 }
 
@@ -1698,6 +1701,7 @@ func (a *App) handleCancelExcelImport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "没有正在运行的导入任务")
 		return
 	}
+	a.auditLog(r, auditImportExcelCancel, "import", "", "取消 Excel 后台导入")
 	writeOK(w, map[string]any{"cancelling": true})
 }
 
@@ -1823,6 +1827,7 @@ func (a *App) handleExportEnriched(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	a.auditLog(r, auditExportExcel, "export", "", auditDetailf("导出 Excel 链接 %d 条", len(items)))
 	w.Header().Set("Content-Disposition", `attachment; filename="links-export.xlsx"`)
 	w.Header().Set("Content-Length", itoa(len(blob)))
 	_, _ = w.Write(blob)

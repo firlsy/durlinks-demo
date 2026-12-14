@@ -281,6 +281,10 @@ func (a *App) claimBrowserCheckTask(id int, claimedBy string) (*CheckTask, []bro
 	// lapses. Two tabs racing a queued task: the loser's UPDATE sees the
 	// row already running under the winner's claim and matches nothing.
 	leaseUntil := now.Add(browserClaimLease)
+	// Conditional UPDATE under the control lock, same reason as the server
+	// claim: a cancel holding checkTaskCtlMu after reading the row queued
+	// must not lose its UPDATE to this claim and fail spuriously.
+	checkTaskCtlMu.Lock()
 	res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "CheckTasks"
 		SET "Status" = ?, "ClaimedBy" = ?, "ClaimedAt" = ?, "LeaseUntil" = ?,
 		    "StartedAt" = COALESCE("StartedAt", ?), "Message" = ?, "UpdatedAt" = ?
@@ -289,6 +293,7 @@ func (a *App) claimBrowserCheckTask(id int, claimedBy string) (*CheckTask, []bro
 		  OR ("Status" = 'running' AND ("ClaimedBy" = ? OR "ClaimedBy" = '' OR "LeaseUntil" IS NULL OR "LeaseUntil" < ?)))`),
 		checkTaskRunning, claimedBy, isoTime(now), isoTime(leaseUntil), isoTime(now),
 		"浏览器检测中…", isoTime(now), id, claimedBy, isoTime(now))
+	checkTaskCtlMu.Unlock()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -539,7 +544,7 @@ func (a *App) reportBrowserCheckResults(id int, claimedBy string, items []browse
 		if expectedURL == "" {
 			expectedURL = item.URL
 		}
-		if err := a.storeCheckResultTxForURL(tx, item.LinkID, res, checkTaskSourceBrowser, expectedURL); err != nil {
+		if err := a.storeCheckResultTxForURLTask(tx, item.LinkID, res, checkTaskSourceBrowser, expectedURL, id); err != nil {
 			return nil, err
 		}
 		accepted++

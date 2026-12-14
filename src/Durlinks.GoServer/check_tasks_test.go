@@ -1001,7 +1001,12 @@ func TestCheckTaskPauseResumeWhileWorkerHolds(t *testing.T) {
 func TestCheckTaskCancelInvalidatesWorker(t *testing.T) {
 	a := newTestApp(t)
 	ids := testCheckLinks(t, a, 2)
-	_, dto := submitCheckRun(t, a, `{"scope":"selected","ids":[`+itoa(ids[0])+`,`+itoa(ids[1])+`]}`)
+	// Browser source: submit lazily starts the real server worker, which
+	// would claim a server task out from under the cancel below (the flake
+	// this guards). A browser task stays queued until a page claims it, so
+	// the queued+held state under test is deterministic.
+	_, dto := submitCheckRun(t, a, `{"scope":"selected","source":"browser","ids":[`+itoa(ids[0])+`,`+itoa(ids[1])+`]}`)
+	defer a.stopCheckQueueWorker()
 	ctl := &checkTaskCtl{}
 	gen := ctl.generation()
 	a.checkQueueCtl.Store(dto.ID, ctl)
@@ -1029,7 +1034,11 @@ func TestCheckTaskCancelInvalidatesWorker(t *testing.T) {
 func TestCheckTaskFinishQueuedRowTerminalises(t *testing.T) {
 	a := newTestApp(t)
 	ids := testCheckLinks(t, a, 1)
-	_, dto := submitCheckRun(t, a, `{"scope":"selected","ids":[`+itoa(ids[0])+`]}`)
+	// Browser source keeps the row queued deterministically (see
+	// TestCheckTaskCancelInvalidatesWorker): the lazily started server
+	// worker must not claim it before finish() lands.
+	_, dto := submitCheckRun(t, a, `{"scope":"selected","source":"browser","ids":[`+itoa(ids[0])+`]}`)
+	defer a.stopCheckQueueWorker()
 	task, _ := a.loadCheckTask(dto.ID)
 	if task.Status != checkTaskQueued {
 		t.Fatalf("status=%q, want queued", task.Status)

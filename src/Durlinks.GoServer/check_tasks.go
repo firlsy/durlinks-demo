@@ -922,6 +922,14 @@ func (a *App) checkQueueLoop() {
 func (a *App) claimNextCheckTask() (*CheckTask, error) {
 	now := time.Now()
 	a.sweepExpiredBrowserClaims(now)
+	// Claim under the control lock: without it, a cancel that already read
+	// the row as queued (holding checkTaskCtlMu) loses its conditional
+	// UPDATE to this claim and reports "状态已变化" after invalidating a
+	// ctl — the task runs on under a stop flag nobody asked for. Serialised,
+	// cancel either lands first (claim re-picks / finds nothing) or sees
+	// the row running and refuses cleanly.
+	checkTaskCtlMu.Lock()
+	defer checkTaskCtlMu.Unlock()
 	for {
 		var id int
 		err := a.db.sql.QueryRow(a.db.Rebind(`SELECT "Id" FROM "CheckTasks"
@@ -1149,7 +1157,7 @@ func (a *App) runCheckTask(task *CheckTask) {
 				// in-flight results are still kept.
 				return
 			}
-			a.storeCheckResultForURL(t.ID, res, t.URL)
+			a.storeCheckResultForURLTask(t.ID, res, t.URL, r.task.ID)
 			if err := r.recordResult(t.ID, res); err != nil {
 				pmu.Lock()
 				if recordErr == nil {

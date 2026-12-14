@@ -1646,6 +1646,7 @@
     body.innerHTML = '';
     window.addLinkDraft();
     document.getElementById('lfMsg').style.display = 'none';
+    hideLinkCheckHistory();
     document.getElementById('linkModal').style.display = 'flex';
   };
 
@@ -1721,6 +1722,7 @@
         document.getElementById('lfMsg').style.display = 'none';
         toggleNetdiskRow();
         document.getElementById('linkModal').style.display = 'flex';
+        loadLinkCheckHistory(l.id);
       })
       .catch(function () { if (subEditId === id) subEditId = 0; flash('加载链接失败，请重试', true); });
   };
@@ -2781,6 +2783,298 @@
     function p(n) { return (n < 10 ? '0' : '') + n; }
     return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
   }
+  // ---------- Check history (per link, kept 90 days) ----------
+  // One renderer, two hosts: the section inside the link editor and the
+  // standalone modal opened from check-list rows. Each host owns its state
+  // (link id, next page, request sequence) so a slow response for a link
+  // the user already navigated away from can never paint over the new one.
+  var CHECK_STATUS_LABELS = {
+    ok: '有效', broken: '失效', blocked: '受限', warn: '异常',
+    timeout: '超时', unreachable: '无法访问', unsupported: '不支持'
+  };
+  function fmtHistoryTime(v) {
+    if (!v) return '—';
+    var d = new Date(v);
+    if (isNaN(d.getTime())) return String(v);
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+      ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+  function checkHistoryRow(it) {
+    var status = it.status || '';
+    var label = it.statusLabel || CHECK_STATUS_LABELS[status] || status || '未检测';
+    var cls = CHECK_STATUS_LABELS[status] ? 'check-' + status : 'check-none';
+    var source = it.source === 'browser'
+      ? '<span class="badge check-src-browser" title="浏览器检测（看不到 HTTP 状态码）">浏览器</span>'
+      : (it.source === 'server' ? '服务端' : esc(it.source || '—'));
+    // Applied=false: a browser verdict that lost to the server verdict
+    // on the row — recorded, but it never overwrote the judgement.
+    // (null on pre-column rows, which were all applied: no marker.)
+    var marks = '';
+    if (it.applied === false) {
+      marks += ' <span class="badge" title="浏览器弱结论未覆盖服务端判定，链接当前状态以服务端结论为准">未覆盖服务端判定</span>';
+    }
+    if (it.hiddenAfter === true) {
+      // Streak >= 3 is the auto-hide threshold; a hidden row below it
+      // was hidden by hand, so only then call it 自动隐藏.
+      var auto = typeof it.streakAfter === 'number' && it.streakAfter >= 3;
+      marks += ' <span class="badge" title="' + (auto
+        ? '连续 3 次服务端检测失败，此后链接被自动隐藏'
+        : '此后链接处于隐藏状态') + '">' + (auto ? '自动隐藏' : '已隐藏') + '</span>';
+    }
+    if (typeof it.streakAfter === 'number' && it.streakAfter > 0) {
+      marks += ' <span style="color:#6b7280;font-size:11px;white-space:nowrap">连续失败 ' +
+        esc(it.streakAfter) + '</span>';
+    }
+    var urlLine = it.url
+      ? '<div style="color:#6b7280;font-size:11px;word-break:break-all" title="' + esc(it.url) + '">' +
+        esc(it.url) + '</div>'
+      : '';
+    return '<tr>' +
+      '<td style="white-space:nowrap">' + esc(fmtHistoryTime(it.checkedAt)) + '</td>' +
+      '<td><span class="badge ' + cls + '">' + esc(label) + '</span>' + marks + urlLine + '</td>' +
+      '<td style="white-space:nowrap">' + source + '</td>' +
+      '<td style="white-space:nowrap">' + (it.httpCode ? 'HTTP ' + esc(it.httpCode) : '—') + '</td>' +
+      '<td style="white-space:nowrap">' + (it.latencyMs ? esc(it.latencyMs) + ' ms' : '—') + '</td>' +
+      '<td class="check-history-err"' + (it.error ? ' title="' + esc(it.error) + '"' : '') + '>' +
+        (it.error ? esc(it.error) : '—') + '</td>' +
+      '</tr>';
+  }
+  // Renders one page of history rows (newest first). prevUrl is the Url
+  // of the row rendered just above this page ('' on the first page):
+  // wherever a row's probed Url differs from the newer row above it, a
+  // separator marks the URL change between the two probes, so verdicts
+  // for different targets are never read as one target flip-flopping.
+  // Returns the last row's Url for the next page.
+  function checkHistoryRows(items, prevUrl) {
+    var html = '', above = prevUrl || '';
+    items.forEach(function (it) {
+      var url = it.url || '';
+      if (above && url && url !== above) {
+        html += '<tr><td colspan="6" style="background:#f8fafc;color:#6b7280;' +
+          'font-size:11px;border-top:2px solid #dbe3ec">URL 已变更：' +
+          esc(url) + ' → ' + esc(above) + '</td></tr>';
+      }
+      html += checkHistoryRow(it);
+      if (url) above = url;
+    });
+    return { html: html, lastUrl: above };
+  }
+  function makeCheckHistory(listId, metaId, moreId) {
+    var st = { linkId: 0, page: 0, total: 0, loading: false, seq: 0, lastUrl: '' };
+    function els() {
+      return {
+        list: document.getElementById(listId),
+        meta: document.getElementById(metaId),
+        more: document.getElementById(moreId)
+      };
+    }
+    function syncMore(e) {
+      if (!e.more) return;
+      var shown = st.page * 10;
+      e.more.style.display = shown < st.total ? '' : 'none';
+      e.more.disabled = st.loading;
+      e.more.textContent = st.loading ? '加载中…' : '加载更多（已显示 ' + Math.min(shown, st.total) + ' / ' + st.total + '）';
+    }
+    st.reset = function (linkId) {
+      st.linkId = linkId; st.page = 0; st.total = 0; st.loading = false; st.lastUrl = '';
+      var e = els();
+      if (e.list) e.list.innerHTML = '<div class="sub-empty">正在加载检查历史…</div>';
+      if (e.meta) e.meta.textContent = '';
+      if (e.more) e.more.style.display = 'none';
+      st.loadMore();
+    };
+    st.loadMore = function () {
+      if (!st.linkId || st.loading) return;
+      if (st.page > 0 && st.page * 10 >= st.total) return;
+      var seq = ++st.seq, linkId = st.linkId, page = st.page + 1;
+      st.loading = true;
+      syncMore(els());
+      api('/api/admin/links/' + linkId + '/check-history?page=' + page + '&pageSize=10', 'GET')
+        .then(function (r) {
+          if (seq !== st.seq || linkId !== st.linkId) return;
+          st.loading = false;
+          var e = els();
+          if (!e.list) return;
+          if (!r.ok) {
+            if (page === 1) e.list.innerHTML = '<div class="sub-empty">检查历史加载失败：' + esc(r.data.message || '请重试') + '</div>';
+            else flash(r.data.message || '检查历史加载失败', true);
+            syncMore(e);
+            return;
+          }
+          var d = r.data || {}, items = d.items || [];
+          st.page = d.page || page;
+          st.total = d.total || 0;
+          if (e.meta) e.meta.textContent = st.total ? '共 ' + st.total + ' 条 · 保留 90 天' : '';
+          if (page === 1 && !items.length) {
+            e.list.innerHTML = '<div class="sub-empty">暂无检查记录，检测后会在这里保留 90 天。</div>';
+          } else if (page === 1) {
+            var first = checkHistoryRows(items, '');
+            st.lastUrl = first.lastUrl;
+            e.list.innerHTML = '<div class="table-scroll"><table class="grid check-grid check-history-grid">' +
+              '<colgroup><col style="width:150px"><col style="width:76px"><col style="width:76px">' +
+              '<col style="width:84px"><col style="width:84px"><col></colgroup>' +
+              '<thead><tr><th>时间</th><th>状态</th><th>来源</th><th>HTTP</th><th>延迟</th><th>错误</th></tr></thead>' +
+              '<tbody>' + first.html + '</tbody></table></div>';
+          } else {
+            var tbody = e.list.querySelector('tbody');
+            if (tbody) {
+              var more = checkHistoryRows(items, st.lastUrl);
+              st.lastUrl = more.lastUrl;
+              tbody.insertAdjacentHTML('beforeend', more.html);
+            }
+          }
+          syncMore(e);
+        })
+        .catch(function () {
+          if (seq !== st.seq) return;
+          st.loading = false;
+          var e = els();
+          if (page === 1 && e.list) e.list.innerHTML = '<div class="sub-empty">检查历史加载失败，请重试。</div>';
+          syncMore(e);
+        });
+    };
+    return st;
+  }
+  var linkCheckHistory = makeCheckHistory('checkHistoryList', 'checkHistoryMeta', 'checkHistoryMore');
+  var modalCheckHistory = makeCheckHistory('checkHistoryModalList', 'checkHistoryModalMeta', 'checkHistoryModalMore');
+  // Editor section: only existing links have history; a new link (no id)
+  // and the batch-draft form never show it.
+  function loadLinkCheckHistory(id) {
+    var box = document.getElementById('checkHistory');
+    if (!box) return;
+    if (!id) { box.style.display = 'none'; return; }
+    box.style.display = '';
+    linkCheckHistory.reset(id);
+  }
+  function hideLinkCheckHistory() {
+    var box = document.getElementById('checkHistory');
+    if (box) box.style.display = 'none';
+    linkCheckHistory.seq++;
+    linkCheckHistory.linkId = 0;
+  }
+  window.loadMoreCheckHistory = function () { linkCheckHistory.loadMore(); };
+  window.openCheckHistory = function (id, title) {
+    var t = document.getElementById('checkHistoryModalTitle');
+    if (t) t.textContent = '检查历史' + (title ? ' · ' + title : '');
+    document.getElementById('checkHistoryModal').style.display = 'flex';
+    modalCheckHistory.reset(id);
+  };
+  window.loadMoreCheckHistoryModal = function () { modalCheckHistory.loadMore(); };
+
+  // ---------- Audit log (系统设置 panel; sidebar entry scrolls here) ----------
+  var auditPage = 1, auditPageMax = 1, auditSeq = 0;
+  window.goAudit = function (href) {
+    var panel = document.getElementById('auditLog');
+    if (panel) {
+      panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (location.hash !== '#auditLog') history.replaceState(null, '', '#auditLog');
+    } else {
+      go(href);
+    }
+  };
+  function auditFilterParams() {
+    var q = [];
+    var actor = (document.getElementById('auditActor') || {}).value || '';
+    var action = (document.getElementById('auditAction') || {}).value || '';
+    var from = (document.getElementById('auditFrom') || {}).value || '';
+    var to = (document.getElementById('auditTo') || {}).value || '';
+    if (actor) q.push('actor=' + encodeURIComponent(actor));
+    if (action) q.push('action=' + encodeURIComponent(action));
+    if (from) q.push('from=' + encodeURIComponent(from));
+    if (to) q.push('to=' + encodeURIComponent(to));
+    return q;
+  }
+  window.loadAuditLogs = function (page) {
+    var list = document.getElementById('auditList');
+    if (!list) return;
+    if (page) auditPage = page;
+    var seq = ++auditSeq;
+    var q = auditFilterParams();
+    q.push('page=' + auditPage, 'pageSize=20');
+    api('/api/admin/audit-logs?' + q.join('&'), 'GET').then(function (r) {
+      if (seq !== auditSeq) return;
+      var pager = document.getElementById('auditPager');
+      if (!r.ok) {
+        list.innerHTML = '<div class="sub-empty">审计日志加载失败：' + esc(r.data.message || '请重试') + '</div>';
+        if (pager) pager.style.display = 'none';
+        return;
+      }
+      var d = r.data || {}, items = d.items || [], total = d.total || 0;
+      auditPage = d.page || auditPage;
+      auditPageMax = d.totalPages || Math.max(1, Math.ceil(total / (d.pageSize || 20)));
+      if (!items.length) {
+        list.innerHTML = '<div class="sub-empty">' +
+          (auditFilterParams().length ? '没有符合筛选条件的审计记录，换个条件试试。' : '暂无审计记录，管理端写操作会记录在这里。') +
+          '</div>';
+      } else {
+        var rows = items.map(function (it) {
+          var target = (it.targetType || '') + (it.targetId ? ' #' + it.targetId : '');
+          var detail = typeof it.detail === 'string' ? it.detail
+            : (it.detail ? JSON.stringify(it.detail) : '');
+          return '<tr>' +
+            '<td style="white-space:nowrap">' + esc(fmtHistoryTime(it.createdAt)) + '</td>' +
+            '<td>' + esc(it.actor || (it.actorId ? '#' + it.actorId : '—')) + '</td>' +
+            '<td><span class="badge manual">' + esc(it.action || '—') + '</span></td>' +
+            '<td style="white-space:nowrap">' + esc(target || '—') + '</td>' +
+            '<td class="audit-detail"' + (detail ? ' title="' + esc(detail) + '"' : '') + '>' +
+              (detail ? esc(detail) : '—') + '</td>' +
+            '<td style="white-space:nowrap">' + esc(it.ip || '—') + '</td>' +
+            '</tr>';
+        }).join('');
+        list.innerHTML = '<div class="table-scroll"><table class="grid check-grid audit-grid">' +
+          '<colgroup><col style="width:150px"><col style="width:120px"><col style="width:150px">' +
+          '<col style="width:130px"><col><col style="width:130px"></colgroup>' +
+          '<thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>对象</th><th>详情</th><th>IP</th></tr></thead>' +
+          '<tbody>' + rows + '</tbody></table></div>';
+      }
+      if (pager) {
+        pager.style.display = total > 0 ? '' : 'none';
+        document.getElementById('auditPageInfo').textContent = auditPage + ' / ' + auditPageMax + '（' + total + ' 条）';
+        document.getElementById('auditPrev').disabled = auditPage <= 1;
+        document.getElementById('auditNext').disabled = auditPage >= auditPageMax;
+      }
+    }).catch(function () {
+      if (seq !== auditSeq) return;
+      list.innerHTML = '<div class="sub-empty">审计日志加载失败，请重试。</div>';
+    });
+  };
+  window.auditPagerPrev = function () { if (auditPage > 1) loadAuditLogs(auditPage - 1); };
+  window.auditPagerNext = function () { if (auditPage < auditPageMax) loadAuditLogs(auditPage + 1); };
+  window.resetAuditFilters = function () {
+    ['auditActor', 'auditAction', 'auditFrom', 'auditTo'].forEach(function (id) {
+      var e = document.getElementById(id);
+      if (e) e.value = '';
+    });
+    loadAuditLogs(1);
+  };
+  function loadAuditFilters() {
+    api('/api/admin/audit-logs/filters', 'GET').then(function (r) {
+      if (!r.ok) return; // dropdowns keep 全部; the list itself reports errors
+      var d = r.data || {};
+      [['auditActor', d.actors], ['auditAction', d.actions]].forEach(function (pair) {
+        var sel = document.getElementById(pair[0]);
+        if (!sel || !pair[1]) return;
+        var cur = sel.value;
+        sel.innerHTML = '<option value="">' + (pair[0] === 'auditActor' ? '全部操作者' : '全部动作') + '</option>' +
+          pair[1].map(function (v) { return '<option value="' + esc(v) + '">' + esc(v) + '</option>'; }).join('');
+        sel.value = cur;
+      });
+    }).catch(function () {});
+  }
+  if (document.getElementById('auditList')) {
+    var initAudit = function () {
+      loadAuditFilters();
+      loadAuditLogs(1);
+      if (location.hash === '#auditLog') {
+        var panel = document.getElementById('auditLog');
+        if (panel) setTimeout(function () { panel.scrollIntoView({ block: 'start' }); }, 60);
+      }
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initAudit);
+    else initAudit();
+  }
+
   window.taskTab = function (pane) {
     var tabs = document.querySelectorAll('.task-tab');
     for (var i = 0; i < tabs.length; i++) {
@@ -3019,6 +3313,7 @@
           '<td style="white-space:nowrap">' + esc(fmtCheckTime(it.checkedAt) || '—') + '</td>' +
           '<td class="row-actions">' +
             '<button onclick="runCheckOne(' + it.id + ')" title="只检测这一条">检测</button>' +
+            '<button onclick="openCheckHistory(' + it.id + ',\'' + escJs(it.title || '') + '\')" title="查看这条链接的检测记录（保留 90 天）">历史</button>' +
             '<button onclick="analyzeCheckOne(' + it.id + ')"' + (canAnalyze ? '' : ' disabled') +
               (it.ai ? ' class="ai-done"' : '') +
               ' title="' + (it.ai ? '已有 AI 分析，点击重新分析' : (canAnalyze ? '让 AI 分析异常原因并给出建议' : '仅异常行可分析')) + '">AI</button>' +
@@ -3035,7 +3330,7 @@
           '</div>' + more +
         '</div>' +
         '<div class="table-scroll"><table class="grid check-grid">' +
-          '<colgroup><col style="width:30px"><col><col style="width:86px"><col style="width:92px"><col style="width:118px"><col style="width:120px"></colgroup>' +
+          '<colgroup><col style="width:30px"><col><col style="width:86px"><col style="width:92px"><col style="width:118px"><col style="width:168px"></colgroup>' +
           '<thead><tr><th></th><th>名称 / 链接</th><th>状态</th><th>HTTP / 耗时</th><th>检测时间</th><th>操作</th></tr></thead>' +
           '<tbody>' + rows + '</tbody></table></div>' +
         (grouped && groupTotal > groupItems.length ? '<div class="check-group-more">当前展示异常优先的前 ' + groupItems.length + ' 条</div>' : '') +

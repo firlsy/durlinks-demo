@@ -222,6 +222,11 @@ func (a *App) handleSaveLlmConfig(w http.ResponseWriter, r *http.Request) {
 		cur = *existing
 	}
 
+	// Snapshot for the audit changed-item list (names only, never values).
+	oldName, oldProtocol := cur.Name, cur.Protocol
+	oldKey, oldModel, oldModelsJson := cur.ApiKey, cur.Model, cur.ModelsJson
+	oldRetryPolicy, oldMaxRetries, oldRetryOn := cur.RetryPolicy, cur.MaxRetries, cur.RetryOn
+	oldIsDefault := cur.IsDefault
 	if strings.TrimSpace(dto.Name) != "" {
 		cur.Name = strings.TrimSpace(dto.Name)
 	}
@@ -376,6 +381,52 @@ func (a *App) handleSaveLlmConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "保存后读取失败")
 		return
 	}
+	llmAction := auditLlmUpdate
+	if isNew {
+		llmAction = auditLlmCreate
+	}
+	// Changed-item names only: the endpoint and the API key are reported
+	// as changed/rotated, never by value.
+	var llmChanged []string
+	if isNew {
+		if strings.TrimSpace(cur.ApiEndpoint) != "" {
+			llmChanged = append(llmChanged, "端点已设置")
+		}
+		if strings.TrimSpace(cur.ApiKey) != "" {
+			llmChanged = append(llmChanged, "密钥已设置")
+		}
+	} else {
+		if cur.Name != oldName {
+			llmChanged = append(llmChanged, "名称")
+		}
+		if cur.Protocol != oldProtocol {
+			llmChanged = append(llmChanged, "协议")
+		}
+		normalizedOldEndpoint := strings.TrimSpace(oldEndpoint)
+		if normalizedOldEndpoint != "" && !strings.Contains(normalizedOldEndpoint, "://") {
+			normalizedOldEndpoint = "http://" + normalizedOldEndpoint
+		}
+		if cur.ApiEndpoint != normalizedOldEndpoint {
+			llmChanged = append(llmChanged, "端点已变更")
+		}
+		if keyProvided && cur.ApiKey != oldKey {
+			llmChanged = append(llmChanged, "密钥已轮换")
+		}
+		if cur.Model != oldModel {
+			llmChanged = append(llmChanged, "模型")
+		}
+		if cur.ModelsJson != oldModelsJson {
+			llmChanged = append(llmChanged, "模型列表")
+		}
+		if cur.RetryPolicy != oldRetryPolicy || cur.MaxRetries != oldMaxRetries || cur.RetryOn != oldRetryOn {
+			llmChanged = append(llmChanged, "重试设置")
+		}
+		if cur.IsDefault != oldIsDefault {
+			llmChanged = append(llmChanged, "默认配置")
+		}
+	}
+	a.auditLog(r, llmAction, "llm_config", auditID(id),
+		auditDetailf("LLM 配置 %s（%s）；%s", cur.Name, cur.Protocol, auditChangedDetail(llmChanged)))
 	writeOK(w, toLlmDto(saved))
 }
 
@@ -434,6 +485,7 @@ func (a *App) handleDeleteLlmConfig(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	a.auditLog(r, auditLlmDelete, "llm_config", auditID(id), auditDetailf("删除 LLM 配置 %s（%s）", c.Name, c.Protocol))
 	writeOK(w, map[string]int{"deleted": id})
 }
 
@@ -468,6 +520,7 @@ func (a *App) handleSetDefaultLlmConfig(w http.ResponseWriter, r *http.Request) 
 		writeInternalErr(w, err)
 		return
 	}
+	a.auditLog(r, auditLlmSetDefault, "llm_config", auditID(id), auditDetailf("LLM 默认配置切换为 %s（%s）", c.Name, c.Protocol))
 	writeOK(w, map[string]int{"defaultId": id})
 }
 
@@ -505,6 +558,7 @@ func (a *App) handleSetLlmModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated, _ := a.getLlmConfig(id)
+	a.auditLog(r, auditLlmSetModel, "llm_config", auditID(id), auditDetailf("LLM 配置 %s 模型设为 %s", c.Name, hit))
 	writeOK(w, toLlmDto(updated))
 }
 

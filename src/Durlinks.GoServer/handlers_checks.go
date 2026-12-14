@@ -402,6 +402,7 @@ func (a *App) handleRunChecks(w http.ResponseWriter, r *http.Request) {
 	a.ensureCheckQueueWorker()
 	a.wakeCheckQueue()
 	// Logic A L6: the submit response never consumes TargetIDs; brief DTO.
+	a.auditLog(r, auditCheckTaskCreate, "check_task", auditID(task.ID), auditDetailf("提交检测任务 scope=%s source=%s 共 %d 条（去重命中既有任务=%v）", task.Scope, task.Source, task.Total, task.Deduplicated))
 	writeOK(w, a.checkTaskDto(task, false))
 }
 
@@ -534,6 +535,7 @@ func (a *App) handleCancelChecks(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	a.auditLog(r, auditCheckTaskCancel, "check_task", auditID(running.ID), "取消正在运行的检测任务")
 	writeOK(w, map[string]any{"cancelling": true, "taskId": running.ID})
 }
 
@@ -655,6 +657,9 @@ func (a *App) handleAnalyzeChecks(w http.ResponseWriter, r *http.Request) {
 		}
 		analyzed++
 	}
+	a.auditLog(r, auditCheckAnalyze, "check_task", "",
+		auditDetailf("检测 AI 分析 %d 条，失败 %d 条，超限跳过 %d 条，全站隐藏跳过 %d 条",
+			analyzed, failed, skipped, skippedSiteHidden))
 	if analyzed == 0 && failed > 0 {
 		writeErr(w, http.StatusBadGateway, "AI 分析失败："+lastErr)
 		return
@@ -716,6 +721,7 @@ func (a *App) handleSaveCheckSettings(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	a.auditLog(r, auditSettingsUpdate, "settings", "checks", auditDetailf("检测设置变更：定时=%v 周期=%d 小时 通知=%v AI=%v", req.Enabled, req.IntervalHours, req.Notify, req.AiAuto))
 	writeOK(w, a.checkSettingsDto(out))
 }
 
