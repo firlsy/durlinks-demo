@@ -262,7 +262,16 @@
         clearChallenge();
         try { localStorage.setItem('durlinks_token', res.data.token); } catch (e) {}
         show('验证通过，正在进入…', true);
-        location.replace('/console');
+        // Bookmarklet return: only a fresh /collect stash is honored
+        // (same whitelist as the server's safeNextPath).
+        var next = '';
+        try {
+          var stash = JSON.parse(sessionStorage.getItem('durlinks_next') || 'null');
+          sessionStorage.removeItem('durlinks_next');
+          if (stash && typeof stash.next === 'string' && Date.now() - stash.at < 10 * 60 * 1000 &&
+              (stash.next === '/collect' || stash.next.indexOf('/collect?') === 0)) next = stash.next;
+        } catch (e) {}
+        location.replace(next || '/console');
         return;
       }
       btn.disabled = false;

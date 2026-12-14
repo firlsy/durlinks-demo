@@ -357,6 +357,12 @@ func (a *App) authFromRequest(r *http.Request) (*User, *JWTClaims) {
 // logged in, redirects straight into the console when logged in.
 func (a *App) handleAdminLoginPage(w http.ResponseWriter, r *http.Request) {
 	if u, _ := a.authFromRequest(r); u != nil {
+		// Bookmarklet return: already logged in, go straight back to
+		// the collect page (safeNextPath whitelists /collect only).
+		if next := safeNextPath(r.URL.Query().Get("next")); next != "" {
+			http.Redirect(w, r, next, http.StatusFound)
+			return
+		}
 		http.Redirect(w, r, "/console", http.StatusFound)
 		return
 	}

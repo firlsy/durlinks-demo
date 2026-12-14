@@ -757,6 +757,12 @@ func (a *App) adminHandler() http.Handler {
 			serveEmbeddedFile(w, r, adminAssets, "webadmin/static", strings.TrimPrefix(path, "/"))
 			return
 		}
+		// Bookmarklet collect page (G1): server-rendered in both web
+		// modes — it is a landing page, not part of the console SPA.
+		if path == "/collect" {
+			a.handleCollectPage(w, r)
+			return
+		}
 		// go mode: the admin console is server-rendered (templates + embed)
 		if a.adminWebMode == "go" {
 			switch {

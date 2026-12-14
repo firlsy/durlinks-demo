@@ -129,6 +129,12 @@ type ImportReport struct {
 	Failed      int               `json:"failed"`
 	Replaceable []ReplaceLinkItem `json:"replaceable,omitempty"`
 	Failures    []ImportFailure   `json:"failures,omitempty"`
+	// SuspectedDuplicates lists imported rows whose URL is a variant
+	// (scheme/www/tracking-params/...) of an existing row (G2): they
+	// were imported as usual — the hint is for the admin to judge.
+	// First maxSuspectedReport entries; the count is exact.
+	SuspectedDuplicates     []SuspectedDuplicate `json:"suspectedDuplicates,omitempty"`
+	SuspectedDuplicateCount int                  `json:"suspectedDuplicateCount,omitempty"`
 }
 
 // addFailure records one failure reason, keeping only the first
@@ -884,6 +890,8 @@ func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, 
 	var imported, skipped, failed int
 	var replaceable []ReplaceLinkItem
 	var failures []ImportFailure
+	var suspected []SuspectedDuplicate
+	suspectedCount := 0
 	recordFailure := func(pl *parsedLink, row int, reason string) {
 		if len(failures) >= maxImportFailureReport {
 			return
@@ -899,7 +907,8 @@ func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, 
 		failures = append(failures, f)
 	}
 	finish := func() ImportReport {
-		return ImportReport{Imported: imported, Skipped: skipped, Failed: failed, Replaceable: replaceable, Failures: failures}
+		return ImportReport{Imported: imported, Skipped: skipped, Failed: failed, Replaceable: replaceable, Failures: failures,
+			SuspectedDuplicates: suspected, SuspectedDuplicateCount: suspectedCount}
 	}
 	// Re-verify the target at import start: callers resolved it earlier,
 	// and a library hidden in between must not receive new rows. Each
@@ -924,6 +933,27 @@ func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, 
 		title string
 	}
 	autoHidden := map[string]autoHiddenRow{}
+	// variants maps a G2 variant key to the first existing row with
+	// that key (snapshot rows first, then rows this import commits):
+	// an incoming row whose exact key is new but whose variant key is
+	// here is imported as usual and hinted as a suspected duplicate.
+	// Built in the same snapshot pass as seen — no extra query, and
+	// the per-row check is one map lookup, so a 70k-row library adds
+	// no per-row scan to the import.
+	type variantRow struct {
+		id    int
+		title string
+		url   string
+	}
+	variants := map[string]variantRow{}
+	registerVariant := func(id int, title, rawURL string) {
+		first := extractFirstURL(rawURL)
+		if vk := variantURLKey(first); vk != "" {
+			if _, ok := variants[vk]; !ok {
+				variants[vk] = variantRow{id: id, title: title, url: stripUserinfo(first)}
+			}
+		}
+	}
 	// Load an existing URL snapshot: a mid-query failure must abort the import.
 	// Previously err and rows.Err() were ignored; continuing with a partial snapshot
 	// re-imported links that already existed.
@@ -943,6 +973,7 @@ func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, 
 					autoHiddenAt any
 				)
 				if err := rows.Scan(&id, &title, &u, &autoHiddenAt); err == nil {
+					registerVariant(id, title, u)
 					if k := normalizeURLKey(extractFirstURL(u)); k != "" {
 						seen[k] = true
 						if !scanTime(autoHiddenAt).IsZero() {
@@ -967,6 +998,7 @@ func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, 
 					autoHiddenAt any
 				)
 				if err := rows.Scan(&id, &title, &autoHiddenAt, &u); err == nil {
+					registerVariant(id, title, u)
 					if k := normalizeURLKey(u); k != "" {
 						seen[k] = true
 						if !scanTime(autoHiddenAt).IsZero() {
@@ -999,11 +1031,29 @@ func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, 
 		pl  *parsedLink
 		key string
 		row int
+		// hint is the G2 suspected-duplicate candidate computed when
+		// the row was queued; it is only reported if the row actually
+		// commits (a failed row was not imported, so no hint).
+		hint *SuspectedDuplicate
+		// idx is the row's position in the current batch; hintFrom is
+		// the batch position of the row the hint points at (-1 when
+		// it points at a snapshot/committed row). A hint whose batch
+		// source failed to land is dropped at flush.
+		idx      int
+		hintFrom int
 	}
 	libraryGone := false
 	var pending []pendingItem
 	// batchSeen only deduplicates within the current batch; entries enter seen only after a real commit.
 	batchSeen := map[string]bool{}
+	// batchVariants mirrors batchSeen for variant keys: a variant of
+	// an earlier row in the same uncommitted batch hints against
+	// that row; committed rows move into variants (see flush).
+	type batchVariant struct {
+		row variantRow
+		idx int
+	}
+	batchVariants := map[string]batchVariant{}
 	// candidateKeys keeps one replace candidate per auto-hidden URL: a
 	// repeated URL inside one batch must not list the same old row twice.
 	candidateKeys := map[string]bool{}
@@ -1016,7 +1066,7 @@ func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, 
 			for _, item := range pending {
 				recordFailure(item.pl, item.row, reason)
 			}
-			pending, batchSeen = nil, map[string]bool{}
+			pending, batchSeen, batchVariants = nil, map[string]bool{}, map[string]batchVariant{}
 		}
 		tx, err := a.db.sql.Begin()
 		if err != nil {
@@ -1168,6 +1218,27 @@ func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, 
 			for _, k := range committedKeys {
 				seen[k] = true
 			}
+			// G2: hints only for rows that really landed, and the
+			// landed rows join the variant snapshot so a later variant
+			// in the same import hints against them.
+			committedIdx := map[int]bool{}
+			for _, item := range committedItems {
+				committedIdx[item.idx] = true
+			}
+			for i, item := range committedItems {
+				if item.hint != nil && (item.hintFrom < 0 || committedIdx[item.hintFrom]) {
+					suspectedCount++
+					if len(suspected) < maxSuspectedReport {
+						suspected = append(suspected, *item.hint)
+					}
+				}
+				if i < len(committedIDs) {
+					registerVariant(committedIDs[i], item.pl.Title, item.pl.URL)
+					for _, u := range item.pl.URLs {
+						registerVariant(committedIDs[i], item.pl.Title, u)
+					}
+				}
+			}
 			// Imported rows never triggered icon resolution before (only the
 			// manual save path did), so task-center / Excel / package imports
 			// landed without icons. Resolve them with the bounded backfill
@@ -1176,7 +1247,7 @@ func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, 
 			// their placeholder until the next 补图标 run.
 			a.startIconsForIDs(committedIDs)
 		}
-		pending, batchSeen = nil, map[string]bool{}
+		pending, batchSeen, batchVariants = nil, map[string]bool{}, map[string]batchVariant{}
 	}
 
 	for idx, pl := range links {
@@ -1240,7 +1311,32 @@ func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, 
 		if key != "" {
 			batchSeen[key] = true
 		}
-		pending = append(pending, pendingItem{pl: pl, key: key, row: rowID})
+		// G2: exact key is new (checked above) — a variant-key hit
+		// against the snapshot or an earlier row of this batch is a
+		// suspected duplicate. Hint only: the row imports as usual.
+		var hint *SuspectedDuplicate
+		hintFrom := -1
+		if vk := variantURLKey(extractFirstURL(pl.URL)); vk != "" {
+			if existing, ok := variants[vk]; ok {
+				hint = &SuspectedDuplicate{
+					Title: pl.Title, URL: stripUserinfo(extractFirstURL(pl.URL)),
+					ExistingID: existing.id, ExistingTitle: existing.title, ExistingURL: existing.url,
+				}
+			} else if bv, ok := batchVariants[vk]; ok {
+				hint = &SuspectedDuplicate{
+					Title: pl.Title, URL: stripUserinfo(extractFirstURL(pl.URL)),
+					ExistingTitle: bv.row.title, ExistingURL: bv.row.url,
+				}
+				hintFrom = bv.idx
+			}
+			if _, ok := batchVariants[vk]; !ok {
+				batchVariants[vk] = batchVariant{
+					row: variantRow{title: pl.Title, url: stripUserinfo(extractFirstURL(pl.URL))},
+					idx: len(pending),
+				}
+			}
+		}
+		pending = append(pending, pendingItem{pl: pl, key: key, row: rowID, hint: hint, idx: len(pending), hintFrom: hintFrom})
 		if len(pending) >= 500 {
 			flush()
 			if progress != nil {
@@ -1649,7 +1745,7 @@ func (a *App) handleImportExcel(w http.ResponseWriter, r *http.Request) {
 	}
 	report := a.importParsedLinksReport(parsed, *libID, ImportManual, nil, nil)
 	failed, failures := mergeImportFailures(parseFailures, report)
-	msg := fmt.Sprintf("已导入 %d 条，跳过重复 %d 条，失败 %d 条", report.Imported, report.Skipped, failed)
+	msg := fmt.Sprintf("已导入 %d 条，跳过重复 %d 条，失败 %d 条", report.Imported, report.Skipped, failed) + suspectedNote(report.SuspectedDuplicateCount)
 	if len(failures) > 0 {
 		msg += "；失败原因：" + failures[0].Reason
 		if failed > 1 {
@@ -1663,7 +1759,8 @@ func (a *App) handleImportExcel(w http.ResponseWriter, r *http.Request) {
 		msg += "；警告：" + strings.Join(warnings, "；")
 	}
 	a.auditLog(r, auditImportExcel, "import", "", auditDetailf("Excel 导入 %d 条，跳过 %d 条，失败 %d 条", report.Imported, report.Skipped, failed))
-	writeOK(w, map[string]any{"imported": report.Imported, "skipped": report.Skipped, "failed": failed, "message": msg, "replaceable": report.Replaceable, "failures": failures})
+	writeOK(w, map[string]any{"imported": report.Imported, "skipped": report.Skipped, "failed": failed, "message": msg, "replaceable": report.Replaceable, "failures": failures,
+		"suspectedDuplicates": report.SuspectedDuplicates, "suspectedDuplicateCount": report.SuspectedDuplicateCount})
 }
 
 // ---------- Background job (large sheets) ----------
@@ -1817,6 +1914,8 @@ func (a *App) handleStartExcelImport(w http.ResponseWriter, r *http.Request) {
 			s.Failed = failed
 			s.Replaceable = report.Replaceable
 			s.Failures = failures
+			s.SuspectedDuplicates = report.SuspectedDuplicates
+			s.SuspectedDuplicateCount = report.SuspectedDuplicateCount
 			// On cancel, don't overwrite processed count with total rows, or progress would show "all processed"
 			if !s.CancelRequested {
 				s.Processed = len(parsed) + len(parseFailures)
@@ -1826,7 +1925,7 @@ func (a *App) handleStartExcelImport(w http.ResponseWriter, r *http.Request) {
 			if s.CancelRequested {
 				s.Message = fmt.Sprintf("已取消：导入 %d 条", report.Imported)
 			} else {
-				s.Message = fmt.Sprintf("完成：导入 %d 条，跳过 %d 条，失败 %d 条", report.Imported, report.Skipped, failed)
+				s.Message = fmt.Sprintf("完成：导入 %d 条，跳过 %d 条，失败 %d 条", report.Imported, report.Skipped, failed) + suspectedNote(report.SuspectedDuplicateCount)
 				if len(failures) > 0 {
 					s.Message += "；失败原因：" + failures[0].Reason
 				}

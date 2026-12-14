@@ -1103,7 +1103,7 @@ func (a *App) handleImportImportTask(w http.ResponseWriter, r *http.Request) {
 		}
 		items = *req.Items
 	}
-	imported, skipped, failed, msg, replaceable, failures, err := a.importTaskRows(t, libID, normalizeTaskItems(items))
+	imported, skipped, failed, msg, replaceable, failures, suspected, suspectedCount, err := a.importTaskRows(t, libID, normalizeTaskItems(items))
 	if err != nil {
 		if errors.Is(err, errTaskSiteHidden) {
 			writeErr(w, http.StatusNotFound, "任务不存在")
@@ -1117,7 +1117,8 @@ func (a *App) handleImportImportTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.auditLog(r, auditRecognizeImport, "recognize_task", auditID(id), auditDetailf("识别任务导入 %d 条，跳过 %d 条，失败 %d 条", imported, skipped, failed))
-	writeOK(w, map[string]any{"imported": imported, "skipped": skipped, "failed": failed, "message": msg, "libraryId": libID, "replaceable": replaceable, "failures": failures})
+	writeOK(w, map[string]any{"imported": imported, "skipped": skipped, "failed": failed, "message": msg, "libraryId": libID, "replaceable": replaceable, "failures": failures,
+		"suspectedDuplicates": suspected, "suspectedDuplicateCount": suspectedCount})
 }
 
 // importTaskRows writes the rows into the library and marks the task imported.
@@ -1130,15 +1131,15 @@ func (a *App) handleImportImportTask(w http.ResponseWriter, r *http.Request) {
 // the single-import handler maps it to 409, the batch counts it as failed.
 var errTaskStateChanged = errors.New("任务状态已变化，请刷新后重试")
 
-func (a *App) importTaskRows(t *ImportTaskDto, libID int, items []TaskItem) (imported, skipped, failed int, msg string, replaceable []ReplaceLinkItem, failures []ImportFailure, err error) {
+func (a *App) importTaskRows(t *ImportTaskDto, libID int, items []TaskItem) (imported, skipped, failed int, msg string, replaceable []ReplaceLinkItem, failures []ImportFailure, suspected []SuspectedDuplicate, suspectedCount int, err error) {
 	// Defence in depth against the hide-between-check-and-import race.
 	if hidden, herr := a.taskSiteHidden(t); herr != nil {
-		return 0, 0, 0, "", nil, nil, herr
+		return 0, 0, 0, "", nil, nil, nil, 0, herr
 	} else if hidden {
-		return 0, 0, 0, "", nil, nil, errTaskSiteHidden
+		return 0, 0, 0, "", nil, nil, nil, 0, errTaskSiteHidden
 	}
 	if libID <= 0 {
-		return 0, 0, 0, "", nil, nil, errors.New("请选择要导入的发布库")
+		return 0, 0, 0, "", nil, nil, nil, 0, errors.New("请选择要导入的发布库")
 	}
 	// Validate the target BEFORE the claim: resolveLibraryID rejects a
 	// deleted or site-hidden library (isSiteHiddenLibrary alone let a
@@ -1147,9 +1148,9 @@ func (a *App) importTaskRows(t *ImportTaskDto, libID int, items []TaskItem) (imp
 	// so the task stays ready/failed for re-targeting; the batch
 	// importer counts errTaskSiteHidden as a skipped task.
 	if resolved, rerr := a.db.resolveLibraryID(&libID); rerr != nil {
-		return 0, 0, 0, "", nil, nil, rerr
+		return 0, 0, 0, "", nil, nil, nil, 0, rerr
 	} else if resolved == nil {
-		return 0, 0, 0, "", nil, nil, fmt.Errorf("%w：目标发布库不存在、已删除或已全站隐藏", errTaskSiteHidden)
+		return 0, 0, 0, "", nil, nil, nil, 0, fmt.Errorf("%w：目标发布库不存在、已删除或已全站隐藏", errTaskSiteHidden)
 	}
 	var parsed []*parsedLink
 	for _, it := range items {
@@ -1158,7 +1159,7 @@ func (a *App) importTaskRows(t *ImportTaskDto, libID int, items []TaskItem) (imp
 		}
 	}
 	if len(parsed) == 0 {
-		return 0, 0, 0, "", nil, nil, errors.New("没有可导入的链接")
+		return 0, 0, 0, "", nil, nil, nil, 0, errors.New("没有可导入的链接")
 	}
 	// Atomic claim BEFORE writing any link: exactly one importer moves
 	// ready/failed → importing. A concurrent second import or a cancel
@@ -1174,10 +1175,10 @@ func (a *App) importTaskRows(t *ImportTaskDto, libID int, items []TaskItem) (imp
 	res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "ImportTasks" SET "Status" = ?, "UpdatedAt" = ? WHERE "Id" = ? AND "Status" IN ('ready','failed')`),
 		taskImporting, isoTime(time.Now()), t.ID)
 	if err != nil {
-		return 0, 0, 0, "", nil, nil, err
+		return 0, 0, 0, "", nil, nil, nil, 0, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return 0, 0, 0, "", nil, nil, errTaskStateChanged
+		return 0, 0, 0, "", nil, nil, nil, 0, errTaskStateChanged
 	}
 	// Re-validate after the claim: a library deleted or hidden in
 	// between must not receive the rows (and the task must not be
@@ -1185,9 +1186,9 @@ func (a *App) importTaskRows(t *ImportTaskDto, libID int, items []TaskItem) (imp
 	if resolved, rerr := a.db.resolveLibraryID(&libID); rerr != nil || resolved == nil {
 		a.revertTaskImportClaim(t.ID, prevStatus)
 		if rerr != nil {
-			return 0, 0, 0, "", nil, nil, rerr
+			return 0, 0, 0, "", nil, nil, nil, 0, rerr
 		}
-		return 0, 0, 0, "", nil, nil, fmt.Errorf("%w：目标发布库不存在、已删除或已全站隐藏", errTaskSiteHidden)
+		return 0, 0, 0, "", nil, nil, nil, 0, fmt.Errorf("%w：目标发布库不存在、已删除或已全站隐藏", errTaskSiteHidden)
 	}
 	report := a.importParsedLinksReport(parsed, libID, ImportAI, nil, nil)
 	imported, skipped, failed, replaceable, failures = report.Imported, report.Skipped, report.Failed, report.Replaceable, report.Failures
@@ -1198,18 +1199,19 @@ func (a *App) importTaskRows(t *ImportTaskDto, libID int, items []TaskItem) (imp
 	if failed > 0 {
 		msg += "，失败 " + itoa(failed) + " 条"
 	}
+	msg += suspectedNote(report.SuspectedDuplicateCount)
 	res, err = a.db.sql.Exec(a.db.Rebind(`UPDATE "ImportTasks" SET "Status" = ?, "ItemsJson" = ?, "ItemCount" = ?, "Message" = ?, "UpdatedAt" = ? WHERE "Id" = ? AND "Status" = ?`),
 		taskImported, encodeTaskItems(items), len(items), msg, isoTime(time.Now()), t.ID, taskImporting)
 	if err != nil {
 		a.revertTaskImportClaim(t.ID, prevStatus)
-		return imported, skipped, failed, "", nil, failures, err
+		return imported, skipped, failed, "", nil, failures, report.SuspectedDuplicates, report.SuspectedDuplicateCount, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		// Claim lost mid-import (should not happen: every other transition
 		// is guarded away from importing). Links are written; surface it.
-		return imported, skipped, failed, "", nil, failures, errTaskStateChanged
+		return imported, skipped, failed, "", nil, failures, report.SuspectedDuplicates, report.SuspectedDuplicateCount, errTaskStateChanged
 	}
-	return imported, skipped, failed, msg, replaceable, failures, nil
+	return imported, skipped, failed, msg, replaceable, failures, report.SuspectedDuplicates, report.SuspectedDuplicateCount, nil
 }
 
 // revertTaskImportClaim releases an import claim after a post-claim failure,
@@ -1245,6 +1247,8 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 	var lastErr string
 	var replaceable []ReplaceLinkItem
 	var failures []ImportFailure
+	var suspected []SuspectedDuplicate
+	suspectedCount := 0
 	seenReplaceable := map[int]bool{}
 	for _, id := range req.IDs {
 		t, err := a.loadTask(id)
@@ -1274,7 +1278,7 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 			skippedTasks++
 			continue
 		}
-		imp, skip, fail, _, rep, taskFailures, err := a.importTaskRows(t, t.LibraryID, items)
+		imp, skip, fail, _, rep, taskFailures, taskSuspected, taskSuspectedCount, err := a.importTaskRows(t, t.LibraryID, items)
 		if errors.Is(err, errTaskSiteHidden) || errors.Is(err, errTaskStateChanged) {
 			skippedTasks++
 			continue
@@ -1295,6 +1299,12 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 				failures = append(failures, f)
 			}
 		}
+		suspectedCount += taskSuspectedCount
+		for _, sd := range taskSuspected {
+			if len(suspected) < maxSuspectedReport {
+				suspected = append(suspected, sd)
+			}
+		}
 		for _, r := range rep {
 			if !seenReplaceable[r.ExistingID] {
 				seenReplaceable[r.ExistingID] = true
@@ -1313,6 +1323,7 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 	if failed > 0 {
 		msg += "，失败 " + itoa(failed) + " 条"
 	}
+	msg += suspectedNote(suspectedCount)
 	if done == 0 && lastErr != "" {
 		writeErr(w, http.StatusBadRequest, lastErr)
 		return
@@ -1322,6 +1333,7 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 		"tasks": done, "imported": imported, "skipped": skipped,
 		"failed": failed, "ignored": skippedTasks, "message": msg,
 		"replaceable": replaceable, "failures": failures,
+		"suspectedDuplicates": suspected, "suspectedDuplicateCount": suspectedCount,
 	})
 }
 

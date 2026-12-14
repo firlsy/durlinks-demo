@@ -229,7 +229,7 @@ func TestDFixBackendCImportTaskRowsTargetValidation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _, _, _, _, _, err = a.importTaskRows(task, tc.libID, task.Items)
+		_, _, _, _, _, _, _, _, err = a.importTaskRows(task, tc.libID, task.Items)
 		if !errors.Is(err, errTaskSiteHidden) {
 			t.Fatalf("%s: err = %v, want errTaskSiteHidden (batch counts it skipped)", tc.name, err)
 		}

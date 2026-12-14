@@ -928,7 +928,34 @@ func (a *App) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 		createDetail = "替换自动隐藏链接 " + title
 	}
 	a.auditLog(r, auditLinkCreate, "link", auditID(newID), createDetail)
-	writeOK(w, map[string]int{"id": newID})
+	// G2: variant hint only — the row was created as usual. Same
+	// scope as the 409 check (this library + NULL-library legacy).
+	resp := map[string]any{"id": newID}
+	if hints, total := a.findSuspectedDuplicates(firstURL, suspectedScope{
+		LibraryID: libID, IncludeNull: true, ExcludeID: newID,
+	}); total > 0 {
+		for i := range hints {
+			hints[i].Title = title
+			hints[i].URL = stripUserinfo(firstURL)
+		}
+		resp["suspectedDuplicates"] = hints
+		resp["suspectedDuplicateCount"] = total
+		// The exact match is not necessarily first (hints sort by
+		// Id); scan for any exact hit before wording the message.
+		exact := -1
+		for i := range hints {
+			if hints[i].Exact {
+				exact = i
+				break
+			}
+		}
+		if exact >= 0 {
+			resp["message"] = "已保存；提示：仓库里已有相同链接「" + hints[exact].ExistingTitle + "」" + hints[exact].ExistingURL + "（未拦截，可自行去重）"
+		} else {
+			resp["message"] = "已保存" + suspectedNote(total) + "：与「" + hints[0].ExistingTitle + "」" + hints[0].ExistingURL + " 疑似同一链接"
+		}
+	}
+	writeOK(w, resp)
 }
 
 // handleUpdateLink PUT /api/admin/links/{id}
@@ -1713,7 +1740,9 @@ func (a *App) handleImportLinks(w http.ResponseWriter, r *http.Request) {
 	}
 	report := a.importParsedLinksReport(parsed, *libID, ImportAI, nil, nil)
 	a.auditLog(r, auditImportLinks, "library", auditID(*libID), auditDetailf("AI 接入导入 %d 条，跳过 %d 条，失败 %d 条", report.Imported, report.Skipped, report.Failed))
-	writeOK(w, map[string]any{"imported": report.Imported, "skipped": report.Skipped, "failed": report.Failed, "replaceable": report.Replaceable, "failures": report.Failures, "source": "AI接入"})
+	writeOK(w, map[string]any{"imported": report.Imported, "skipped": report.Skipped, "failed": report.Failed, "replaceable": report.Replaceable, "failures": report.Failures, "source": "AI接入",
+		"suspectedDuplicates": report.SuspectedDuplicates, "suspectedDuplicateCount": report.SuspectedDuplicateCount,
+		"message": fmt.Sprintf("已导入 %d 条，跳过重复 %d 条，失败 %d 条", report.Imported, report.Skipped, report.Failed) + suspectedNote(report.SuspectedDuplicateCount)})
 }
 
 // handleDedupe POST /api/admin/links/dedupe

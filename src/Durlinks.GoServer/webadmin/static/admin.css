@@ -1349,6 +1349,16 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; -webkit-
 .task-hint { display: flex; align-items: center; gap: 8px; }
 .task-hint .hint-x { margin-left: auto; border: 0; background: transparent; color: #9ca3af; cursor: pointer; font-size: 14px; line-height: 1; padding: 2px 6px; flex: none; }
 .task-hint .hint-x:hover { color: #374151; }
+/* Bookmarklet collect card (G1) in the task center. */
+.bookmarklet-box { border: 1px dashed #c9dbff; background: #eff4ff; border-radius: 10px;
+  padding: 10px 12px; margin-bottom: 10px; font-size: 13px; display: flex;
+  align-items: center; flex-wrap: wrap; gap: 8px; }
+.bookmarklet-box .hint { flex: 1 1 260px; }
+.bookmarklet-box p.hint { flex-basis: 100%; }
+.bookmarklet-btn { display: inline-block; padding: 6px 14px; border-radius: 999px;
+  background: #2563eb; color: #fff !important; font-weight: 600; text-decoration: none;
+  cursor: grab; white-space: nowrap; }
+.bookmarklet-btn:active { cursor: grabbing; }
 /* Toolbar controls: kill the panel input margin (admin.css:249, 0,3,1) so the
    row stays one line tall. */
 .panel .task-toolbar select, .panel .task-toolbar input[type="search"] { margin: 0; height: 30px; font-size: 12px; }

@@ -754,10 +754,39 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		Library: libName, Items: lines, At: time.Now(),
 	})
 
-	writeOK(w, map[string]any{
+	// G2: variant hint only — the submission entered review as
+	// usual. PublicOnly: visitors only ever see already-public rows.
+	// Batch lookup groups by host, so the whole submission costs two
+	// LIKE scans per distinct host instead of two per item.
+	readyURLs := make([]string, len(ready))
+	for i, r0 := range ready {
+		readyURLs[i] = r0.url
+	}
+	batchHints, batchTotals := a.findSuspectedDuplicatesBatch(readyURLs, suspectedScope{
+		LibraryID: &libID, IncludeNull: true, PublicOnly: true, VariantOnly: true,
+	})
+	var suspected []SuspectedDuplicate
+	suspectedTotal := 0
+	for i, r0 := range ready {
+		suspectedTotal += batchTotals[i]
+		for _, h := range batchHints[i] {
+			if len(suspected) >= maxSuspectedReport {
+				break
+			}
+			h.Title = r0.title
+			h.URL = r0.url
+			suspected = append(suspected, h)
+		}
+	}
+	resp := map[string]any{
 		"id": submitID, "code": submitCode, "pending": true,
 		"accepted": len(ready), "skipped": skipped, "ids": createdIDs,
-	})
+	}
+	if suspectedTotal > 0 {
+		resp["suspectedDuplicates"] = suspected
+		resp["suspectedDuplicateCount"] = suspectedTotal
+	}
+	writeOK(w, resp)
 }
 
 // nzPtr converts an empty string to nil, avoiding storing piles of empty strings.

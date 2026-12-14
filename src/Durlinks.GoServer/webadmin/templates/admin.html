@@ -549,6 +549,13 @@
         </div>
         {{/* One-line hint; the × hides it (localStorage) — the empty list still shows the full instructions. */}}
         <p class="hint task-hint" id="taskHint">提交链接后会生成识别任务，识别完成后点行内「导入」即可入库，勾选多个任务可批量导入。<button type="button" class="hint-x" onclick="dismissTaskHint()" title="不再显示">×</button></p>
+        <div class="bookmarklet-box" id="bookmarkletBox">
+          <b>一键收藏（bookmarklet）</b>
+          <span class="hint">把这个按钮拖到浏览器书签栏，在任意网页点它即可收藏当前页：</span>
+          <a id="bookmarkletLink" class="bookmarklet-btn" href="#" title="拖到书签栏；在任意网页点击收藏当前页">⭐ 收藏到 DurLinks</a>
+          <button type="button" onclick="copyBookmarklet()">复制代码</button>
+          <p class="hint" style="margin:6px 0 0">点击后弹出收藏页（预填标题与链接、可选发布库），确认后生成识别任务，AI 补全后在任务中心导入。若弹窗被浏览器拦截，会自动改开新标签页；个别站点的安全策略可能阻止书签脚本运行，此时可手动复制链接到上方「下发导入任务」。管理端为 http 时从 https 页面打开收藏页是顶层导航，不受混合内容拦截。</p>
+        </div>
         <div class="task-toolbar">
           <button class="primary" onclick="openTaskNew()"{{ if not .Libs }} disabled title="没有可用的发布库（全部已全站隐藏）"{{ end }}>＋ 下发导入任务</button>
           <label class="task-default-label" for="taskDefaultLib" title="新任务默认导入到该发布库；未单独指定目标的任务会跟随">默认导入到</label>

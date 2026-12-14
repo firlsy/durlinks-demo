@@ -1866,7 +1866,13 @@
       if (id === 0) payload.libraryId = lib;
       var p = id > 0 ? api('/api/admin/links/' + id, 'PUT', payload) : postLinkWithReplace(payload);
       p.then(function (r) {
-        if (r.ok) { closeModal('linkModal'); reloadSoon('已保存'); }
+        if (r.ok) {
+          closeModal('linkModal');
+          // G2: exact/variant duplicate hint rides in message; keep
+          // it on screen a little longer than a plain save flash.
+          if (r.data && r.data.suspectedDuplicateCount) reloadSoon(r.data.message || '已保存', 3600);
+          else reloadSoon('已保存');
+        }
         else show('lfMsg', r.data.message || '保存失败');
       });
       return;
@@ -1930,6 +1936,16 @@
     var to = document.getElementById('tabOpml');
     if (to) to.style.display = tab === 'opml' ? '' : 'none';
   };
+  // G2 suspected-duplicate note for import reports (hint only: the
+  // rows were imported as usual).
+  function suspectedNoteText(d) {
+    var n = (d && d.suspectedDuplicateCount) || 0;
+    if (!n) return '';
+    var first = (d.suspectedDuplicates || [])[0];
+    var s = '；疑似重复 ' + n + ' 条（URL 变体，已照常导入）';
+    if (first) s += '，如「' + (first.title || first.url || '') + '」与已有「' + (first.existingTitle || '') + '」疑似同一链接';
+    return s;
+  }
   function importMsg(text, isErr) {
     var el = document.getElementById('importMsg');
     if (!el) return;
@@ -2056,7 +2072,7 @@
         // completion. A background job polls its status instead.
         if (r.data.started) { importMsg('已提交后台任务'); refreshImportStatus(); }
         else {
-          importMsg('导入完成：新增 ' + (r.data.imported || 0) + ' 条 · 跳过 ' + (r.data.skipped || 0));
+          importMsg('导入完成：新增 ' + (r.data.imported || 0) + ' 条 · 跳过 ' + (r.data.skipped || 0) + suspectedNoteText(r.data));
           // P2-1: a sync import may have skipped auto-hidden rows — offer
           // the replace before the reload, or the prompt is lost with it.
           offerReplaceImport(r.data.replaceable, function () { setTimeout(function () { location.reload(); }, 1100); });
@@ -2740,11 +2756,46 @@
       show('lfMsg', '导入失败');
     });
   };
+  // G1 bookmarklet: generated from the current admin origin (never a
+  // hard-coded domain) so the same build works behind any proxy/host.
+  // Clicking it on a page opens /collect in a popup; a blocked popup
+  // falls back to a new tab via a synthetic anchor click.
+  function bookmarkletCode() {
+    var origin = location.origin;
+    return "javascript:(function(){var u=location.href,t=document.title||'';" +
+      "var dest='" + origin + "/collect?url='+encodeURIComponent(u)+'&title='+encodeURIComponent(t);" +
+      "var w=window.open(dest,'durlinks_collect','width=560,height=680');" +
+      "if(!w){var a=document.createElement('a');a.href=dest;a.target='_blank';a.rel='noopener';" +
+      "document.body.appendChild(a);a.click();a.remove();}})();";
+  }
+  function initBookmarklet() {
+    var link = document.getElementById('bookmarkletLink');
+    if (!link) return;
+    link.href = bookmarkletCode();
+    link.addEventListener('click', function (e) {
+      e.preventDefault();
+      flash('请把这个按钮拖到浏览器书签栏，在任意网页点它收藏当前页');
+    });
+  }
+  window.copyBookmarklet = function () {
+    var code = bookmarkletCode();
+    function done() { flash('bookmarklet 代码已复制，可粘贴为书签的网址'); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(code).then(done, function () { flash('复制失败，请手动拖拽按钮到书签栏', true); });
+    } else {
+      flash('当前浏览器不支持自动复制，请拖拽按钮到书签栏', true);
+    }
+  };
   if (document.getElementById('taskList')) {
     initTaskDefaultLib();
     initTaskHint();
+    initBookmarklet();
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadTasks);
     else loadTasks();
+    // Collect-page return: /console?view=tasks&task=<id> opens the
+    // new task's preview directly.
+    var deepTask = Number(new URL(location.href).searchParams.get('task') || 0);
+    if (deepTask > 0) setTimeout(function () { window.openTaskPreview(deepTask); }, 350);
   }
 
   // ---------- Data backup / restore ----------

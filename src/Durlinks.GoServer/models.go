@@ -589,6 +589,10 @@ type ExcelImportStatus struct {
 	// Failures carries the first failure reasons (row + reason) of the
 	// finished job; Failed stays the exact total.
 	Failures []ImportFailure `json:"failures,omitempty"`
+	// SuspectedDuplicates: imported rows that are URL variants of
+	// existing rows (G2 hint only, they were imported as usual).
+	SuspectedDuplicates     []SuspectedDuplicate `json:"suspectedDuplicates,omitempty"`
+	SuspectedDuplicateCount int                  `json:"suspectedDuplicateCount,omitempty"`
 }
 
 // ---------- AI enrichment ----------

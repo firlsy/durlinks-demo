@@ -548,12 +548,13 @@ func (a *App) handleImportBookmarkFile(w http.ResponseWriter, r *http.Request, k
 	}
 	// Client disconnect stops later batches; batches already committed
 	// stay imported (the report says so when it can still be delivered).
-	imported, skipped, failed, replaceable := a.importParsedLinksLocked(res.links, *libID, ImportManual, nil,
+	report := a.importParsedLinksLockedReport(res.links, *libID, ImportManual, nil,
 		func() bool { return r.Context().Err() != nil })
+	imported, skipped, failed, replaceable := report.Imported, report.Skipped, report.Failed, report.Replaceable
 	importMu.Unlock()
 	cancelled := r.Context().Err() != nil
 	msg := fmt.Sprintf("已导入 %d 条，跳过重复 %d 条，跳过非 http 链接 %d 条，无效 %d 条，失败 %d 条",
-		imported, skipped, res.skippedNonHTTP, res.skippedInvalid, failed)
+		imported, skipped, res.skippedNonHTTP, res.skippedInvalid, failed) + suspectedNote(report.SuspectedDuplicateCount)
 	if res.degraded > 0 {
 		msg += fmt.Sprintf("；其中 %d 条做了降级处理（标题/分组截断、去除 URL 凭据或忽略异常时间）", res.degraded)
 	}
@@ -577,6 +578,8 @@ func (a *App) handleImportBookmarkFile(w http.ResponseWriter, r *http.Request, k
 		"degraded": res.degraded, "feedURLs": res.feedURLs, "total": res.total,
 		"truncated": res.truncated, "cancelled": cancelled,
 		"message": msg, "replaceable": replaceable,
+		"suspectedDuplicates": report.SuspectedDuplicates, "suspectedDuplicateCount": report.SuspectedDuplicateCount,
+		"failures": report.Failures,
 	})
 }
 

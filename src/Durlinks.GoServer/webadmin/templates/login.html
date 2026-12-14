@@ -195,6 +195,19 @@
 
 <script>
 (function () {
+  // Bookmarklet return target (?next=/collect?...): stash it (with a
+  // timestamp, so an abandoned login cannot hijack a later one) so
+  // the MFA step (a separate page) can return there too. Validation
+  // mirrors the server's safeNextPath exactly.
+  function validNext(next) {
+    return next === '/collect' || next.indexOf('/collect?') === 0;
+  }
+  try {
+    var nextParam = new URLSearchParams(location.search).get('next') || '';
+    if (validNext(nextParam)) {
+      sessionStorage.setItem('durlinks_next', JSON.stringify({ next: nextParam, at: Date.now() }));
+    }
+  } catch (e) {}
   var capId = '';
   var box = document.getElementById('captchaBox');
   var msg = document.getElementById('msg');
@@ -268,7 +281,15 @@
         // Page navigation relies on the HttpOnly cookie; console fetch calls use Bearer, so the token must be stored in localStorage
         try { if (res.data && res.data.token) localStorage.setItem('durlinks_token', res.data.token); } catch (e) {}
         show('登录成功，正在进入…', true);
-        location.replace('/console');
+        // Bookmarklet return: only a fresh /collect stash is honored
+        // (the server whitelists the same way in safeNextPath).
+        var next = '';
+        try {
+          var stash = JSON.parse(sessionStorage.getItem('durlinks_next') || 'null');
+          sessionStorage.removeItem('durlinks_next');
+          if (stash && typeof stash.next === 'string' && Date.now() - stash.at < 10 * 60 * 1000 && validNext(stash.next)) next = stash.next;
+        } catch (e) {}
+        location.replace(next || '/console');
         return;
       }
       btn.disabled = false;

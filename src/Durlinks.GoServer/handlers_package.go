@@ -486,7 +486,7 @@ func (a *App) handleImportPackage(w http.ResponseWriter, r *http.Request) {
 	report := a.importParsedLinksLockedReport(parsed, *libID, ImportManual, nil, nil)
 	imported, skipped := report.Imported, report.Skipped
 	failed, failures := mergeImportFailures(parseFailures, report)
-	msg := fmt.Sprintf("已恢复 %d 条，跳过重复 %d 条，失败 %d 条，新建发布库 %d 个", imported, skipped, failed, createdLibs)
+	msg := fmt.Sprintf("已恢复 %d 条，跳过重复 %d 条，失败 %d 条，新建发布库 %d 个", imported, skipped, failed, createdLibs) + suspectedNote(report.SuspectedDuplicateCount)
 	if len(failures) > 0 {
 		msg += "；失败原因：" + failures[0].Reason
 		if failed > 1 {
@@ -501,7 +501,8 @@ func (a *App) handleImportPackage(w http.ResponseWriter, r *http.Request) {
 	}
 	a.logf("已导入备份包：%s，恢复 %d 条，跳过 %d 条，失败 %d 条，新建库 %d 个", claims.UniqueName, imported, skipped, failed, createdLibs)
 	a.auditLog(r, auditImportPackage, "import", "", auditDetailf("数据包恢复导入 %d 条，跳过 %d 条，失败 %d 条，新建发布库 %d 个", imported, skipped, failed, createdLibs))
-	writeOK(w, map[string]any{"imported": imported, "skipped": skipped, "failed": failed, "librariesCreated": createdLibs, "message": msg, "failures": failures})
+	writeOK(w, map[string]any{"imported": imported, "skipped": skipped, "failed": failed, "librariesCreated": createdLibs, "message": msg, "failures": failures,
+		"suspectedDuplicates": report.SuspectedDuplicates, "suspectedDuplicateCount": report.SuspectedDuplicateCount})
 }
 
 // readPackageZip validates the zip entries against the allowlist and returns
