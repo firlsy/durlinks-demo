@@ -62,6 +62,7 @@ type Link struct {
 	Version      *string
 	Remark       *string
 	Summary      *string
+	MemoryPoint  string // admin-only internal note (E round); NOT NULL DEFAULT ''
 	CreatedAt    time.Time
 	ImportSource ImportSource
 	IsHidden     bool
@@ -142,6 +143,7 @@ type LinkDto struct {
 	Version           *string      `json:"version"`
 	Remark            *string      `json:"remark"`
 	Summary           *string      `json:"summary"`
+	MemoryPoint       string       `json:"memoryPoint"` // admin-only; public query leaves ""
 	CreatedAt         string       `json:"createdAt"`
 	ImportSource      ImportSource `json:"importSource"`
 	ImportSourceLabel string       `json:"importSourceLabel"`
@@ -340,6 +342,7 @@ type LinkCreateRequest struct {
 	ExpireAt    *string      `json:"expireAt"`
 	Remark      *string      `json:"remark"`
 	Summary     *string      `json:"summary"`
+	MemoryPoint *string      `json:"memoryPoint"`
 	Tags        []string     `json:"tags"`
 	SubLinks    []SubLinkDto `json:"subLinks"`
 	// ReplaceID, when set, means "replace this auto-hidden link instead of
@@ -362,6 +365,7 @@ type LinkUpdateRequest struct {
 	ExpireAt    *string  `json:"expireAt"`
 	Remark      *string  `json:"remark"`
 	Summary     *string  `json:"summary"`
+	MemoryPoint *string  `json:"memoryPoint"` // nil = unchanged, "" = clear (Remark convention)
 	Tags        []string `json:"tags"`
 	// SubLinks is a pointer: nil = leave unchanged this time, empty array = clear all
 	SubLinks *[]SubLinkDto `json:"subLinks"`
@@ -404,6 +408,9 @@ type LinkInfoDto struct {
 	Platform   string   `json:"platform"`
 	Summary    string   `json:"summary"`
 	Tags       []string `json:"tags"`
+	// MemoryPoint carries the recognition draft (or the admin's edit of
+	// it) back on import confirm; admin-only, never public.
+	MemoryPoint string `json:"memoryPoint"`
 }
 
 type CategoryOptionsDto struct {
@@ -526,6 +533,7 @@ type ReplaceLinkItem struct {
 	ExpireAt      *string      `json:"expireAt,omitempty"`
 	Remark        *string      `json:"remark,omitempty"`
 	Summary       *string      `json:"summary,omitempty"`
+	MemoryPoint   *string      `json:"memoryPoint,omitempty"`
 	SubLinks      []SubLinkDto `json:"subLinks,omitempty"`
 	Tags          []string     `json:"tags,omitempty"`
 	// SkipReason is set at candidate generation when this row cannot

@@ -14,6 +14,12 @@ import (
 )
 
 // submitItem is one link within a submission (one draft row in the submission UI).
+// Deliberately no MemoryPoint field: the memory point / internal note is
+// admin-only (E round), a public submission must not be able to set it.
+// A "memoryPoint" key in the payload is an unknown JSON field and is
+// dropped by decodeJSON, so it reaches neither the row nor the raw
+// snapshot; the admin fills it in during review editing instead
+// (PUT /api/admin/links/{id}, which accepts pending rows).
 type submitItem struct {
 	LinkType    string   `json:"linkType"`
 	Title       string   `json:"title"`

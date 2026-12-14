@@ -16,12 +16,17 @@ var importLinkPattern = regexp.MustCompile(`(?i)(?:https?|ftp|thunder)://[^\s"'<
 
 // linkInfo is the LLM's recognition result for one line of text.
 type linkInfo struct {
-	Title       string
-	LinkType    string
-	GroupName   string
-	Platform    string
-	Summary     string
-	Tags        []string
+	Title     string
+	LinkType  string
+	GroupName string
+	Platform  string
+	Summary   string
+	Tags      []string
+	// MemoryPoint is the AI draft of the admin-only memory hint (JSON
+	// memoryPoint). Model output only: the GitHub About / page-meta
+	// fallbacks never fabricate one, so a failed recognition leaves it
+	// empty rather than echoing the summary into it.
+	MemoryPoint string
 	Recognized  bool
 	SummaryFrom string // "github" when the summary came from the repo About, not the model
 	Reason      string // why the model call failed, shown to the admin instead of a bare "识别失败"
@@ -89,10 +94,11 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 		}
 		return clampLinkInfo(linkInfo{Title: title, Summary: summary, SummaryFrom: from, Reason: reason})
 	}
-	schema := `{"title":"标题","linkType":"下载直链|普通网址|网盘|磁力","groupName":"分类","platform":"平台(Windows/Android/iOS/Mac/Linux/Web/跨平台等,不确定留空)","tags":["标签1","标签2"],"summary":"一句话摘要"}`
+	schema := `{"title":"标题","linkType":"下载直链|普通网址|网盘|磁力","groupName":"分类","platform":"平台(Windows/Android/iOS/Mac/Linux/Web/跨平台等,不确定留空)","tags":["标签1","标签2"],"summary":"一句话摘要","memoryPoint":"一句话记忆点"}`
 	prompt := "你是链接信息整理助手。根据下面的文本，输出 JSON（只输出 JSON，不要解释）：\n" +
 		schema + "\n" + githubAboutContext(about) + pageMetaContext(page) + "\n文本：\n" + rawText +
 		"\n规则：无法确定的字段留空字符串，tags 最多 5 个。若文本里没有任何可判断信息，title 用完整 URL。" +
+		"memoryPoint 是面向管理员的一句话记忆提示（不超过40字），说明什么时候会用到这条链接（如「适合查 X 时用」），不要复述 title 或 summary；判断不出用途时留空。" +
 		"提供了 GitHub 仓库信息时，summary 必须优先采用其中的 About（可译成中文），不得写「无法确认」「未知」。" +
 		"提供了网页源码信息时，title 必须优先采用页面标题（去掉站点后缀），summary 必须采用页面简介（可浓缩成一句话），" +
 		"并据此推断 linkType、groupName 与 tags；不得写「无法确认」「未知」「无法获取内容」。"
@@ -102,7 +108,7 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 		// the site itself instead of the unreachable page.
 		prompt += "该链接的页面启用了安全验证/反爬，无法提供网页源码信息。请根据你对该网站的了解说明它的用途/功能：" +
 			"认识这个站点时必须给出真实的 title 与 summary；确实不了解时 title 用完整 URL、其余字段留空，" +
-			"不得编造细节，也不得把 title/summary 写成「安全验证」「验证码」这类验证页内容。"
+			"不得编造细节，也不得把 title/summary/memoryPoint 写成「安全验证」「验证码」这类验证页内容。"
 	}
 	if urlInference {
 		// The page said nothing (or there is no page): the URL itself is the
@@ -124,12 +130,13 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 		return failed(reason)
 	}
 	var parsed struct {
-		Title     string   `json:"title"`
-		LinkType  string   `json:"linkType"`
-		GroupName string   `json:"groupName"`
-		Platform  string   `json:"platform"`
-		Summary   string   `json:"summary"`
-		Tags      []string `json:"tags"`
+		Title       string   `json:"title"`
+		LinkType    string   `json:"linkType"`
+		GroupName   string   `json:"groupName"`
+		Platform    string   `json:"platform"`
+		Summary     string   `json:"summary"`
+		Tags        []string `json:"tags"`
+		MemoryPoint string   `json:"memoryPoint"`
 	}
 	if err := json.Unmarshal([]byte(extractJSONBlock(text)), &parsed); err != nil {
 		reason := "模型输出不是合法 JSON（可能被截断，或接口不支持 JSON 模式）"
@@ -138,12 +145,13 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 	}
 
 	out := linkInfo{
-		Title:      strings.TrimSpace(parsed.Title),
-		LinkType:   strings.TrimSpace(parsed.LinkType),
-		GroupName:  strings.TrimSpace(parsed.GroupName),
-		Platform:   strings.TrimSpace(parsed.Platform),
-		Summary:    strings.TrimSpace(parsed.Summary),
-		Recognized: true,
+		Title:       strings.TrimSpace(parsed.Title),
+		LinkType:    strings.TrimSpace(parsed.LinkType),
+		GroupName:   strings.TrimSpace(parsed.GroupName),
+		Platform:    strings.TrimSpace(parsed.Platform),
+		Summary:     strings.TrimSpace(parsed.Summary),
+		MemoryPoint: parsed.MemoryPoint,
+		Recognized:  true,
 	}
 	if about != nil && (out.Summary == "" || weakSummary(out.Summary)) {
 		out.Summary = githubRepoBlurb(about)
@@ -191,16 +199,20 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 // recognition caps) to a recognition result, so the synchronous
 // recognize endpoint and the task center bound model/page output
 // identically: title/linkType/group/platform/summary/tag lengths and
-// counts, group/platform atom counts.
+// counts, group/platform atom counts. The memory-point draft is bounded
+// the same way and then echo-guarded against the final (clamped,
+// fallback-replaced) title and summary — this is the single exit every
+// recognition result passes, model success and source fallback alike.
 func clampLinkInfo(info linkInfo) linkInfo {
 	it := TaskItem{
 		Title: info.Title, LinkType: info.LinkType, GroupName: info.GroupName,
 		Platform: info.Platform, Summary: info.Summary, Tags: info.Tags,
-		Reason: info.Reason,
+		MemoryPoint: info.MemoryPoint, Reason: info.Reason,
 	}
 	clampTaskItem(&it)
 	info.Title, info.LinkType, info.GroupName = it.Title, it.LinkType, it.GroupName
 	info.Platform, info.Summary, info.Tags, info.Reason = it.Platform, it.Summary, it.Tags, it.Reason
+	info.MemoryPoint = cleanMemoryPointDraft(it.MemoryPoint, info.Title, info.Summary)
 	return info
 }
 
@@ -263,7 +275,7 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 		return map[string]any{
 			"rawText": raw, "title": title, "linkType": "普通网址",
 			"groupName": "未分类", "platform": "", "summary": "",
-			"tags": []string{}, "recognized": false,
+			"tags": []string{}, "recognized": false, "memoryPoint": "",
 		}
 	}
 
@@ -330,6 +342,10 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 		if s, _ := item["summary"].(string); s == "" && info.Summary != "" {
 			item["summary"] = info.Summary
 		}
+		// The memory-point draft only exists on model success (the source
+		// fallbacks never fabricate one), so this is "" whenever the model
+		// failed or echoed the title/summary.
+		item["memoryPoint"] = info.MemoryPoint
 		if info.SummaryFrom != "" {
 			item["summaryFrom"] = info.SummaryFrom
 		}

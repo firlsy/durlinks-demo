@@ -6,6 +6,7 @@ Durlinks collects links scattered across browser bookmarks, chat history, and Ex
 
 - Public: keyword, group, platform, tag, and source filters; card layout; mobile-friendly
 - Admin: link CRUD, publishing libraries, category dictionaries, Excel / browser-bookmark / OPML import, OPML export (title/link/group only — use the data package for a full backup), AI enrichment, users, and MFA
+- Memory points: each link can carry an admin-only one-line memory point / internal note (≤500 chars, searchable in the admin console, shown under the title in the publish list; AI recognition drafts one for review). It never appears on the public site, in RSS/OPML, or in the ordinary Excel export — only the whole-site data package includes it, so do not share data packages publicly
 - RSS: public feeds for latest / featured / hot links at `/rss.xml`, `/rss.xml?featured=1`, `/rss.xml?hot=1`
 - History & audit: per-link validity-check history kept for 90 days (editor section + check-list rows), an admin audit log covering admin write operations (plus login success/failure), visible to super admins only and kept for 180 days, filterable by actor / action / date range, and a hot list ranked by all-time clicks (`?hot=1`) or this week's (`?hot=week`, last 7 days; the admin list shows each link's 7-day clicks next to its total)
 - Deployment: no runtime dependency; build one binary and run it on Linux or Windows
@@ -292,9 +293,10 @@ Note on pending submissions in the data package: pending submissions in site-vis
 
 Download the template from the admin console's **Import Excel** dialog. The template is embedded in the binary; place a custom `templates/导入模板.xlsx` next to the binary to override it.
 
-Columns: sequence / link type / category / title / URL / extraction code / netdisk expiry / platform / version / sub-links / tags / remarks / AI summary.
+Template columns (14): sequence / link type / category / title / URL / extraction code / netdisk expiry / platform / version / sub-links / tags / remarks / AI summary / memory point (import matches by header name, order may vary). The ordinary Excel export has 14 columns (sequence / link type / category / title / URL / sub-links / extraction code / netdisk expiry / platform / version / remarks / AI summary / tags / added time, no memory point); the data-package export appends the memory point as a 15th column.
 
 - Sequence and AI summary are generated automatically.
+- Memory point （记忆点， also accepted as 记忆点/内部备注） is the admin-only internal note (≤500 chars): importing fills it, the ordinary Excel export omits it, and only the data package carries it. Older templates without the column still import.
 - Added time is written by the server; it is not part of the template.
 - Extraction code and expiry apply only to netdisk links.
 - Direct-download links require a platform.

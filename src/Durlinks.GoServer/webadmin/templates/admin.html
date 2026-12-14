@@ -35,6 +35,7 @@
                       {{ template "linkIconBadge" . }}
                       <span class="cell-name">
                         <a class="cell-title" href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .Title }}">{{ .Title }}</a>
+                        {{ if .MemoryPoint }}<span class="cell-memory" title="记忆点（仅管理员可见）：{{ .MemoryPoint }}">记忆点：{{ .MemoryPoint }}</span>{{ end }}
                         <span class="cell-sub" title="{{ ptr .Summary }}">{{ ptr .Summary }}</span>
                       </span>
                     </div>
@@ -390,7 +391,7 @@
                   <b>AI 补料使用说明</b>
                   <ul>
                     <li>先勾选表格中的链接：只补勾选的这些，“条数”设置会被忽略。</li>
-                    <li>未勾选时按“范围”补料：仅未补料 = 只处理缺摘要/标签的链接；全部 = 覆盖已有摘要并追加标签。</li>
+                    <li>未勾选时按“范围”补料：仅未补料 = 只处理缺摘要/标签的链接（不含仅缺记忆点的链接）；全部 = 覆盖已有摘要并追加标签。记忆点草稿只填空、绝不覆盖已有记忆点。</li>
                     <li>“条数”是未勾选时的最多处理数量；补料中可点“取消”随时停止。</li>
                     <li>AI 按名称与链接指向内容生成摘要和 2–4 个标准短标签；模型在“LLM 设置”中配置。</li>
                   </ul>
@@ -1293,6 +1294,8 @@
             <textarea id="lfRemark" rows="3" placeholder="可换行"></textarea>
             <label>AI 摘要（对应导入模板第 13 列，可留空）</label>
             <textarea id="lfSummary" rows="2" placeholder="一句话摘要"></textarea>
+            <label>记忆点/内部备注（仅管理员可见，前台不显示；可在管理端搜索，≤500 字）</label>
+            <textarea id="lfMemoryPoint" rows="2" maxlength="500" placeholder="一句话记忆提示，如：查 X 时用这个"></textarea>
             <div class="check-history" id="checkHistory" style="display:none">
               <div class="check-history-head"><span>检查历史</span><span class="hint" id="checkHistoryMeta"></span></div>
               <div id="checkHistoryList"></div>

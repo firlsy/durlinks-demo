@@ -259,6 +259,16 @@ func (d *DB) migrate() error {
 	}
 	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_Links_ClickCount" ON "Links" ("ClickCount")`)
 
+	// Memory point / internal note (E round): a one-line admin-only
+	// takeaway merged with the internal-notes field. Never shown on the
+	// public page and never matched by public keyword search (store.go
+	// only ORs it in for the admin query). No index: keyword search is a
+	// LIKE scan either way, and an index here would have to live after
+	// this ALTER anyway (the IX_Links_IsStarred lesson).
+	if !d.columnExists("Links", "MemoryPoint") {
+		d.execIgnore(`ALTER TABLE "Links" ADD COLUMN "MemoryPoint" TEXT NOT NULL DEFAULT ''`)
+	}
+
 	// Site-wide library hiding: IsSiteHidden is the master switch above the
 	// web/client channel switches. A hidden library (and its links) vanishes
 	// from every surface except the manage-libraries dialog; data is kept and

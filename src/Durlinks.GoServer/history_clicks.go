@@ -148,6 +148,22 @@ func (d *DB) verifyBRoundTables(logf func(string, ...any)) {
 	}
 }
 
+// verifyMemoryPointColumn checks at startup (after migrate) that the
+// E-round Links.MemoryPoint column really exists. migrate() adds it
+// best-effort (execIgnore logs and continues), but unlike the B-round
+// tables the column is hard-referenced by the link list query, insert
+// and edit pre-read — a failed ALTER would otherwise surface only as
+// every link surface erroring. A missing column is a loud log warning,
+// never a refused start (same stance as verifyBRoundTables).
+func (d *DB) verifyMemoryPointColumn(logf func(string, ...any)) {
+	if logf == nil {
+		logf = log.Printf
+	}
+	if !d.columnExists("Links", "MemoryPoint") {
+		logf("⚠️ 警告：Links.MemoryPoint 列缺失（记忆点迁移未成功）：链接列表/新建/编辑/导入将报错，服务继续启动，请检查数据库迁移与权限")
+	}
+}
+
 // truncateRunesPlain cuts s to at most max runes without trimming or an
 // ellipsis (unlike truncateRunes, which is display-oriented).
 func truncateRunesPlain(s string, max int) string {

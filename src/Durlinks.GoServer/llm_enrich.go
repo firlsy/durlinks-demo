@@ -20,6 +20,11 @@ import (
 type enrichResult struct {
 	Tags    []string
 	Summary string
+	// MemoryPoint is the AI draft of the admin-only one-line memory hint
+	// (Links.MemoryPoint, JSON memoryPoint): when the admin would reach
+	// for this link, not what it is. A draft only — applyEnrich fills it
+	// solely into an empty column and never overwrites a human's text.
+	MemoryPoint string
 }
 
 // Model-output caps for enrichment. The prompt asks for at most 4 short
@@ -31,11 +36,18 @@ type enrichResult struct {
 const (
 	maxEnrichTags     = 4
 	maxEnrichTagRunes = 50
+	// maxMemoryPointDraftRunes caps an AI memory-point draft well below
+	// the column cap (linkCapMemoryPoint): the prompt asks for one line
+	// of at most 40 chars, so a 200-char model answer is not a memory
+	// point. Human edits may still use the full column.
+	maxMemoryPointDraftRunes = 100
 )
 
 // clampEnrichResult is the single exit gate for enrichResult values:
-// tags are trimmed, EqualFold-deduped, length- and count-capped, and the
-// summary is trimmed and capped at linkCapSummary. enrichOne,
+// tags are trimmed, EqualFold-deduped, length- and count-capped, the
+// summary is trimmed and capped at linkCapSummary, and the memory-point
+// draft is cleaned against the summary (enrichOne additionally cleans it
+// against the title, which this gate does not know). enrichOne,
 // githubFallbackResult and applyEnrich all pass through it, so no caller
 // can write an unclamped result.
 func clampEnrichResult(r enrichResult) enrichResult {
@@ -46,7 +58,42 @@ func clampEnrichResult(r enrichResult) enrichResult {
 	// Truncation can make two distinct tags identical; dedupe again.
 	r.Tags = dedupeFoldStrings(tags, maxEnrichTags)
 	r.Summary = clampRunes(strings.TrimSpace(r.Summary), linkCapSummary)
+	r.MemoryPoint = cleanMemoryPointDraft(r.MemoryPoint, "", r.Summary)
 	return r
+}
+
+// cleanMemoryPointDraft is the exit gate for an AI memory-point draft,
+// shared by enrichment and recognition: whitespace is collapsed to one
+// line, the text is capped at maxMemoryPointDraftRunes runes, and a draft that
+// merely echoes the title or the summary — or that describes a
+// security-verification / download thank-you page instead of the link —
+// is dropped entirely. A memory point that repeats what the row already
+// says is worse than none: the admin reads it to recall when to use the
+// link. Human-written memory points never pass through here; the task
+// clamp bounds their length only.
+func cleanMemoryPointDraft(draft, title, summary string) string {
+	s := clampRunes(strings.Join(strings.Fields(draft), " "), maxMemoryPointDraftRunes)
+	if s == "" {
+		return ""
+	}
+	if looksLikeVerificationText(s) || looksLikeInterstitialText(s, false) {
+		return ""
+	}
+	if echoOf(s, title) || echoOf(s, summary) {
+		return ""
+	}
+	return s
+}
+
+// echoOf reports whether draft merely repeats other: EqualFold after
+// trimming whitespace and one trailing sentence mark, so a summary copied
+// back with a 。 appended still counts as an echo.
+func echoOf(draft, other string) bool {
+	normalize := func(s string) string {
+		return strings.TrimRight(strings.Join(strings.Fields(s), " "), "。.!！?？")
+	}
+	o := normalize(other)
+	return o != "" && strings.EqualFold(normalize(draft), o)
 }
 
 // enrichOne generates tags and a summary for a single link.
@@ -54,8 +101,8 @@ func (a *App) enrichOne(ctx context.Context, cfg *LlmConfig, title, linkURL, rem
 	// GitHub repos carry an author-written About; fetch it before prompting so the
 	// summary describes what the project does instead of guessing from the title.
 	about := a.githubAboutFor(ctx, linkURL)
-	schema := `{"tags":["标签1","标签2","标签3"],"summary":"一句话摘要"}`
-	prompt := "请依据【名称】和【链接指向的实际内容】为这条下载链接生成标签与摘要。\n" +
+	schema := `{"tags":["标签1","标签2","标签3"],"summary":"一句话摘要","memoryPoint":"一句话记忆点"}`
+	prompt := "请依据【名称】和【链接指向的实际内容】为这条下载链接生成标签、摘要与记忆点。\n" +
 		"标签规则：\n" +
 		"1. 最多4个短标签，只描述资源本身：项目/发行版名（yt-dlp、AlmaLinux、Windows、Chrome）、大版本（AlmaLinux 10，禁止单独写 10）、架构（x86_64、aarch64）、语言或资源类型（GitHub 项目、开源项目、DVD ISO、QCOW2）。\n" +
 		"2. 不要输出公司名、基金会、社区、项目组、域名、镜像站名、状态词（稳定/最新/待验证/有效/归档）、孤立数字或泛词（下载、镜像、官网、Linux发行版）。\n" +
@@ -65,6 +112,7 @@ func (a *App) enrichOne(ctx context.Context, cfg *LlmConfig, title, linkURL, rem
 		"6. 标签之间不要互相包含，同类只保留最具体的一个。\n" +
 		"7. GitHub 仓库的主题（topics）与主要语言可作为标签候选，但仍受上面两条标签规则约束。\n" +
 		"摘要：不超过40字，说明这是什么资源，尽量包含项目名、版本、架构或镜像类型中可确认的信息。\n" +
+		"记忆点：面向管理员的一句话记忆提示，不超过40字，说明什么时候会用到这条链接（如「适合查 X 时用」「装机/排障时先看这个」），不要复述名称或摘要；信息不足以判断用途时留空字符串。\n" +
 		"只输出 JSON：" + schema + "\n" +
 		githubAboutContext(about) +
 		"\n名称：" + title + "\n链接：" + linkURL + "\n备注：" + remark
@@ -80,8 +128,9 @@ func (a *App) enrichOne(ctx context.Context, cfg *LlmConfig, title, linkURL, rem
 		return enrichResult{}, err
 	}
 	var parsed struct {
-		Tags    []string `json:"tags"`
-		Summary string   `json:"summary"`
+		Tags        []string `json:"tags"`
+		Summary     string   `json:"summary"`
+		MemoryPoint string   `json:"memoryPoint"`
 	}
 	if err := json.Unmarshal([]byte(extractJSONBlock(text)), &parsed); err != nil {
 		if about != nil {
@@ -91,18 +140,25 @@ func (a *App) enrichOne(ctx context.Context, cfg *LlmConfig, title, linkURL, rem
 		return enrichResult{}, fmt.Errorf("解析模型输出失败: %w", err)
 	}
 	result := enrichResult{
-		Tags:    normalizeTags(parsed.Tags, maxEnrichTags),
-		Summary: strings.TrimSpace(parsed.Summary),
+		Tags:        normalizeTags(parsed.Tags, maxEnrichTags),
+		Summary:     strings.TrimSpace(parsed.Summary),
+		MemoryPoint: parsed.MemoryPoint,
 	}
 	// "优先把 About 写进摘要": reject refusals / empty output and fall back to
 	// the repository description verbatim.
 	if about != nil && about.Description != "" && (result.Summary == "" || weakSummary(result.Summary)) {
 		result.Summary = githubAboutSummary(about)
 	}
+	// Clean the draft against the final title/summary pair (the summary may
+	// just have been replaced by the About): an echo of either is dropped.
+	result.MemoryPoint = cleanMemoryPointDraft(result.MemoryPoint, title, result.Summary)
 	return clampEnrichResult(result), nil
 }
 
-// githubFallbackResult builds tags and a summary purely from repository metadata.
+// githubFallbackResult builds tags and a summary purely from repository
+// metadata. MemoryPoint stays empty: repository metadata says what the
+// project is, not when the admin would reach for it — inventing a memory
+// hint from the About would just echo the summary.
 func githubFallbackResult(about *githubAbout) enrichResult {
 	if about == nil {
 		return enrichResult{}
@@ -134,14 +190,27 @@ func (a *App) defaultLLMConfig() (*LlmConfig, error) {
 // overwriteSummary controls whether an existing summary is overwritten: true for
 // user-initiated single enrichment and batch mode "all"; batch mode "missing" must
 // pass false, otherwise user-written summaries would be silently overwritten (data loss).
+// The memory point ignores overwriteSummary: the AI draft only ever fills an
+// empty column, in every mode — a human's memory hint is personal shorthand
+// the model cannot improve on, and single enrichment must not clobber it.
 func (a *App) applyEnrich(linkID int, r enrichResult, overwriteSummary bool) error {
+	_, err := a.applyEnrichReport(linkID, r, overwriteSummary)
+	return err
+}
+
+// applyEnrichReport is applyEnrich plus whether the memory-point draft
+// actually landed (the column was empty). The single-link handler
+// reports the draft back only when it was filled: echoing a draft that
+// lost to an existing human note would read as "written" when it was
+// discarded.
+func (a *App) applyEnrichReport(linkID int, r enrichResult, overwriteSummary bool) (memoryFilled bool, err error) {
 	// Defense in depth: enrichOne already clamps, but applyEnrich is the
 	// write gate, so an unclamped result from any future caller is still
 	// bounded here (tags count/length, summary at linkCapSummary).
 	r = clampEnrichResult(r)
 	tx, err := a.db.sql.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	// Global lock order (Links, LinkTags, then dictionary): the tag
@@ -149,7 +218,7 @@ func (a *App) applyEnrich(linkID int, r enrichResult, overwriteSummary bool) err
 	// locks a concurrent category write could deadlock against this
 	// transaction on PostgreSQL.
 	if err := a.lockLinkWriteOrder(tx); err != nil {
-		return err
+		return false, err
 	}
 
 	// A pending-review submission (SubmissionState=1) is not an enrichable
@@ -164,7 +233,7 @@ func (a *App) applyEnrich(linkID int, r enrichResult, overwriteSummary bool) err
 	}
 	var eligibleID int
 	if err := tx.QueryRow(a.db.Rebind(eligibleQuery), linkID).Scan(&eligibleID); err != nil {
-		return err // sql.ErrNoRows when deleted/pending/gone
+		return false, err // sql.ErrNoRows when deleted/pending/gone
 	}
 
 	if r.Summary != "" {
@@ -174,7 +243,20 @@ func (a *App) applyEnrich(linkID int, r enrichResult, overwriteSummary bool) err
 			summarySQL = `UPDATE "Links" SET "Summary" = ? WHERE "Id" = ? AND COALESCE("Summary",'') = '' AND "IsDeleted" = ` + a.db.False() + ` AND "SubmissionState" <> 1`
 		}
 		if _, err := tx.Exec(a.db.Rebind(summarySQL), r.Summary, linkID); err != nil {
-			return err
+			return false, err
+		}
+	}
+	if r.MemoryPoint != "" {
+		// Fill-only, pinned in the WHERE clause (not a read-then-write):
+		// a human edit landing concurrently either wins the row lock first
+		// (this UPDATE then matches nothing) or overwrites afterwards.
+		memorySQL := `UPDATE "Links" SET "MemoryPoint" = ? WHERE "Id" = ? AND COALESCE("MemoryPoint",'') = '' AND "IsDeleted" = ` + a.db.False() + ` AND "SubmissionState" <> 1`
+		res, err := tx.Exec(a.db.Rebind(memorySQL), r.MemoryPoint, linkID)
+		if err != nil {
+			return false, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			memoryFilled = true
 		}
 	}
 	// Query existing linked tags first to avoid duplicate inserts hitting the composite primary key.
@@ -185,7 +267,7 @@ func (a *App) applyEnrich(linkID int, r enrichResult, overwriteSummary bool) err
 	seenNames := newFoldSet(0)
 	rows, err := tx.Query(a.db.Rebind(`SELECT tg."Name" FROM "LinkTags" lt JOIN "Tags" tg ON tg."Id"=lt."TagId" WHERE lt."LinkId" = ?`), linkID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for rows.Next() {
 		var n string
@@ -195,7 +277,7 @@ func (a *App) applyEnrich(linkID int, r enrichResult, overwriteSummary bool) err
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return err
+		return false, err
 	}
 	rows.Close()
 
@@ -209,7 +291,7 @@ func (a *App) applyEnrich(linkID int, r enrichResult, overwriteSummary bool) err
 			continue
 		}
 		if _, existing, err := findFoldEntry(tx, "Tags", name, 0); err != nil {
-			return err
+			return false, err
 		} else if existing != "" {
 			name = existing
 		} else if !seenNames.has(name) {
@@ -221,25 +303,41 @@ func (a *App) applyEnrich(linkID int, r enrichResult, overwriteSummary bool) err
 		names = append(names, name)
 	}
 	if err := a.insertDictEntriesSorted(tx, missing); err != nil {
-		return err
+		return false, err
 	}
 	for _, name := range names {
 		var tagID int
 		if err := tx.QueryRow(a.db.Rebind(`SELECT "Id" FROM "Tags" WHERE "Name" = ?`), name).Scan(&tagID); err == sql.ErrNoRows {
 			if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "Tags" ("Name") VALUES (?) ON CONFLICT ("Name") DO NOTHING`), name); err != nil {
-				return err
+				return false, err
 			}
 			if err := tx.QueryRow(a.db.Rebind(`SELECT "Id" FROM "Tags" WHERE "Name" = ?`), name).Scan(&tagID); err != nil {
-				return err
+				return false, err
 			}
 		} else if err != nil {
-			return err
+			return false, err
 		}
 		if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "LinkTags" ("LinkId","TagId") VALUES (?,?) ON CONFLICT ("LinkId","TagId") DO NOTHING`), linkID, tagID); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return memoryFilled, nil
+}
+
+// enrichResponse is the single-enrich response shape. memoryPoint is
+// the draft only when it actually filled the empty column; when a
+// human note already existed the draft was discarded and the field
+// stays empty, so neither the UI nor an API caller mistakes it for a
+// written value.
+func enrichResponse(result enrichResult, memoryFilled bool) map[string]any {
+	memoryPoint := ""
+	if memoryFilled {
+		memoryPoint = result.MemoryPoint
+	}
+	return map[string]any{"tags": result.Tags, "summary": result.Summary, "memoryPoint": memoryPoint}
 }
 
 // handleEnrich POST /api/admin/ai/enrich/{id}
@@ -273,11 +371,12 @@ func (a *App) handleEnrich(w http.ResponseWriter, r *http.Request) {
 		// GitHub links still have a usable source without any LLM: the repo About.
 		if about := a.githubAboutFor(r.Context(), linkURL); about != nil {
 			result := githubFallbackResult(about)
-			if err := a.applyEnrich(id, result, true); err != nil {
+			filled, err := a.applyEnrichReport(id, result, true)
+			if err != nil {
 				writeInternalErr(w, err)
 				return
 			}
-			writeOK(w, map[string]any{"tags": result.Tags, "summary": result.Summary})
+			writeOK(w, enrichResponse(result, filled))
 			return
 		}
 		writeErr(w, http.StatusBadRequest, "尚未配置可用的 LLM，请先到「LLM 设置」填写接口与密钥")
@@ -289,11 +388,12 @@ func (a *App) handleEnrich(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, "AI 补料失败："+err.Error())
 		return
 	}
-	if err := a.applyEnrich(id, result, true); err != nil {
+	filled, err := a.applyEnrichReport(id, result, true)
+	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
-	writeOK(w, map[string]any{"tags": result.Tags, "summary": result.Summary})
+	writeOK(w, enrichResponse(result, filled))
 }
 
 // ======================= Batch enrichment (background task) =======================
@@ -560,7 +660,7 @@ func (a *App) runBatchEnrich(ctx context.Context, cfg *LlmConfig, mode string, l
 					s.Processed++
 					if aerr != nil {
 						s.Failed++
-					} else if res.Summary == "" && len(res.Tags) == 0 {
+					} else if res.Summary == "" && len(res.Tags) == 0 && res.MemoryPoint == "" {
 						s.Skipped++
 					} else {
 						s.Succeeded++

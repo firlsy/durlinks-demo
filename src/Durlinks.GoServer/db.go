@@ -127,6 +127,9 @@ func (d *DB) Init(logf func(string, ...any)) error {
 	// they really exist and warn loudly if not (never refuse to start:
 	// history/audit/daily-click writes all degrade gracefully).
 	d.verifyBRoundTables(logf)
+	// Same best-effort-migration guard for the E-round column, which
+	// core link queries hard-reference (see verifyMemoryPointColumn).
+	d.verifyMemoryPointColumn(logf)
 	if err := d.seed(logf); err != nil {
 		return err
 	}

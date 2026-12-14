@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
 	_ "embed"
 	"errors"
@@ -78,6 +79,21 @@ const (
 var xlsxImportColumns = []string{
 	"序号", "链接形式", "分类", "名称", "链接", "附属链接", "提取码",
 	"网盘过期时间", "平台", "版本", "备注", "AI摘要", "标签", "添加时间",
+	// 记忆点 (E round): the admin-only memory point / internal note.
+	// The import template and the data-package links.xlsx carry it as
+	// the last column; older sheets without it import with an empty
+	// note, and the ordinary Excel export deliberately omits it.
+	"记忆点",
+}
+
+// xlsxImportColumnAliases maps accepted header spellings to the
+// canonical import column. The memory point is labelled
+// 「记忆点/内部备注」 in the admin editor, so a sheet headed that way
+// (or just 「内部备注」) must land in the same field instead of being
+// silently dropped as an unknown column.
+var xlsxImportColumnAliases = map[string]string{
+	"记忆点/内部备注": "记忆点",
+	"内部备注":     "记忆点",
 }
 
 // errImportCancelled aborts a streaming parse when the background job was
@@ -208,6 +224,9 @@ func parseXlsxLinksMode(r io.Reader, warnings *[]string, cancelled func() bool, 
 			seenNames = map[string]bool{}
 			for i, v := range cols {
 				name := trimCell(v)
+				if canonical, ok := xlsxImportColumnAliases[name]; ok {
+					name = canonical
+				}
 				for _, known := range xlsxImportColumns {
 					if strings.EqualFold(name, known) && !seenNames[known] {
 						header[i] = known
@@ -279,6 +298,11 @@ type parsedLink struct {
 	Version     *string
 	Remark      *string
 	Summary     *string
+	// MemoryPoint is the admin-only memory point / internal note
+	// (E round, cap linkCapMemoryPoint). Pointer like Remark/Summary:
+	// nil = the producer carried no note (old template, bookmark/OPML,
+	// AI JSON without the field), which imports as the empty note.
+	MemoryPoint *string
 	CreatedAt   time.Time
 	URLs        []string
 	SubLinks    []struct {
@@ -662,6 +686,10 @@ func validateParsedLink(l *parsedLink, rowNo int) error {
 	if err := over("备注", ptrStr(l.Remark), linkCapRemark); err != nil {
 		return err
 	}
+	l.MemoryPoint = trimMemoryPointPtr(l.MemoryPoint)
+	if err := over("记忆点", ptrStr(l.MemoryPoint), linkCapMemoryPoint); err != nil {
+		return err
+	}
 	if err := over("版本", ptrStr(l.Version), linkCapVersion); err != nil {
 		return err
 	}
@@ -711,6 +739,7 @@ func mapXlsxRow(cells xlsxRow, rowNo, sortOrder int, warnings *[]string) (*parse
 		Version:     strPtrOrNil(get("版本")),
 		Remark:      strPtrOrNil(get("备注")),
 		Summary:     strPtrOrNil(get("AI摘要")),
+		MemoryPoint: strPtrOrNil(get("记忆点")),
 	}
 	if raw := get("序号"); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil {
@@ -1076,7 +1105,8 @@ func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, 
 				id, err = a.insertLink(tx, &Link{
 					SortOrder: pl.SortOrder, LinkType: pl.LinkType, GroupName: pl.GroupName, Title: pl.Title,
 					URL: pl.URL, ExtractCode: pl.ExtractCode, ExpireAt: pl.ExpireAt, Platform: pl.Platform,
-					Version: pl.Version, Remark: pl.Remark, Summary: pl.Summary, ImportSource: source,
+					Version: pl.Version, Remark: pl.Remark, Summary: pl.Summary,
+					MemoryPoint: ptrStr(pl.MemoryPoint), ImportSource: source,
 					LibraryID: &libraryID, CreatedAt: created,
 				})
 				if err != nil {
@@ -1248,7 +1278,8 @@ func replaceLinkItemFromParsed(existingID int, existingTitle string, pl *parsedL
 		ExistingID: existingID, ExistingTitle: existingTitle,
 		URL: pl.URL, Title: pl.Title, LinkType: pl.LinkType, GroupName: pl.GroupName,
 		Platform: pl.Platform, Version: pl.Version, ExtractCode: pl.ExtractCode,
-		ExpireAt: pl.ExpireAt, Remark: pl.Remark, Summary: pl.Summary, Tags: pl.Tags,
+		ExpireAt: pl.ExpireAt, Remark: pl.Remark, Summary: pl.Summary,
+		MemoryPoint: pl.MemoryPoint, Tags: pl.Tags,
 	}
 	for _, s := range pl.SubLinks {
 		item.SubLinks = append(item.SubLinks, SubLinkDto{URL: s.URL, Title: s.Title})
@@ -1272,6 +1303,7 @@ func replaceSkipReason(item ReplaceLinkItem) string {
 		{"标题", &title, linkCapTitle},
 		{"摘要", item.Summary, linkCapSummary},
 		{"备注", item.Remark, linkCapRemark},
+		{"记忆点", item.MemoryPoint, linkCapMemoryPoint},
 		{"链接形式", &item.LinkType, linkCapLinkType},
 		{"版本", item.Version, linkCapVersion},
 		{"提取码", item.ExtractCode, linkCapExtractCode},
@@ -1379,7 +1411,12 @@ func (a *App) handleReplaceHiddenLinks(w http.ResponseWriter, r *http.Request) {
 			LinkType: canon.linkType, GroupName: canon.groupName, Title: title, URL: urlText,
 			ExtractCode: item.ExtractCode, ExpireAt: item.ExpireAt, Platform: platform,
 			Version: item.Version, Remark: item.Remark, Summary: item.Summary,
-			Tags: item.Tags, SubLinks: item.SubLinks,
+			// Memory point: a candidate without a note (nil — bookmark/
+			// OPML/AI-JSON sources carry none) preserves the old row's
+			// personal note; only an explicit value overwrites it and
+			// an explicit empty string clears it (replaceLinkRow).
+			MemoryPoint: item.MemoryPoint,
+			Tags:        item.Tags, SubLinks: item.SubLinks,
 		})
 		if err != nil {
 			tx.Rollback()
@@ -1419,26 +1456,136 @@ func (a *App) handleReplaceHiddenLinks(w http.ResponseWriter, r *http.Request) {
 
 // handleImportTemplate GET /api/admin/import/template
 // A same-named template on disk takes priority (easy to swap in a custom template); otherwise fall back to the embedded one.
+// Either way the served sheet carries a 「记忆点」 column (E round):
+// the embedded template predates the field and a custom template may
+// too, so the column is appended at download time instead of
+// regenerating the binary asset. A template that already has the
+// column (or its 「记忆点/内部备注」 alias) is served unchanged, and
+// any failure to rewrite falls back to the original bytes — a
+// template without the column still imports, just with empty notes.
 func (a *App) handleImportTemplate(w http.ResponseWriter, r *http.Request) {
+	blob := importTemplateXLSX
 	candidates := []string{
 		filepath.Join(a.baseDir, "templates", "导入模板.xlsx"),
 		filepath.Join(a.baseDir, "templates", "import-template.xlsx"),
 	}
 	for _, p := range candidates {
 		if fileExists(p) {
-			w.Header().Set("Content-Type", xlsxContentType)
-			w.Header().Set("Content-Disposition", xlsxAttachment)
-			http.ServeFile(w, r, p)
-			return
+			if data, err := os.ReadFile(p); err == nil {
+				blob = data
+			} else {
+				// The admin placed a custom template there; silently
+				// serving the embedded one instead would hand back a
+				// different file than they expect — say so in the log.
+				a.logf("读取自定义导入模板 %s 失败（%v），改发内置模板", p, err)
+			}
+			break
 		}
+	}
+	if withMemory, err := withMemoryPointTemplateColumn(blob); err == nil {
+		blob = withMemory
+	} else {
+		a.logf("导入模板追加记忆点列失败（%v），按原模板下发", err)
 	}
 	w.Header().Set("Content-Type", xlsxContentType)
 	w.Header().Set("Content-Disposition", xlsxAttachment)
-	w.Header().Set("Content-Length", strconv.Itoa(len(importTemplateXLSX)))
+	w.Header().Set("Content-Length", strconv.Itoa(len(blob)))
 	w.Header().Set("Cache-Control", "no-store")
-	if _, err := w.Write(importTemplateXLSX); err != nil {
+	if _, err := w.Write(blob); err != nil {
 		return
 	}
+}
+
+// withMemoryPointTemplateColumn appends a 「记忆点」 header to the
+// template's import sheet (the first sheet whose name contains
+// 导入, else the first sheet — the same choice parseXlsxLinksMode
+// makes) when no memory-point column is present yet, and documents
+// the column on a 说明 sheet when the template has one. The header
+// goes after the last non-empty header cell so existing column
+// positions never shift.
+func withMemoryPointTemplateColumn(blob []byte) ([]byte, error) {
+	f, err := excelize.OpenReader(bytes.NewReader(blob))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	sheets := f.GetSheetList()
+	if len(sheets) == 0 {
+		return nil, fmt.Errorf("Excel 中没有工作表")
+	}
+	sheet := sheets[0]
+	for _, s := range sheets {
+		if strings.Contains(s, "导入") {
+			sheet = s
+			break
+		}
+	}
+	rows, err := f.Rows(sheet)
+	if err != nil {
+		return nil, err
+	}
+	var header []string
+	if rows.Next() {
+		header, err = rows.Columns()
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+	}
+	rows.Close()
+	last := -1
+	for i, v := range header {
+		name := trimCell(v)
+		if name == "" {
+			continue
+		}
+		last = i
+		if name == "记忆点" || xlsxImportColumnAliases[name] == "记忆点" {
+			return blob, nil // already carries the column
+		}
+	}
+	col := last + 2 // 1-based column after the last header cell
+	cell, err := excelize.CoordinatesToCellName(col, 1)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.SetCellValue(sheet, cell, "记忆点"); err != nil {
+		return nil, err
+	}
+	if colName, err := excelize.ColumnNumberToName(col); err == nil {
+		_ = f.SetColWidth(sheet, colName, colName, 30)
+	}
+	// Document the column on the 说明 sheet when present (best
+	// effort: the header above is the functional part).
+	for _, s := range sheets {
+		if !strings.Contains(s, "说明") {
+			continue
+		}
+		docRows, err := f.GetRows(s)
+		if err != nil {
+			break
+		}
+		documented := false
+		for _, row := range docRows {
+			if len(row) > 0 && trimCell(row[0]) == "记忆点" {
+				documented = true
+				break
+			}
+		}
+		if !documented {
+			next := len(docRows) + 1
+			_ = f.SetCellValue(s, "A"+strconv.Itoa(next), "记忆点")
+			_ = f.SetCellValue(s, "B"+strconv.Itoa(next), "选填")
+			_ = f.SetCellValue(s, "C"+strconv.Itoa(next),
+				"仅管理员可见的一句话记忆提示/内部备注（≤500字），前台不显示、可在管理端搜索；普通 Excel 导出不含此列，整站数据包包含")
+		}
+		break
+	}
+	buf, err := f.WriteToBuffer()
+	if err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func readUpload(w http.ResponseWriter, r *http.Request, maxBytes int64) (multipart.File, *multipart.FileHeader, error) {
@@ -1772,7 +1919,23 @@ func (a *App) collectLinks(limit int, libraryID *int, excludePending bool) ([]Li
 }
 
 // buildLinksXLSX builds an xlsx with the same structure as the import template (14 columns, re-importable).
+// The admin-only memory point is deliberately NOT a column here:
+// this builder backs the ordinary Excel export, which must never
+// carry internal notes out of the console. Only the data package
+// (whole-site backup) uses buildLinksXLSXWithMemoryPoint.
 func (a *App) buildLinksXLSX(items []LinkDto) ([]byte, error) {
+	return a.buildLinksXLSXMode(items, false)
+}
+
+// buildLinksXLSXWithMemoryPoint is buildLinksXLSX plus a trailing
+// 「记忆点」 column (15 columns), for the data-package export: a
+// restore must bring the admin notes back, so the package sheet
+// carries them and its README warns against sharing the package.
+func (a *App) buildLinksXLSXWithMemoryPoint(items []LinkDto) ([]byte, error) {
+	return a.buildLinksXLSXMode(items, true)
+}
+
+func (a *App) buildLinksXLSXMode(items []LinkDto, includeMemoryPoint bool) ([]byte, error) {
 	f := excelize.NewFile()
 	sheet := "链接"
 	idx, _ := f.NewSheet(sheet)
@@ -1780,6 +1943,9 @@ func (a *App) buildLinksXLSX(items []LinkDto) ([]byte, error) {
 	// excelize.NewFile ships with an empty Sheet1 by default; without deleting it, users see an empty sheet first
 	_ = f.DeleteSheet("Sheet1")
 	headers := []string{"序号", "链接形式", "分类", "名称", "链接", "附属链接", "提取码", "网盘过期时间", "平台", "版本", "备注", "AI摘要", "标签", "添加时间"}
+	if includeMemoryPoint {
+		headers = append(headers, "记忆点")
+	}
 	for i, h := range headers {
 		cell, _ := excelize.CoordinatesToCellName(i+1, 1)
 		_ = f.SetCellValue(sheet, cell, h)
@@ -1793,6 +1959,9 @@ func (a *App) buildLinksXLSX(items []LinkDto) ([]byte, error) {
 		values := []any{it.SortOrder, it.LinkType, it.GroupName, it.Title, it.URL, strings.Join(subs, "\n"),
 			ptrStr(it.ExtractCode), ptrStr(it.ExpireAt), ptrStr(it.Platform), ptrStr(it.Version),
 			ptrStr(it.Remark), ptrStr(it.Summary), strings.Join(it.Tags, ";"), it.CreatedAt}
+		if includeMemoryPoint {
+			values = append(values, it.MemoryPoint)
+		}
 		for c, v := range values {
 			cell, _ := excelize.CoordinatesToCellName(c+1, row)
 			_ = f.SetCellValue(sheet, cell, excelSafe(v))

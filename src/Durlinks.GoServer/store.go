@@ -130,9 +130,30 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (join, where string, args 
 		// sub-links (LinkSubLinks Url + Title): a visitor searching for a
 		// command or address that only appears in a sub-link must find the
 		// link (e.g. "irm" inside "irm https://get.activated.win | iex").
-		conds = append(conds, fmt.Sprintf(`(l."Title" %s ? ESCAPE '\' OR l."Url" %s ? ESCAPE '\' OR l."GroupName" %s ? ESCAPE '\' OR COALESCE(l."Summary",'') %s ? ESCAPE '\' OR COALESCE(l."Platform",'') %s ? ESCAPE '\' OR EXISTS (SELECT 1 FROM "LinkUrls" lu WHERE lu."LinkId" = l."Id" AND lu."Url" %s ? ESCAPE '\') OR EXISTS (SELECT 1 FROM "LinkSubLinks" sl WHERE sl."LinkId" = l."Id" AND (sl."Url" %s ? ESCAPE '\' OR COALESCE(sl."Title",'') %s ? ESCAPE '\')))`,
-			like, like, like, like, like, like, like, like))
-		args = append(args, kw, kw, kw, kw, kw, kw, kw, kw)
+		parts := []string{
+			fmt.Sprintf(`l."Title" %s ? ESCAPE '\'`, like),
+			fmt.Sprintf(`l."Url" %s ? ESCAPE '\'`, like),
+			fmt.Sprintf(`l."GroupName" %s ? ESCAPE '\'`, like),
+			fmt.Sprintf(`COALESCE(l."Summary",'') %s ? ESCAPE '\'`, like),
+			fmt.Sprintf(`COALESCE(l."Platform",'') %s ? ESCAPE '\'`, like),
+			fmt.Sprintf(`EXISTS (SELECT 1 FROM "LinkUrls" lu WHERE lu."LinkId" = l."Id" AND lu."Url" %s ? ESCAPE '\')`, like),
+			fmt.Sprintf(`EXISTS (SELECT 1 FROM "LinkSubLinks" sl WHERE sl."LinkId" = l."Id" AND (sl."Url" %s ? ESCAPE '\' OR COALESCE(sl."Title",'') %s ? ESCAPE '\'))`, like, like),
+		}
+		if !public {
+			// MemoryPoint is the admin-only internal note (E round):
+			// the admin keyword search matches it, the public search
+			// must never hit it — otherwise a visitor could probe the
+			// note's contents word by word through result counts.
+			parts = append(parts, fmt.Sprintf(`COALESCE(l."MemoryPoint",'') %s ? ESCAPE '\'`, like))
+		}
+		cond := "(" + strings.Join(parts, " OR ") + ")"
+		conds = append(conds, cond)
+		// One kw per placeholder in the fragment just built (the
+		// sub-link EXISTS carries two), so the admin-only extra
+		// fragment above can never desync the argument count.
+		for range strings.Count(cond, "?") {
+			args = append(args, kw)
+		}
 	}
 
 	// Groups: prefer multi-values, fall back to single; comma-wrapped for atomic matching
@@ -304,7 +325,7 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckSource",
 		l."CheckFailStreak", l."AutoHiddenAt", l."SubmissionState",
 		COALESCE(l."IconUrl", ''), l."IsStarred", l."StarredAt", l."ClickCount", l."LastClickedAt",
-		COALESCE(l."PendingTags", '')` + base +
+		COALESCE(l."PendingTags", ''), COALESCE(l."MemoryPoint", '')` + base +
 		orderBy + ` LIMIT ? OFFSET ?`)
 	rows, err := d.sql.Query(listSQL, append(append(args, orderArgs...), q.PageSize, offset)...)
 	if err != nil {
@@ -337,13 +358,14 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 			clickCount                         int
 			lastClickedAt                      any
 			pendingTagJSON                     string
+			memoryPoint                        string
 		)
 		if err := rows.Scan(&it.ID, &sortOrder, &it.LinkType, &it.GroupName, &it.Title, &it.URL,
 			&extract, &expire, &platform, &version, &remark, &summary,
 			&createdAt, &importSource, &isHidden, &isDeleted, &libraryID, &libraryName, &libVisible,
 			&checkStatus, &checkHTTP, &checkError, &checkLatency, &checkedAt, &checkSource,
 			&checkFailStreak, &autoHiddenAt, &subState, &it.IconURL, &isStarred, &starredAt,
-			&clickCount, &lastClickedAt, &pendingTagJSON); err != nil {
+			&clickCount, &lastClickedAt, &pendingTagJSON, &memoryPoint); err != nil {
 			return nil, err
 		}
 		it.SubmissionState = subState
@@ -405,6 +427,9 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 			// Click totals are admin-only too: the public hot tab ranks by
 			// them server-side but never shows counts (3A), and
 			// LastClickedAt is visitor activity timing.
+			// MemoryPoint is admin-only (E round): the public DTO
+			// keeps the zero value "" however the row is filled.
+			it.MemoryPoint = memoryPoint
 			it.ClickCount = clickCount
 			if t := scanTime(lastClickedAt); !t.IsZero() {
 				s := isoTime(t)

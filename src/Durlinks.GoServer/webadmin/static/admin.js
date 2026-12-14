@@ -639,8 +639,20 @@
   window.enrichOne = function (id) {
     flash('AI 补料中…');
     api('/api/admin/ai/enrich/' + id, 'POST').then(function (r) {
-      if (r.ok) reloadSoon('补料完成：' + ((r.data.tags || []).join('、') || '无标签'));
-      else flash(r.data.message || '补料失败', true);
+      if (!r.ok) { flash(r.data.message || '补料失败', true); return; }
+      // memoryPoint comes back only when the AI draft actually filled
+      // the empty column (an existing human note is never overwritten);
+      // backfill the open editor for this link so it shows immediately.
+      var filled = '';
+      if (r.data.memoryPoint) {
+        filled = '，记忆点已填';
+        var lfId = document.getElementById('lfId');
+        var lfMemory = document.getElementById('lfMemoryPoint');
+        if (lfId && lfMemory && Number(lfId.value || 0) === id && !lfMemory.value.trim()) {
+          lfMemory.value = r.data.memoryPoint;
+        }
+      }
+      reloadSoon('补料完成：' + ((r.data.tags || []).join('、') || '无标签') + filled);
     });
   };
   window.exportLinks = function () {
@@ -1520,9 +1532,9 @@
     opt = opt || {};
     // All text columns use auto-growing textareas: long titles, many tags and multi-line sub links wrap directly,
     // instead of being squeezed into a horizontal scrollbar like an input.
-    function ta(cls, ph, title, val) {
+    function ta(cls, ph, title, val, attrs) {
       return '<textarea class="' + cls + ' d-auto" rows="1" placeholder="' + ph + '" title="' + title + '"' +
-        ' autocomplete="off" spellcheck="false">' + esc(val || '') + '</textarea>';
+        (attrs || '') + ' autocomplete="off" spellcheck="false">' + esc(val || '') + '</textarea>';
     }
     // Group/platform/tags/link type: dropdown chip controls whose values go back to
     // the in-row hidden input (saveLink still reads by class name). Link form is
@@ -1554,6 +1566,12 @@
         ta('d-sub', '多个用换行或逗号分隔', '附属链接（导入模板第 10 列）', opt.subLinks) +
         '<span class="draft-net-label">AI 摘要</span>' +
         ta('d-summary', '一句话摘要，可留空', 'AI摘要（导入模板第 13 列）', opt.summary) + '</div>' +
+      // Memory point (E round): admin-only note, its own full-width row
+      // so the draft columns above keep their widths. Shared by 新建链接
+      // and the recognition-task preview (AI draft lands in opt).
+      '<div class="draft-memory"><span class="draft-spacer"></span>' +
+        '<span class="draft-net-label">记忆点</span>' +
+        ta('d-memory', '仅管理员可见的一句话记忆提示/内部备注，可留空（≤500 字）', '记忆点/内部备注（仅管理员可见，前台不显示）', opt.memoryPoint, ' maxlength="500"') + '</div>' +
       '<div class="draft-netdisk" style="display:none"><span class="draft-spacer"></span>' +
         '<span class="draft-net-label">网盘提取码</span><input class="d-extract" name="draft-extract" placeholder="提取码" title="提取码（导入模板第 6 列）" value="' + esc(opt.extractCode || '') + '"' + AF + '>' +
         '<span class="draft-net-label">网盘过期时间</span><input class="d-expire" name="draft-expire" placeholder="2026-12-31" title="网盘过期时间（导入模板第 7 列）" value="' + esc(opt.expireAt || '') + '"' + AF + '></div>' +
@@ -1614,7 +1632,7 @@
       platform: v('.d-platform'), tags: v('.d-tags').split(/[,;，；]/).map(function (s) { return s.trim(); }).filter(Boolean),
       version: v('.d-version'), remark: v('.d-remark'), extractCode: v('.d-extract'), expireAt: v('.d-expire'),
       subLinks: v('.d-sub').split(/[\n,;，；]+/).map(function (s) { return s.trim(); }).filter(Boolean).join(','),
-      summary: v('.d-summary')
+      summary: v('.d-summary'), memoryPoint: v('.d-memory')
     };
     var body = document.getElementById('linkDraftsBody');
     body.insertAdjacentHTML('beforeend', draftRowHTML(opt));
@@ -1718,6 +1736,7 @@
         if (multis.tags) multis.tags.set((l.tags || []).join(',')); else document.getElementById('lfTags').value = (l.tags || []).join(',');
         document.getElementById('lfRemark').value = l.remark || '';
         document.getElementById('lfSummary').value = l.summary || '';
+        document.getElementById('lfMemoryPoint').value = l.memoryPoint || '';
         document.getElementById('lfSubLinks').value = (l.subLinks || []).map(function (s) { return s.url; }).join('\n');
         document.getElementById('lfMsg').style.display = 'none';
         toggleNetdiskRow();
@@ -1749,6 +1768,11 @@
         ask('替换自动隐藏链接', (r.data.message || '该链接已被自动隐藏') + '\n\n确定用新内容替换它吗？旧链接的检测记录将被清空，链接恢复可见。', 'confirm', '', function () {
           var retry = {};
           for (var k in item) retry[k] = item[k];
+          // A blank memory point in the create form means "not
+          // provided", not "clear it": omit the field on replace so
+          // the old row's personal note survives (backend nil =
+          // preserve; clearing is done from the edit form).
+          if (!String(retry.memoryPoint || '').trim()) delete retry.memoryPoint;
           retry.replaceId = r.data.existingId;
           api('/api/admin/links', 'POST', retry).then(resolve);
         }, function () {
@@ -1773,6 +1797,7 @@
       version: (document.getElementById('lfVersion').value || '').trim(),
       remark: (document.getElementById('lfRemark').value || '').trim(),
       summary: (document.getElementById('lfSummary').value || '').trim(),
+      memoryPoint: (document.getElementById('lfMemoryPoint').value || '').trim(),
       subLinks: splitSubLinks(document.getElementById('lfSubLinks').value),
       tags: splitTags(document.getElementById('lfTags').value)
     };
@@ -1815,7 +1840,8 @@
         groupName: rv('.d-group') || '未分类',
         platform: rv('.d-platform'), version: rv('.d-version'), remark: rv('.d-remark'),
         extractCode: rv('.d-extract'), expireAt: rv('.d-expire'),
-        summary: rv('.d-summary'), subLinks: splitSubLinks(rv('.d-sub')),
+        summary: rv('.d-summary'), memoryPoint: rv('.d-memory'),
+        subLinks: splitSubLinks(rv('.d-sub')),
         tags: splitTags(rv('.d-tags'))
       });
     }
@@ -2575,6 +2601,7 @@
         linkType: it.linkType, title: it.title, url: it.url || it.rawText,
         groupName: it.groupName, platform: it.platform, tags: it.tags || [],
         version: it.version, remark: it.remark, summary: it.summary,
+        memoryPoint: it.memoryPoint,
         extractCode: it.extractCode, expireAt: it.expireAt,
         subLinks: (it.subLinks || []).join(',')
       });
@@ -2624,7 +2651,7 @@
         tags: splitTags(v('.d-tags')),
         version: v('.d-version'), remark: v('.d-remark'),
         extractCode: v('.d-extract'), expireAt: v('.d-expire'),
-        summary: v('.d-summary'),
+        summary: v('.d-summary'), memoryPoint: v('.d-memory'),
         subLinks: (v('.d-sub') || '').split(/[\n\r,;，；]+/).map(function (s) { return s.trim(); }).filter(Boolean),
         recognized: true
       });

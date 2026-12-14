@@ -144,6 +144,10 @@ func (a *App) softDeleteInChunks(ids []int, chunk int) (int, error) {
 }
 
 func (a *App) insertLink(tx *sql.Tx, l *Link) (int, error) {
+	// The memory point is stored trimmed on every insert path (create,
+	// import, copy, submission): a whitespace-only note would otherwise
+	// block the fill-only AI draft forever and skew the package stats.
+	l.MemoryPoint = strings.TrimSpace(l.MemoryPoint)
 	created := a.db.now()
 	if !l.CreatedAt.IsZero() {
 		if a.db.pg {
@@ -155,19 +159,19 @@ func (a *App) insertLink(tx *sql.Tx, l *Link) (int, error) {
 	if a.db.pg {
 		var id int
 		err := tx.QueryRow(a.db.Rebind(`INSERT INTO "Links"
-			("SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","CreatedAt","ImportSource","IsHidden","IsDeleted","SubmissionState","SubmissionId","LibraryId","PendingTags")
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING "Id"`),
+			("SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","CreatedAt","ImportSource","IsHidden","IsDeleted","SubmissionState","SubmissionId","LibraryId","PendingTags","MemoryPoint")
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING "Id"`),
 			l.SortOrder, l.LinkType, l.GroupName, l.Title, l.URL, nptr(l.ExtractCode), nptr(l.ExpireAt), nptr(l.Platform),
 			nptr(l.Version), nptr(l.Remark), nptr(l.Summary), created, int(l.ImportSource), a.db.BoolValue(l.IsHidden),
-			a.db.BoolValue(l.IsDeleted), l.SubmissionState, l.SubmissionID, l.LibraryID, l.PendingTags).Scan(&id)
+			a.db.BoolValue(l.IsDeleted), l.SubmissionState, l.SubmissionID, l.LibraryID, l.PendingTags, l.MemoryPoint).Scan(&id)
 		return id, err
 	}
 	res, err := tx.Exec(a.db.Rebind(`INSERT INTO "Links"
-		("SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","CreatedAt","ImportSource","IsHidden","IsDeleted","SubmissionState","SubmissionId","LibraryId","PendingTags")
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
+		("SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","CreatedAt","ImportSource","IsHidden","IsDeleted","SubmissionState","SubmissionId","LibraryId","PendingTags","MemoryPoint")
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
 		l.SortOrder, l.LinkType, l.GroupName, l.Title, l.URL, nptr(l.ExtractCode), nptr(l.ExpireAt), nptr(l.Platform),
 		nptr(l.Version), nptr(l.Remark), nptr(l.Summary), created, int(l.ImportSource),
-		a.db.BoolValue(l.IsHidden), a.db.BoolValue(l.IsDeleted), l.SubmissionState, l.SubmissionID, l.LibraryID, l.PendingTags)
+		a.db.BoolValue(l.IsHidden), a.db.BoolValue(l.IsDeleted), l.SubmissionState, l.SubmissionID, l.LibraryID, l.PendingTags, l.MemoryPoint)
 	if err != nil {
 		return 0, err
 	}
@@ -203,9 +207,15 @@ func (a *App) writeLinkDetails(tx *sql.Tx, id int, urlText string, tags []string
 type replaceLinkInput struct {
 	LinkType, GroupName, Title, URL                           string
 	ExtractCode, ExpireAt, Platform, Version, Remark, Summary *string
-	LibraryID                                                 *int
-	Tags                                                      []string
-	SubLinks                                                  []SubLinkDto
+	// MemoryPoint is the admin-only internal note. Unlike Remark it is
+	// a personal, non-regenerable note, so nil (the replacement carried
+	// no note — bookmark/OPML/AI-JSON import, a blank create form)
+	// PRESERVES the old value; only an explicit string overwrites it
+	// and an explicit empty string clears it.
+	MemoryPoint *string
+	LibraryID   *int
+	Tags        []string
+	SubLinks    []SubLinkDto
 }
 
 // replaceLinkRow overwrites one auto-hidden row in place (Phase 3 replace).
@@ -243,8 +253,8 @@ func (a *App) replaceLinkRow(tx *sql.Tx, id int, in replaceLinkInput) (string, e
 			in.Title = "(未命名)"
 		}
 	}
-	res, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "LinkType" = ?, "GroupName" = ?, "Title" = ?, "Url" = ?, "ExtractCode" = ?, "ExpireAt" = ?, "Platform" = ?, "Version" = ?, "Remark" = ?, "Summary" = ?, "LibraryId" = COALESCE(?, "LibraryId"), "IsHidden" = ?, "AutoHiddenAt" = NULL, "CheckStatus" = '', "CheckSource" = '', "CheckHttp" = 0, "CheckError" = '', "CheckLatency" = 0, "CheckedAt" = NULL, "CheckFailedAt" = NULL, "CheckFailStreak" = 0, "CheckAi" = '', "CheckAiAt" = NULL WHERE "Id" = ? AND `+a.db.siteVisibleLinkCond(`"Links"`)+` AND `+autoHiddenMatchSQL),
-		in.LinkType, in.GroupName, in.Title, in.URL, nptr(in.ExtractCode), nptr(in.ExpireAt), in.Platform, nptr(in.Version), nptr(in.Remark), nptr(in.Summary), in.LibraryID, a.db.BoolValue(false), id, firstURL, firstURL)
+	res, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "LinkType" = ?, "GroupName" = ?, "Title" = ?, "Url" = ?, "ExtractCode" = ?, "ExpireAt" = ?, "Platform" = ?, "Version" = ?, "Remark" = ?, "Summary" = ?, "MemoryPoint" = COALESCE(?, "MemoryPoint"), "LibraryId" = COALESCE(?, "LibraryId"), "IsHidden" = ?, "AutoHiddenAt" = NULL, "CheckStatus" = '', "CheckSource" = '', "CheckHttp" = 0, "CheckError" = '', "CheckLatency" = 0, "CheckedAt" = NULL, "CheckFailedAt" = NULL, "CheckFailStreak" = 0, "CheckAi" = '', "CheckAiAt" = NULL WHERE "Id" = ? AND `+a.db.siteVisibleLinkCond(`"Links"`)+` AND `+autoHiddenMatchSQL),
+		in.LinkType, in.GroupName, in.Title, in.URL, nptr(in.ExtractCode), nptr(in.ExpireAt), in.Platform, nptr(in.Version), nptr(in.Remark), nptr(in.Summary), nptr(trimMemoryPointPtr(in.MemoryPoint)), in.LibraryID, a.db.BoolValue(false), id, firstURL, firstURL)
 	if err != nil {
 		return "", err
 	}

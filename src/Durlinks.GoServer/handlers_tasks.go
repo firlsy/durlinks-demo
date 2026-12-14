@@ -53,14 +53,18 @@ type TaskPage struct {
 // TaskItem is one recognized row, aligned with the 新建链接 draft columns so the
 // frontend can reuse the draft editor verbatim.
 type TaskItem struct {
-	RawText     string   `json:"rawText"`
-	URL         string   `json:"url"`
-	Title       string   `json:"title"`
-	LinkType    string   `json:"linkType"`
-	GroupName   string   `json:"groupName"`
-	Platform    string   `json:"platform"`
-	Summary     string   `json:"summary"`
-	Tags        []string `json:"tags"`
+	RawText   string   `json:"rawText"`
+	URL       string   `json:"url"`
+	Title     string   `json:"title"`
+	LinkType  string   `json:"linkType"`
+	GroupName string   `json:"groupName"`
+	Platform  string   `json:"platform"`
+	Summary   string   `json:"summary"`
+	Tags      []string `json:"tags"`
+	// MemoryPoint is the admin-only memory hint: the recognition draft
+	// lands here for review/edit, and a manual edit wins over the draft
+	// (applyLinkInfo only fills an empty value).
+	MemoryPoint string   `json:"memoryPoint"`
 	Version     string   `json:"version"`
 	Remark      string   `json:"remark"`
 	ExtractCode string   `json:"extractCode"`
@@ -418,6 +422,11 @@ func clampTaskItemCaps(it *TaskItem, maxTags, tagRunes int) {
 	it.GroupName = clampMultiValueField(it.GroupName, maxImportGroupAtoms, linkCapGroup)
 	it.Platform = clampMultiValueField(it.Platform, maxImportPlatformAtoms, linkCapPlatform)
 	it.Summary = clampRunes(strings.TrimSpace(it.Summary), linkCapSummary)
+	// Length only, no echo guard: this clamp also bounds the admin's own
+	// edited draft, and a human may legitimately write a memory point
+	// that repeats the title. AI drafts are echo-guarded earlier, in
+	// clampLinkInfo / cleanMemoryPointDraft.
+	it.MemoryPoint = clampRunes(strings.TrimSpace(it.MemoryPoint), linkCapMemoryPoint)
 	it.Version = clampRunes(strings.TrimSpace(it.Version), linkCapVersion)
 	it.Remark = clampRunes(strings.TrimSpace(it.Remark), linkCapRemark)
 	it.ExtractCode = clampRunes(strings.TrimSpace(it.ExtractCode), linkCapExtractCode)
@@ -472,6 +481,11 @@ func applyLinkInfo(item *TaskItem, info linkInfo) {
 	}
 	if item.Summary == "" && info.Summary != "" {
 		item.Summary = info.Summary
+	}
+	// Manual edit wins: the draft only fills an empty memory point, the
+	// same non-overwrite rule applyEnrich uses for the stored column.
+	if item.MemoryPoint == "" && info.MemoryPoint != "" {
+		item.MemoryPoint = info.MemoryPoint
 	}
 	item.Reason = info.Reason
 	clampTaskItem(item)
@@ -1364,6 +1378,7 @@ func parsedLinkFromTaskItem(it TaskItem) *parsedLink {
 		Version:     strPtrOrNil(it.Version),
 		Remark:      strPtrOrNil(it.Remark),
 		Summary:     strPtrOrNil(it.Summary),
+		MemoryPoint: strPtrOrNil(it.MemoryPoint),
 	}
 	for _, line := range it.SubLinks {
 		line = strings.TrimSpace(line)

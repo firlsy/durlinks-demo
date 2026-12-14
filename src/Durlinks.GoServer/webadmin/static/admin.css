@@ -61,6 +61,18 @@ textarea.d-auto { resize:none; overflow:hidden; line-height:1.55; min-height:30p
 .draft-extra input, .draft-extra textarea { width:100%; padding:5px 7px; border:1px solid #e5e7eb; border-radius:6px; font-size:12px; box-sizing:border-box; font-family:inherit; }
 .draft-extra input:focus, .draft-extra textarea:focus { outline:none; border-color:#94a3b8; }
 .draft-net-label { font-size:11px; color:#6b7280; white-space:nowrap; }
+/* Draft third row: memory point / internal note (admin-only, full width) */
+.draft-memory { display:grid; margin-top:6px; gap:6px; align-items:start;
+  grid-template-columns:26px max-content minmax(0,1fr); }
+.draft-memory textarea { width:100%; padding:5px 7px; border:1px solid #e5e7eb; border-radius:6px; font-size:12px; box-sizing:border-box; font-family:inherit; }
+.draft-memory textarea:focus { outline:none; border-color:#94a3b8; }
+.modal-body .link-draft .draft-memory textarea { padding: 5px 7px; font-size: 12px; line-height: 1.55; border-radius: 6px; }
+/* Publish list: memory point small line under the title (admin-only) */
+.console .grid .cell-memory {
+  display: block; max-width: 280px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11px; color: #b45309;
+}
 .modal.wide { max-width: 1320px; }
 
 /* ============ Login page ============ */

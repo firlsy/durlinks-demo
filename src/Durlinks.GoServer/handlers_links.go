@@ -234,6 +234,7 @@ const (
 	linkCapTitle       = 200  // whole title
 	linkCapSummary     = 2000 // whole summary
 	linkCapRemark      = 2000 // whole remark
+	linkCapMemoryPoint = 500  // whole memory point / internal note (admin-only)
 	linkCapGroup       = 200  // admin: whole field; submit/import: each atom
 	linkCapPlatform    = 200  // admin: whole field; submit/import: each atom
 	linkCapLinkType    = 200  // whole link type (single value)
@@ -304,6 +305,7 @@ func (a *App) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	dto.MemoryPoint = trimMemoryPointPtr(dto.MemoryPoint)
 	if strings.TrimSpace(dto.Title) == "" && strings.TrimSpace(dto.URL) == "" {
 		writeErr(w, http.StatusBadRequest, "标题和链接至少填一项")
 		return
@@ -318,6 +320,7 @@ func (a *App) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 		{"标题", &dto.Title, linkCapTitle},
 		{"摘要", dto.Summary, linkCapSummary},
 		{"备注", dto.Remark, linkCapRemark},
+		{"记忆点/内部备注", dto.MemoryPoint, linkCapMemoryPoint},
 		{"链接形式", dto.LinkType, linkCapLinkType},
 		{"版本", dto.Version, linkCapVersion},
 		{"提取码", dto.ExtractCode, linkCapExtractCode},
@@ -461,7 +464,7 @@ func (a *App) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 		icon, err := a.replaceLinkRow(tx, *dto.ReplaceID, replaceLinkInput{
 			LinkType: linkType, GroupName: groupName, Title: title, URL: urlText,
 			ExtractCode: dto.ExtractCode, ExpireAt: dto.ExpireAt, Platform: platform,
-			Version: dto.Version, Remark: dto.Remark, Summary: dto.Summary,
+			Version: dto.Version, Remark: dto.Remark, Summary: dto.Summary, MemoryPoint: dto.MemoryPoint,
 			LibraryID: libID, Tags: dto.Tags, SubLinks: dto.SubLinks,
 		})
 		if err != nil {
@@ -479,7 +482,7 @@ func (a *App) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 		newID, err = a.insertLink(tx, &Link{
 			SortOrder: maxSort + 1, LinkType: linkType, GroupName: groupName, Title: title, URL: urlText,
 			ExtractCode: dto.ExtractCode, ExpireAt: dto.ExpireAt, Platform: platform, Version: dto.Version,
-			Remark: dto.Remark, Summary: dto.Summary, ImportSource: ImportManual, LibraryID: libID,
+			Remark: dto.Remark, Summary: dto.Summary, MemoryPoint: ptrStr(dto.MemoryPoint), ImportSource: ImportManual, LibraryID: libID,
 		})
 		if err != nil {
 			writeInternalErr(w, err)
@@ -534,6 +537,9 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Trim before the cap check, the audit change comparison and the
+	// UPDATE, so all three see the value that will actually be stored.
+	dto.MemoryPoint = trimMemoryPointPtr(dto.MemoryPoint)
 	if dto.URL != nil && len(strings.TrimSpace(*dto.URL)) > linkCapURLBytes {
 		writeErr(w, http.StatusBadRequest, "链接过长")
 		return
@@ -542,6 +548,7 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 		{"标题", dto.Title, linkCapTitle},
 		{"摘要", dto.Summary, linkCapSummary},
 		{"备注", dto.Remark, linkCapRemark},
+		{"记忆点/内部备注", dto.MemoryPoint, linkCapMemoryPoint},
 		{"链接形式", dto.LinkType, linkCapLinkType},
 		{"版本", dto.Version, linkCapVersion},
 		{"提取码", dto.ExtractCode, linkCapExtractCode},
@@ -692,13 +699,13 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, r *http.Request, id int, dto
 	// only — values are compared here and never written to the audit log).
 	var storedURL, storedIcon sql.NullString
 	var storedTitle, storedLinkType, storedGroup, storedPlatform sql.NullString
-	var storedVersion, storedExtract, storedExpire, storedRemark, storedSummary sql.NullString
+	var storedVersion, storedExtract, storedExpire, storedRemark, storedSummary, storedMemoryPoint sql.NullString
 	var storedHiddenRaw any
 	var storedAutoHiddenRaw any
 	var storedSubState int
 	var storedLibID sql.NullInt64
 	storedQuery := `SELECT "Url", COALESCE("IconUrl", ''), "AutoHiddenAt", "SubmissionState", "LibraryId",
-		"Title", "LinkType", "GroupName", "Platform", "Version", "ExtractCode", "ExpireAt", "Remark", "Summary", "IsHidden"
+		"Title", "LinkType", "GroupName", "Platform", "Version", "ExtractCode", "ExpireAt", "Remark", "Summary", "MemoryPoint", "IsHidden"
 		FROM "Links" WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False()
 	if a.db.pg {
 		storedQuery += ` FOR UPDATE`
@@ -706,7 +713,7 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, r *http.Request, id int, dto
 	if err := tx.QueryRow(a.db.Rebind(storedQuery), id).
 		Scan(&storedURL, &storedIcon, &storedAutoHiddenRaw, &storedSubState, &storedLibID,
 			&storedTitle, &storedLinkType, &storedGroup, &storedPlatform, &storedVersion,
-			&storedExtract, &storedExpire, &storedRemark, &storedSummary, &storedHiddenRaw); err != nil {
+			&storedExtract, &storedExpire, &storedRemark, &storedSummary, &storedMemoryPoint, &storedHiddenRaw); err != nil {
 		if err == sql.ErrNoRows {
 			// Deleted concurrently (or never existed): 404, not 500.
 			writeErr(w, http.StatusNotFound, "链接不存在")
@@ -806,6 +813,11 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, r *http.Request, id int, dto
 	if dto.Summary != nil {
 		markChanged("摘要", *dto.Summary != storedSummary.String)
 	}
+	if dto.MemoryPoint != nil {
+		// Field name only, like every other entry: the note itself
+		// never lands in the audit log.
+		markChanged("记忆点", *dto.MemoryPoint != storedMemoryPoint.String)
+	}
 	if dto.IsHidden != nil {
 		markChanged("隐藏状态", *dto.IsHidden != scanBool(storedHiddenRaw))
 	}
@@ -855,6 +867,9 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, r *http.Request, id int, dto
 	}
 	if dto.Summary != nil {
 		add("Summary", *dto.Summary)
+	}
+	if dto.MemoryPoint != nil {
+		add("MemoryPoint", *dto.MemoryPoint)
 	}
 	if dto.IsHidden != nil {
 		add("IsHidden", a.db.BoolValue(*dto.IsHidden))
@@ -976,7 +991,7 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, r *http.Request, id int, dto
 		a.refreshLinkIcon(id, finalURL)
 	}
 	changedNames := []string{}
-	for _, name := range []string{"发布库", "标题", "URL", "链接形式", "分组", "平台", "版本", "提取码", "有效期", "备注", "摘要", "标签", "附属链接", "隐藏状态"} {
+	for _, name := range []string{"发布库", "标题", "URL", "链接形式", "分组", "平台", "版本", "提取码", "有效期", "备注", "摘要", "记忆点", "标签", "附属链接", "隐藏状态"} {
 		if changedSet[name] {
 			changedNames = append(changedNames, name)
 		}
@@ -1143,7 +1158,7 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 	var skippedPending, skippedSiteHidden int
 	_ = tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" = 1 AND "Id" IN (`+placeholders(len(req.IDs))+`)`), intsToArgs(req.IDs)...).Scan(&skippedPending)
 	_ = tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND NOT `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (`+placeholders(len(req.IDs))+`)`), intsToArgs(req.IDs)...).Scan(&skippedSiteHidden)
-	rows, err := tx.Query(a.db.Rebind(`SELECT "Id","SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","ImportSource","IsHidden","IsDeleted"
+	rows, err := tx.Query(a.db.Rebind(`SELECT "Id","SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","MemoryPoint","ImportSource","IsHidden","IsDeleted"
 		FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (`+placeholders(len(req.IDs))+`)`), intsToArgs(req.IDs)...)
 	if err != nil {
 		writeInternalErr(w, err)
@@ -1159,7 +1174,7 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 			isHidden, isDeleted                any
 		)
 		if err := rows.Scan(&l.ID, &l.SortOrder, &l.LinkType, &l.GroupName, &l.Title, &l.URL,
-			&extract, &expire, &platform, &version, &remark, &summary, &importSource, &isHidden, &isDeleted); err != nil {
+			&extract, &expire, &platform, &version, &remark, &summary, &l.MemoryPoint, &importSource, &isHidden, &isDeleted); err != nil {
 			rows.Close()
 			writeInternalErr(w, err)
 			return
@@ -1277,6 +1292,7 @@ func (a *App) handleImportLinks(w http.ResponseWriter, r *http.Request) {
 			SortOrder: i + 1, LinkType: nz(item.LinkType, "普通网址"), GroupName: nz(item.GroupName, "未分类"),
 			Title: title, URL: urlText, URLs: splitLines(urlText),
 			Platform: strPtrOrNil(item.Platform), Summary: strPtrOrNil(item.Summary), Tags: item.Tags,
+			MemoryPoint: strPtrOrNil(item.MemoryPoint),
 		})
 	}
 	report := a.importParsedLinksReport(parsed, *libID, ImportAI, nil, nil)
@@ -1477,6 +1493,18 @@ func placeholders(n int) string {
 	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
 }
 
+// trimMemoryPointPtr returns a trimmed copy of a memory-point pointer
+// (nil stays nil): every write entry point (create, update, replace,
+// import) stores the note trimmed, so a whitespace-only value can
+// never land as a zombie that blocks the fill-only AI draft.
+func trimMemoryPointPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	s := strings.TrimSpace(*p)
+	return &s
+}
+
 func ptrStr(p *string) string {
 	if p == nil {
 		return ""
@@ -1485,7 +1513,8 @@ func ptrStr(p *string) string {
 }
 
 func strPtrOrNil(s string) *string {
-	if strings.TrimSpace(s) == "" {
+	s = strings.TrimSpace(s)
+	if s == "" {
 		return nil
 	}
 	return &s
