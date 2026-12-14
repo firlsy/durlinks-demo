@@ -95,6 +95,75 @@ func looksLikeVerificationText(s string) bool {
 	return false
 }
 
+// downloadInterstitialPhrases mark a download-trigger page ("Thanks for
+// downloading…"): the click starts a file download and the page itself says
+// nothing about what the file is. Feeding it to the model produces rows
+// titled "Thanks for downloading" with no platform or type — the URL's own
+// path and parameters (dv=win, build=stable) carry the real information, so
+// recognition must infer from the URL instead. Phrases are deliberately
+// specific: a normal product page titled "Download Visual Studio Code" is
+// real content and must not match. Like the verification phrases, they are
+// layered: strong phrases match anywhere, weak ones only in the short
+// fields — a download-manager product page whose description mentions
+// 正在下载 is real content, not a thank-you page.
+var downloadInterstitialStrong = []string{
+	"thanks for downloading", "thank you for downloading",
+	"下载即将开始", "download will begin", "download will start",
+	"if your download", "如果下载没有", "若下载未",
+}
+
+var downloadInterstitialWeak = []string{
+	"感谢下载", "谢谢下载", "正在为您下载", "正在下载", "下载马上开始",
+	"your download",
+}
+
+// isDownloadInterstitial reports a download-trigger page rather than content
+// about the link. Callers drop such pages and let the model infer from the
+// URL itself, the same way verification pages are dropped.
+func (m *pageMeta) isDownloadInterstitial() bool {
+	if m == nil {
+		return false
+	}
+	short := strings.ToLower(m.Title + " " + m.SiteName + " " + m.Heading)
+	all := short + " " + strings.ToLower(m.Description)
+	for _, p := range downloadInterstitialStrong {
+		if strings.Contains(all, p) {
+			return true
+		}
+	}
+	for _, p := range downloadInterstitialWeak {
+		if strings.Contains(short, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// looksLikeInterstitialText reports model output that echoes a download
+// thank-you page; such wording must never reach a stored row. Titles are
+// short, so both phrase sets apply; summaries only get the strong set — a
+// real summary may legitimately mention 正在下载.
+func looksLikeInterstitialText(s string, summary bool) bool {
+	if s == "" {
+		return false
+	}
+	l := strings.ToLower(s)
+	for _, p := range downloadInterstitialStrong {
+		if strings.Contains(l, p) {
+			return true
+		}
+	}
+	if summary {
+		return false
+	}
+	for _, p := range downloadInterstitialWeak {
+		if strings.Contains(l, p) {
+			return true
+		}
+	}
+	return false
+}
+
 var (
 	pageTitleRe    = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 	pageMetaTagRe  = regexp.MustCompile(`(?is)<meta\s+[^>]*>`)

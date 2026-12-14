@@ -75,7 +75,7 @@ func (a *App) handleRunIconBackfill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "未知的补图标范围")
 		return
 	}
-	targets, err := a.iconCandidates(req.IDs, scope, req.Limit)
+	targets, err := a.iconCandidates(req.IDs, scope, req.Limit, true)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return

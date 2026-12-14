@@ -3,7 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>DurLinks · 管理登录</title>
+<title>DurLinks-demo · 管理登录</title>
+<link rel="icon" href="/console/assets/favicon.ico" type="image/x-icon" sizes="16x16 32x32 48x48 64x64">
+<link rel="icon" type="image/png" sizes="32x32" href="/console/assets/favicon-32x32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/console/assets/favicon-16x16.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/console/assets/apple-touch-icon.png">
+<link rel="manifest" href="/console/assets/site.webmanifest">
+<meta name="theme-color" content="#102542">
 <style>
   :root { color-scheme: light;
     --ink-900:#101828; --ink-700:#344054; --ink-600:#475467; --ink-500:#667085; --ink-400:#98a2b3; --ink-300:#c4cddb;
@@ -37,9 +43,9 @@
   .brand-logo {
     width: 36px; height: 36px; border-radius: 11px;
     display: grid; place-items: center;
-    background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.22);
-    font-size: 13px; font-weight: 800; letter-spacing: .5px;
+    background: #fdf5de; border: 1px solid rgba(255,255,255,.22); overflow: hidden;
   }
+  .brand-logo img { width: 32px; height: 32px; object-fit: contain; display: block; }
   .brand-name { font-size: 14px; font-weight: 700; }
   .brand-sub { font-size: 10.5px; letter-spacing: .4px; color: rgba(255,255,255,.55); margin-top: 1px; }
 
@@ -130,9 +136,9 @@
 <div class="login-body">
   <section class="login-brand">
     <div class="brand">
-      <div class="brand-logo">DL</div>
+      <div class="brand-logo"><img src="/console/assets/logo.png" alt="" width="32" height="32"></div>
       <div>
-        <div class="brand-name">durlinks</div>
+        <div class="brand-name">DurLinks-demo</div>
         <div class="brand-sub">链接仓库 · 管理控制台</div>
       </div>
     </div>
@@ -147,7 +153,7 @@
       </div>
     </div>
 
-    <div class="login-foot">DurLinks · Go 版管理控制台</div>
+    <div class="login-foot">DurLinks-demo · Go 版管理控制台</div>
   </section>
 
   <section class="login-pane">
@@ -234,6 +240,31 @@
       });
     }).then(function (res) {
       if (res.ok) {
+        // MFA account: the password step passed, but no session is issued
+        // yet — store the challenge and jump to the new /mfa page for the
+        // 6-digit code.
+        if (res.data && res.data.mfaRequired) {
+          if (!res.data.mfaToken) {
+            btn.disabled = false;
+            document.getElementById('captcha').value = '';
+            loadCaptcha();
+            show('两步验证信息缺失，请重新登录');
+            return;
+          }
+          var stored = true;
+          try {
+            sessionStorage.setItem('mfaToken', res.data.mfaToken);
+            sessionStorage.setItem('mfaUsername', username);
+          } catch (e) { stored = false; }
+          if (!stored) {
+            btn.disabled = false;
+            show('浏览器存储不可用，无法继续两步验证');
+            return;
+          }
+          show('账密验证通过，正在进入两步验证…', true);
+          location.replace('/mfa');
+          return;
+        }
         // Page navigation relies on the HttpOnly cookie; console fetch calls use Bearer, so the token must be stored in localStorage
         try { if (res.data && res.data.token) localStorage.setItem('durlinks_token', res.data.token); } catch (e) {}
         show('登录成功，正在进入…', true);

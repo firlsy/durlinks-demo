@@ -548,11 +548,18 @@ type iconTarget struct {
 // iconCandidates picks the rows a run will resolve. Rows that already carry an
 // icon are skipped, so pressing 补图标 twice only retries the misses; among the
 // misses, the least recently attempted come first.
-func (a *App) iconCandidates(ids []int, scope string, limit int) ([]iconTarget, error) {
+// excludeHidden distinguishes a fresh manual backfill (true: no new
+// processing for site-hidden libraries) from the import tail (false: the
+// import already started, so its icon resolution finishes even if the
+// library was hidden mid-import — 2B).
+func (a *App) iconCandidates(ids []int, scope string, limit int, excludeHidden bool) ([]iconTarget, error) {
 	if limit <= 0 || limit > iconMaxPerRun {
 		limit = iconMaxPerRun
 	}
 	condition := `"IsDeleted" = ` + a.db.False() + ` AND COALESCE("IconUrl", '') = ''`
+	if excludeHidden {
+		condition += ` AND ` + a.db.siteVisibleLinkCond(`"Links"`)
+	}
 	args := []any{}
 	order := fmt.Sprintf(` ORDER BY CASE WHEN "IconAt" IS NULL THEN 0 ELSE 1 END, "IconAt", "SortOrder" LIMIT %d`, limit)
 	if scope == "selected" {
@@ -593,21 +600,74 @@ func (a *App) startIconRun(targets []iconTarget, scope string) bool {
 	return true
 }
 
+// iconPending holds icon targets queued while a run is in progress (P2-3):
+// imports flush every 500 rows while a run takes a while, so without a
+// queue every batch after the first was silently dropped. Queued targets
+// are drained by the finishing run, one iconMaxPerRun batch at a time.
+// iconPendingIDs dedups by link id, so the same row is never queued twice.
+var (
+	iconPendingMu  sync.Mutex
+	iconPending    []iconTarget
+	iconPendingIDs = map[int]bool{}
+)
+
+func iconPendingLen() int {
+	iconPendingMu.Lock()
+	defer iconPendingMu.Unlock()
+	return len(iconPending)
+}
+
+func enqueueIcons(targets []iconTarget) {
+	iconPendingMu.Lock()
+	defer iconPendingMu.Unlock()
+	for _, t := range targets {
+		if iconPendingIDs[t.ID] {
+			continue
+		}
+		iconPendingIDs[t.ID] = true
+		iconPending = append(iconPending, t)
+	}
+}
+
+func dequeueIcons(limit int) []iconTarget {
+	iconPendingMu.Lock()
+	defer iconPendingMu.Unlock()
+	if len(iconPending) == 0 {
+		return nil
+	}
+	n := min(len(iconPending), limit)
+	out := iconPending[:n]
+	iconPending = append([]iconTarget(nil), iconPending[n:]...)
+	for _, t := range out {
+		delete(iconPendingIDs, t.ID)
+	}
+	return out
+}
+
 // startIconsForIDs resolves icons for freshly imported rows, right after the import
 // commits. It is asynchronous like the manual backfill, so the import response is
-// not delayed; when a run is already in progress the rows simply keep the
-// placeholder until 补图标 picks them up.
+// not delayed; when a run is already in progress the rows queue up instead of
+// being dropped (P2-3, L8), and the finishing run drains the queue. The
+// candidate list is resolved in iconMaxPerRun chunks (M2): a 500-row flush
+// must not lose its tail to the per-run cap.
 func (a *App) startIconsForIDs(ids []int) {
 	if len(ids) == 0 {
 		return
 	}
-	targets, err := a.iconCandidates(ids, "selected", iconMaxPerRun)
-	if err != nil {
-		a.logf("导入后补图标跳过：%v", err)
-		return
-	}
-	if len(targets) == 0 || !a.startIconRun(targets, "import") {
-		return
+	for start := 0; start < len(ids); start += iconMaxPerRun {
+		end := min(start+iconMaxPerRun, len(ids))
+		targets, err := a.iconCandidates(ids[start:end], "selected", iconMaxPerRun, false)
+		if err != nil {
+			a.logf("导入后补图标跳过：%v", err)
+			continue
+		}
+		if len(targets) == 0 {
+			continue
+		}
+		if !a.startIconRun(targets, "import") {
+			enqueueIcons(targets)
+			a.logf("补图标任务进行中，%d 条已排队", len(targets))
+		}
 	}
 }
 
@@ -661,6 +721,24 @@ func (a *App) runIconJob(targets []iconTarget, scope string) {
 		s.FinishedAt = &now
 	})
 	a.logf("补图标任务结束 scope=%s：%s", scope, message)
+	// Drain the queue (P2-3): imports enqueue while a run is in progress;
+	// the finishing run starts the next batch. If starting fails (a manual
+	// run grabbed the slot in between), the targets go back in the queue.
+	if next := dequeueIcons(iconMaxPerRun); len(next) > 0 {
+		// Queued targets are import tails that already started: drain
+		// without re-screening for site-hidden (2B), only dropping rows
+		// deleted or icon-resolved in the meantime.
+		ids := make([]int, 0, len(next))
+		for _, t := range next {
+			ids = append(ids, t.ID)
+		}
+		fresh, err := a.iconCandidates(ids, "selected", iconMaxPerRun, false)
+		if err != nil {
+			a.logf("排队补图标复筛失败：%v", err)
+		} else if len(fresh) > 0 && !a.startIconRun(fresh, "import") {
+			enqueueIcons(fresh)
+		}
+	}
 }
 
 // ---------- Lookup ----------
@@ -682,7 +760,7 @@ func (a *App) linkIconsByIDs(ids []int) ([]iconLookupDto, error) {
 	if len(ids) > iconLookupMax {
 		ids = ids[:iconLookupMax]
 	}
-	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id", COALESCE("IconUrl", '') FROM "Links" WHERE "Id" IN (`+placeholders(len(ids))+`)`), intsToArgs(ids)...)
+	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id", COALESCE("IconUrl", '') FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (`+placeholders(len(ids))+`)`), intsToArgs(ids)...)
 	if err != nil {
 		return nil, err
 	}

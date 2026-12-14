@@ -5,30 +5,31 @@
 {{ define "linksTableHead" }}
   {{ if .WithCheck }}
               <colgroup>
-                <col style="width:30px"><col><col style="width:124px"><col style="width:50px">
+                {{ if .WithSelect }}<col style="width:30px">{{ end }}<col style="width:260px"><col><col style="width:50px">
                 <col style="width:56px"><col style="width:76px"><col style="width:68px">
                 <col style="width:62px"><col style="width:56px"><col style="width:72px">
-                <col style="width:162px">
+                <col style="width:56px"><col style="width:270px">
               </colgroup>
   {{ else }}
               <colgroup>
-                <col style="width:30px"><col style="width:190px"><col style="width:150px"><col style="width:54px">
+                {{ if .WithSelect }}<col style="width:30px">{{ end }}<col style="width:170px"><col><col style="width:54px">
                 <col style="width:62px"><col style="width:84px"><col style="width:78px">
-                <col style="width:52px"><col style="width:56px"><col style="width:152px">
+                <col style="width:52px"><col style="width:56px"><col style="width:56px"><col style="width:270px">
               </colgroup>
   {{ end }}
               <thead><tr>
-                <th title="全选/取消全选当前列表"><input type="checkbox" id="checkAll"></th>
+                {{ if .WithSelect }}<th title="全选/取消全选当前列表"><input type="checkbox" id="checkAll"></th>{{ end }}
                 <th>名称</th><th>链接</th><th>形式</th><th>分组</th>
-                <th>平台</th><th>发布库</th><th>来源</th><th>状态</th>{{ if .WithCheck }}<th>检测</th>{{ end }}<th>操作</th>
+                <th>平台</th><th>发布库</th><th>来源</th><th>状态</th>{{ if .WithCheck }}<th>检测</th>{{ end }}<th title="前台主链接累计点击">点击</th><th>操作</th>
               </tr></thead>
 {{ end }}
 
 {{ define "linkRows" }}
   {{ $withCheck := .WithCheck }}
+  {{ $withSelect := .WithSelect }}
   {{ range .Links }}
-                <tr data-link-id="{{ .ID }}"{{ if dead .CheckStatus }} class="row-dead" title="检测未通过：该链接可能已失效"{{ end }}>
-                  <td><input type="checkbox" class="row-check" value="{{ .ID }}"></td>
+                <tr data-link-id="{{ .ID }}"{{ if .AutoHiddenAt }} class="row-dead row-autohidden" title="连续 3 次检测失效，已自动隐藏；服务端检测有效即可恢复"{{ else if dead .CheckStatus }} class="row-dead" title="检测未通过：该链接可能已失效"{{ end }}>
+                  {{ if $withSelect }}<td><input type="checkbox" class="row-check" value="{{ .ID }}"></td>{{ end }}
                   <td>
                     <div class="cell-main">
                       {{ template "linkIconBadge" . }}
@@ -38,20 +39,24 @@
                       </span>
                     </div>
                   </td>
-                  <td><a class="url-cell" href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .URL }}">{{ .URL }}</a></td>
+                  <td><button type="button" class="url-cell" data-url="{{ .URL }}" onclick="copyLink(this)" title="点击复制链接：{{ .URL }}">{{ .URL }}</button></td>
                   <td>{{ .LinkType }}</td>
                   <td><span class="multi-cell" title="{{ .GroupName }}">{{ .GroupName }}</span></td>
                   <td><span class="multi-cell" title="{{ ptr .Platform }}">{{ ptr .Platform }}</span></td>
                   <td><span class="multi-cell" title="{{ ptr .LibraryName }}">{{ ptr .LibraryName }}</span></td>
                   <td><span class="badge {{ if isAI .ImportSource }}ai{{ else if isSub .ImportSource }}sub{{ else }}manual{{ end }}">{{ if isAI .ImportSource }}AI{{ else if isSub .ImportSource }}投稿{{ else }}人工{{ end }}</span></td>
-                  <td>{{ if .IsHidden }}已隐藏{{ else }}可见{{ end }}</td>
+                  <td>{{ if eq .SubmissionState 1 }}待审核{{ else if .AutoHiddenAt }}自动隐藏{{ else if .IsHidden }}已隐藏{{ else if not .LibraryID }}无发布库{{ else if not .LibraryVisible }}库不可见{{ else }}可见{{ end }}</td>
                   {{ if $withCheck }}<td class="publish-check-cell"><span class="badge {{ if .CheckStatus }}check-{{ .CheckStatus }}{{ else }}check-none{{ end }}" title="{{ .CheckError }}">{{ .CheckStatusLabel }}</span></td>{{ end }}
+                  <td{{ if .LastClickedAt }} title="最近点击 {{ ptr .LastClickedAt }}"{{ end }}>{{ .ClickCount }}</td>
                   <td class="row-actions">
+                    <div class="row-actions-in">
                     {{ if $withCheck }}<button onclick="runCheckOne({{ .ID }},this)" title="检测这条链接是否有效">检测</button>{{ end }}
                     <button onclick="openLinkEdit({{ .ID }})">编辑</button>
-                    <button onclick="setHidden({{ .ID }},{{ if .IsHidden }}false{{ else }}true{{ end }})">{{ if .IsHidden }}显示{{ else }}隐藏{{ end }}</button>
+                    {{ if eq .SubmissionState 1 }}<button disabled title="待审核的投稿不能更改隐藏状态，请先审核">待审核</button>{{ else }}<button onclick="setHidden({{ .ID }},{{ if .IsHidden }}false{{ else }}true{{ end }})">{{ if .IsHidden }}显示{{ else }}隐藏{{ end }}</button>{{ end }}
+                    <button class="star-btn{{ if .IsStarred }} on{{ end }}" data-starred="{{ if .IsStarred }}1{{ else }}0{{ end }}" onclick="setStar({{ .ID }},this)" title="{{ if .IsStarred }}取消精选{{ else }}加入精选{{ end }}">{{ if .IsStarred }}★ 精选{{ else }}☆ 精选{{ end }}</button>
                     <button onclick="enrichOne({{ .ID }})">AI</button>
                     <button class="danger" onclick="delOne({{ .ID }})">×</button>
+                    </div>
                   </td>
                 </tr>
 
@@ -63,10 +68,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>durlinks-demo · 管理控制台</title>
+<title>DurLinks-demo · 管理控制台</title>
 <link rel="stylesheet" href="/console/assets/admin.css?v={{ .AssetCSS }}">
 <link rel="stylesheet" href="/console/assets/admin.v2.css?v={{ .AssetCSS }}">
-<link rel="icon" type="image/png" href="/console/assets/favicon.png">
+<link rel="icon" href="/console/assets/favicon.ico" type="image/x-icon" sizes="16x16 32x32 48x48 64x64">
+<link rel="icon" type="image/png" sizes="32x32" href="/console/assets/favicon-32x32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/console/assets/favicon-16x16.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/console/assets/apple-touch-icon.png">
+<link rel="manifest" href="/console/assets/site.webmanifest">
+<meta name="theme-color" content="#fdf5de">
 </head>
 <body>
 <div id="flashBar" class="flash-bar" hidden></div>
@@ -74,25 +84,26 @@
 <div class="console{{ if .NavFolded }} nav-folded{{ end }}">
   <aside class="sidebar">
     <div class="side-brand">
-      <div class="side-logo">DL</div>
+      <div class="side-logo"><img src="/console/assets/logo.png" alt="" width="32" height="32"></div>
       <div class="side-id">
-        <div class="side-name">durlinks-demo</div>
+        <div class="side-name">DurLinks-demo</div>
         <div class="side-sub">管理控制台 <span class="ver">v{{ver}}</span></div>
       </div>
     </div>
     <div class="side-label-row">
-      <button class="side-fold" data-fold="nav" onclick="toggleFold(this)" title="收起/展开功能菜单">{{ if .NavFolded }}»{{ else }}«{{ end }}</button>
+      <button class="side-fold" data-fold="nav" onclick="toggleFold(this)" title="收起/展开功能菜单"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" width="16" height="16"><path d="M14.5 6l-6 6 6 6"/></svg></button>
       <div class="side-label">主菜单</div>
     </div>
     <nav>
       <button class="{{ if eq .View "dashboard" }}active{{ end }}" onclick="go('{{ .Link "view" "dashboard" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6"/></svg></span>数据看板</button>
       <button class="{{ if eq .View "publish" }}active{{ end }}" onclick="go('{{ .Link "view" "publish" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.8l2 2.6h7.2A2.5 2.5 0 0 1 21 10.1v7.4A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg></span>发布管理</button>
+      <button class="{{ if eq .View "featured" }}active{{ end }}" onclick="go('{{ .Link "view" "featured" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.6l2.5 5.2 5.7.7-4.2 3.9 1.1 5.6L12 16.2 6.9 19l1.1-5.6L3.8 9.5l5.7-.7z"/></svg></span>精选频道</button>
       <button id="navTasks" class="{{ if eq .View "tasks" }}active{{ end }}" onclick="go('{{ .Link "view" "tasks" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4.8h9.2A1.8 1.8 0 0 1 20 6.6v12.6a1.8 1.8 0 0 1-1.8 1.8H9"/><path d="M9 4.8A1.8 1.8 0 0 0 7.2 3H5.4A1.8 1.8 0 0 0 3.6 4.8v14.4A1.8 1.8 0 0 0 5.4 21h1.8A1.8 1.8 0 0 0 9 19.2z"/><path d="M12.2 9.2h4.4M12.2 13h4.4M12.2 16.8h2.6"/><path d="M5 8.4h2.4M5 12.2h2.4M5 16h2.4"/></svg></span>任务中心{{ if gt .TaskOpen 0 }}<span class="nav-count" id="navTaskCount" title="{{ .TaskOpen }} 个识别任务待处理">{{ .TaskOpen }}</span>{{ end }}</button>
       <button class="{{ if eq .View "submissions" }}active{{ end }}" onclick="go('{{ .Link "view" "submissions" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5V6.2A2.2 2.2 0 0 1 6.2 4h11.6A2.2 2.2 0 0 1 20 6.2v7.3"/><path d="M4 13.5h4l1.2 2h5.6l1.2-2h4v4.3A2.2 2.2 0 0 1 17.8 20H6.2A2.2 2.2 0 0 1 4 17.8z"/></svg></span>投稿管理{{ if gt .PendingCount 0 }}<span class="nav-count" title="{{ .PendingCount }} 条待审核">{{ .PendingCount }}</span>{{ end }}</button>
       <button class="{{ if eq .View "categories" }}active{{ end }}" onclick="go('{{ .Link "view" "categories" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.2"/><path d="M7 9.5h10M7 14.5h6"/></svg></span>分组管理</button>
       <button class="{{ if eq .View "users" }}active{{ end }}" onclick="go('{{ .Link "view" "users" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9.2" cy="8" r="3.2"/><path d="M3.6 19c0-2.9 2.5-4.7 5.6-4.7s5.6 1.8 5.6 4.7"/><path d="M16.2 5.6a3 3 0 0 1 0 5.6M17.8 14.8c2 .5 3.4 1.9 3.4 4.2"/></svg></span>用户管理</button>
       <button class="{{ if eq .View "llm" }}active{{ end }}" onclick="go('{{ .Link "view" "llm" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 3.5l1.7 4.8 4.8 1.7-4.8 1.7L11 16.5 9.3 11.7 4.5 10l4.8-1.7z"/><path d="M18 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg></span>LLM 设置</button>
-      <button class="{{ if eq .View "account" }}active{{ end }}" onclick="go('{{ .Link "view" "account" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 3.2v2.3M12 18.5v2.3M4.8 4.8l1.6 1.6M17.6 17.6l1.6 1.6M3.2 12h2.3M18.5 12h2.3M4.8 19.2l1.6-1.6M17.6 6.4l1.6-1.6"/></svg></span>账号设置</button>
+      <button class="{{ if eq .View "account" }}active{{ end }}" onclick="go('{{ .Link "view" "account" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 3.2v2.3M12 18.5v2.3M4.8 4.8l1.6 1.6M17.6 17.6l1.6 1.6M3.2 12h2.3M18.5 12h2.3M4.8 19.2l1.6-1.6M17.6 6.4l1.6-1.6"/></svg></span>系统设置</button>
     </nav>
     <div class="side-spacer"></div>
     <div class="side-bottom">
@@ -114,7 +125,7 @@
     <header class="topbar">
       <div>
         <h1>{{ .Title }}</h1>
-        <div class="top-sub">{{ if eq .View "dashboard" }}链接仓库运行概览 · 数据实时统计{{ else if eq .View "publish" }}按发布库维护链接，支持批量补料、导入与去重{{ else if eq .View "tasks" }}AI 识别任务队列 · 后台执行，完成后入库{{ else if eq .View "submissions" }}审核用户提交的链接 · 支持整批处理与 IP 风控{{ else if eq .View "categories" }}维护分组、标签、平台与链接形式{{ else if eq .View "users" }}管理员账号、角色与登录安全策略{{ else if eq .View "llm" }}配置识别与补料使用的模型服务{{ else if eq .View "account" }}账号安全、数据导出与投稿通知{{ end }}</div>
+        <div class="top-sub">{{ if eq .View "dashboard" }}链接仓库运行概览 · 数据实时统计{{ else if eq .View "publish" }}按发布库维护链接，支持批量补料、导入与去重{{ else if eq .View "featured" }}管理前台精选频道 · 加星的链接集中展示{{ else if eq .View "tasks" }}AI 识别任务队列 · 后台执行，完成后入库{{ else if eq .View "submissions" }}审核用户提交的链接 · 支持整批处理与 IP 风控{{ else if eq .View "categories" }}维护分组、标签、平台与链接形式{{ else if eq .View "users" }}管理员账号、角色与登录安全策略{{ else if eq .View "llm" }}配置识别与补料使用的模型服务{{ else if eq .View "account" }}账号安全、数据导出与投稿通知{{ end }}</div>
       </div>
       <div class="top-actions">
         <button class="ghost" onclick="location.reload()">⟳ 刷新</button>
@@ -130,15 +141,15 @@
           <div>
             <div class="stat-label">链接总数</div>
             <div class="stat-value">{{ .Num "total" }}</div>
-            <div class="stat-foot">全部发布库合计</div>
+            <div class="stat-foot">可见发布库合计{{ if gt (.Num "siteHiddenLibraries") 0 }} · 另有全站隐藏 {{ .Num "siteHiddenLibraries" }} 个发布库、{{ .Num "siteHiddenLinks" }} 条链接未计入{{ end }}</div>
           </div>
         </div>
         <div class="stat-card">
           <div class="stat-icon gray"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12s3.2-5.5 9-5.5S21 12 21 12s-3.2 5.5-9 5.5S3 12 3 12z"/><circle cx="12" cy="12" r="2.4"/><path d="M4 20l16-16"/></svg></div>
           <div>
-            <div class="stat-label">已隐藏</div>
+            <div class="stat-label">链接已隐藏</div>
             <div class="stat-value">{{ .Num "hidden" }}</div>
-            <div class="stat-foot">不在前台展示</div>
+            <div class="stat-foot">可见发布库内不在前台展示</div>
           </div>
         </div>
         <div class="stat-card">
@@ -163,17 +174,24 @@
         <div class="panel">
           <div class="panel-title">来源分布 <span class="badge manual">共 {{ .Num "total" }} 条</span></div>
           <div class="bar-chart">
-            <div class="bar-item"><div class="bar-wrap"><span class="bar-val">{{ .BarManual }}%</span><div class="bar" style="height:{{ .BarManual }}%"></div></div><span>人工导入</span></div>
-            <div class="bar-item"><div class="bar-wrap"><span class="bar-val">{{ .BarAI }}%</span><div class="bar purple" style="height:{{ .BarAI }}%"></div></div><span>AI 接入</span></div>
-            <div class="bar-item"><div class="bar-wrap"><span class="bar-val">{{ .BarSub }}%</span><div class="bar blue" style="height:{{ .BarSub }}%"></div></div><span>投稿</span></div>
-            <div class="bar-item"><div class="bar-wrap"><span class="bar-val">{{ .BarNetdisk }}%</span><div class="bar teal" style="height:{{ .BarNetdisk }}%"></div></div><span>网盘链接</span></div>
-            <div class="bar-item"><div class="bar-wrap"><span class="bar-val">{{ .BarDownload }}%</span><div class="bar orange" style="height:{{ .BarDownload }}%"></div></div><span>下载直链</span></div>
+            <div class="bar-item"><div class="bar-wrap"><span class="bar-val">{{ .BarManualN }} 条 · {{ .BarManualPct }}%</span><div class="bar" style="height:{{ .BarManual }}%"></div></div><span>人工导入</span></div>
+            <div class="bar-item"><div class="bar-wrap"><span class="bar-val">{{ .BarAIN }} 条 · {{ .BarAIPct }}%</span><div class="bar purple" style="height:{{ .BarAI }}%"></div></div><span>AI 接入</span></div>
+            <div class="bar-item"><div class="bar-wrap"><span class="bar-val">{{ .BarSubN }} 条 · {{ .BarSubPct }}%</span><div class="bar blue" style="height:{{ .BarSub }}%"></div></div><span>投稿</span></div>
+          </div>
+          {{/* Link type is a different dimension from import source (a link has one
+               of each), so it gets its own chart and scale instead of sharing the
+               source chart: the labels are real counts and shares of all links,
+               while the bar heights are only relative within this chart. */}}
+          <div class="panel-sub-title">链接形式</div>
+          <div class="bar-chart">
+            <div class="bar-item"><div class="bar-wrap"><span class="bar-val">{{ .BarNetdiskN }} 条 · {{ .BarNetdiskPct }}%</span><div class="bar teal" style="height:{{ .BarNetdisk }}%"></div></div><span>网盘链接</span></div>
+            <div class="bar-item"><div class="bar-wrap"><span class="bar-val">{{ .BarDownloadN }} 条 · {{ .BarDownloadPct }}%</span><div class="bar orange" style="height:{{ .BarDownload }}%"></div></div><span>下载直链</span></div>
           </div>
         </div>
         <div class="panel">
           <div class="panel-title">快捷操作</div>
           <div class="quick-actions">
-            <button onclick="openImport()">去导入</button>
+            <button onclick="openImport()"{{ if not .Libs }} disabled title="没有可用的发布库（全部已全站隐藏），请先在发布管理恢复显示"{{ end }}>去导入</button>
             <button onclick="go('{{ .Link "view" "publish" }}')">发布管理</button>
           </div>
           <div class="mini-stats">
@@ -218,12 +236,12 @@
     {{ else if eq .View "publish" }}
       <div class="publish-layout{{ if .LibFolded }} lib-folded{{ end }}">
         <aside class="panel lib-column{{ if .LibFolded }} folded{{ end }}">
-          <button class="col-fold" data-fold="fold" onclick="toggleFold(this)" title="收起/展开发布库">{{ if .LibFolded }}»{{ else }}«{{ end }}</button>
+          <button class="col-fold" data-fold="fold" onclick="toggleFold(this)" title="收起/展开发布库"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" width="16" height="16"><path d="M14.5 6l-6 6 6 6"/></svg></button>
           <div class="lib-section">
             {{/* All-libraries control under the title row: changes the visibility switch of all libraries on one channel at once; states are all-on/all-off/partial */}}
               <div class="lib-head">
-                <div class="lib-head-title"><h3>发布库 <span class="lib-badge">{{ len .Libs }}</span></h3>
-                  {{ if gt (len .Libs) 1 }}<button type="button" class="lib-order-open" onclick="openLibOrder()" title="管理发布库：排序、改名、渠道开关、删除">管理发布库</button>{{ end }}
+                <div class="lib-head-title"><h3>发布库 <span class="lib-badge">{{ len .Libs }}{{ if gt .SiteHiddenLibCount 0 }}+{{ .SiteHiddenLibCount }}隐藏{{ end }}</span></h3>
+                  {{ if gt (len .ManageLibs) 0 }}<button type="button" class="lib-order-open" onclick="openLibOrder()" title="管理发布库：排序、改名、全站显示/隐藏、渠道开关、删除">管理发布库</button>{{ end }}
                 </div>
               </div>
               <div class="lib-grid lib-list">
@@ -297,9 +315,10 @@
             <div class="panel-title">
               {{ if .CurLibName }}{{ .CurLibName }}{{ else }}链接管理{{ end }}
               <span class="badge manual" style="margin-left:8px">{{ .Total }}</span>
+              <button id="recogTaskBtn" style="margin-left:auto" onclick="openRecogTaskModal()" title="查看识别任务，不用离开发布管理">识别任务{{ if gt .TaskOpen 0 }} <span class="badge manual" id="recogTaskCount">{{ .TaskOpen }}</span>{{ end }}</button>
             </div>
 
-            <div class="toolbar">
+            <div class="toolbar top-bar publish-bar">
               <div class="search-box">
                 <input id="searchInput" autocomplete="one-time-code" spellcheck="false" data-form-type="other" placeholder="搜索名称/链接…" value="{{ .Q }}" onkeydown="if(event.key==='Enter')applySearch(this.value)">
                 <button type="button" class="search-icon" title="清空搜索" aria-label="清空搜索" onclick="clearSearch()">
@@ -307,36 +326,60 @@
                 </button>
               </div>
               <button type="button" class="search-btn" title="搜索名称/链接" onclick="applySearch(document.getElementById('searchInput').value)">搜索</button>
-              <div class="filter-group" role="group" aria-label="链接筛选">
-                <select onchange="applyFilter('group', this.value)" title="按分组筛选">
-                  <option value="">全部分组</option>
-                  {{ range .Cats.Groups }}<option value="{{ . }}"{{ if eq . $.Group }} selected{{ end }}>{{ . }}</option>{{ end }}
-                </select>
-                <select onchange="applyFilter('tag', this.value)" title="按标签筛选">
-                  <option value="">全部标签</option>
-                  {{ range .Cats.Tags }}<option value="{{ . }}"{{ if eq . $.Tag }} selected{{ end }}>{{ . }}</option>{{ end }}
-                </select>
-                <select onchange="applyFilter('platform', this.value)" title="按平台筛选">
-                  <option value="">全部平台</option>
-                  {{ range .Cats.Platforms }}<option value="{{ . }}"{{ if eq . $.Platform }} selected{{ end }}>{{ . }}</option>{{ end }}
-                </select>
-                <select onchange="applyFilter('src', this.value)" title="按来源筛选">
-                  <option value="">全部来源</option>
-                  <option value="0"{{ if eq .Src "0" }} selected{{ end }}>人工导入</option>
-                  <option value="1"{{ if eq .Src "1" }} selected{{ end }}>AI接入</option>
-                  <option value="2"{{ if eq .Src "2" }} selected{{ end }}>投稿</option>
-                </select>
+              <div class="filter-wrap">
+                <button type="button" class="filter-btn" id="filterBtn" aria-haspopup="true" aria-expanded="false" onclick="toggleFilterPanel(event)">筛选<span class="filter-count" id="filterCount" hidden></span></button>
+                <div class="filter-panel" id="filterPanel">
+                  <div class="filter-group" role="group" aria-label="链接筛选">
+                    <label>分组
+                      <select onchange="applyFilter('group', this.value)" title="按分组筛选">
+                        <option value="">全部分组</option>
+                        {{ range .Cats.Groups }}<option value="{{ . }}"{{ if eq . $.Group }} selected{{ end }}>{{ . }}</option>{{ end }}
+                      </select>
+                    </label>
+                    <label>标签
+                      <select onchange="applyFilter('tag', this.value)" title="按标签筛选">
+                        <option value="">全部标签</option>
+                        {{ range .Cats.Tags }}<option value="{{ . }}"{{ if eq . $.Tag }} selected{{ end }}>{{ . }}</option>{{ end }}
+                      </select>
+                    </label>
+                    <label>平台
+                      <select onchange="applyFilter('platform', this.value)" title="按平台筛选">
+                        <option value="">全部平台</option>
+                        {{ range .Cats.Platforms }}<option value="{{ . }}"{{ if eq . $.Platform }} selected{{ end }}>{{ . }}</option>{{ end }}
+                      </select>
+                    </label>
+                    <label>来源
+                      <select onchange="applyFilter('importSource', this.value)" title="按来源筛选">
+                        <option value="">全部来源</option>
+                        <option value="0"{{ if eq .Src "0" }} selected{{ end }}>人工导入</option>
+                        <option value="1"{{ if eq .Src "1" }} selected{{ end }}>AI接入</option>
+                        <option value="2"{{ if eq .Src "2" }} selected{{ end }}>投稿</option>
+                      </select>
+                    </label>
+                  </div>
+                </div>
               </div>
-              <button class="primary" onclick="openLinkNew()">+ 新建链接</button>
-              <button onclick="openImport()">⇩ 导入</button>
+              <button class="primary" onclick="openLinkNew()"{{ if not .Libs }} disabled title="没有可用的发布库（全部已全站隐藏）"{{ end }}>+ 新建链接</button>
+              <button onclick="openImport()"{{ if not .Libs }} disabled title="没有可用的发布库（全部已全站隐藏）"{{ end }}>⇩ 导入</button>
+              <span class="bar-sep" aria-hidden="true"></span>
               <span class="sel-count">已选 <b id="selCount">0</b></span>
-              <button onclick="batchHidden(true)">隐藏</button>
-              <button onclick="batchHidden(false)">显示</button>
-              <button class="danger" onclick="batchDel()">删除</button>
-              <button onclick="openDedupe()" title="清理当前库内 URL 重复的链接">去重</button>
-              <button onclick="startIconBackfill()" title="为缺少图标的链接抓取站点 favicon：勾选时只补勾选的，未勾选时补最久未抓取的 200 条；同一域名 30 分钟内只抓一次">补图标</button>
-              <span class="enrich-progress" id="iconProgress" style="display:none"></span>
-              <button onclick="exportLinks()">导出</button>
+              <div class="bulk-group">
+                <button onclick="batchHidden(true)">隐藏</button>
+                <button onclick="batchHidden(false)">显示</button>
+                <button class="danger" onclick="batchDel()">删除</button>
+                <button onclick="openDedupe()" title="清理当前库内 URL 重复的链接">去重</button>
+                <button onclick="exportLinks()">导出</button>
+              </div>
+              {{ if gt (len .Libs) 1 }}
+              <div class="move-group">
+                <select id="targetLib" title="移动到/复制到目标发布库">
+                  <option value="0">选择目标发布库…</option>
+                  {{ range .Libs }}{{ if ne .ID $.CurLib }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}{{ end }}
+                </select>
+                <button onclick="transfer(false)">移动</button>
+                <button onclick="transfer(true)">复制</button>
+              </div>
+              {{ end }}
             </div>
 
             <div class="compact-rows">
@@ -365,31 +408,16 @@
               <button id="enrichStart" onclick="startEnrich()">开始补料</button>
               <button id="enrichCancel" onclick="cancelEnrich()" style="display:none">取消</button>
               <span class="enrich-progress" id="enrichProgress" style="display:none"></span>
+              <span class="bar-sep" aria-hidden="true"></span>
+              <button onclick="startIconBackfill()" title="为缺少图标的链接抓取站点 favicon：勾选时只补勾选的，未勾选时补最久未抓取的 200 条；同一域名 30 分钟内只抓一次">补图标</button>
+              <span class="enrich-progress" id="iconProgress" style="display:none"></span>
             </div>
 
-            <div class="toolbar move-bar">
-              {{ if gt (len .Libs) 1 }}
-              <span class="sel-count">移动到/复制到</span>
-              <select id="targetLib">
-                <option value="0">选择目标发布库…</option>
-                {{ range .Libs }}{{ if ne .ID $.CurLib }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}{{ end }}
-              </select>
-              <button onclick="transfer(false)">移动</button>
-              <button onclick="transfer(true)">复制</button>
-              {{ end }}
-              <label class="page-size">
-                <span>每页</span>
-                <select onchange="applySize(this.value)" title="当前页显示条数">
-                  {{ range .PageSizes }}<option value="{{ . }}"{{ if eq $.PageSize . }} selected{{ end }}>{{ . }}</option>{{ end }}
-                </select>
-                <span>条</span>
-              </label>
-            </div>
             </div>
 
             <div class="table-scroll">
             <table class="grid links-grid publish-links-grid">
-              {{ $rows := rows .Links true }}
+              {{ $rows := rows .Links true true }}
               {{ template "linksTableHead" $rows }}
               <tbody>
               {{ template "linkRows" $rows }}
@@ -398,7 +426,7 @@
             </div>
 
             <div class="pager">
-              <span class="total-line" style="margin:0">共 {{ .Total }} 条 · 第 {{ .Page }} / {{ .MaxPage }} 页 · 每页 {{ .PageSize }} 条</span>
+              <span class="total-line" style="margin:0">共 {{ .Total }} 条 · 第 {{ .Page }} / {{ .MaxPage }} 页</span>
               <span class="pager-btns">
                 <button onclick="go('{{ .Link "page" 1 }}')" {{ if eq .Page 1 }}disabled{{ end }} title="首页">«</button>
                 <button onclick="go('{{ .Link "page" .PrevPage }}')" {{ if eq .Page 1 }}disabled{{ end }}>上一页</button>
@@ -407,8 +435,96 @@
                 </select>
                 <button onclick="go('{{ .Link "page" .NextPage }}')" {{ if ge .Page .MaxPage }}disabled{{ end }}>下一页</button>
                 <button onclick="go('{{ .Link "page" .MaxPage }}')" {{ if ge .Page .MaxPage }}disabled{{ end }} title="末页">»</button>
+                <label class="page-size">
+                  <span>每页</span>
+                  <select onchange="applySize(this.value)" title="当前页显示条数">
+                    {{ range .PageSizes }}<option value="{{ . }}"{{ if eq $.PageSize . }} selected{{ end }}>{{ . }}</option>{{ end }}
+                  </select>
+                  <span>条</span>
+                </label>
               </span>
             </div>
+          </div>
+        </div>
+      </div>
+
+    {{ else if eq .View "featured" }}
+      <div class="links-column">
+        <div class="panel">
+          <div class="panel-title">
+            精选频道
+            <span class="badge manual" style="margin-left:8px">{{ .Total }}</span>
+            <button class="primary" style="float:right" onclick="openFeaturedAdd()">＋ 添加</button>
+          </div>
+
+          <div class="toolbar top-bar">
+            <div class="search-box">
+              <input id="featuredSearchInput" autocomplete="one-time-code" spellcheck="false" data-form-type="other" placeholder="搜索名称/链接…" value="{{ .Q }}" onkeydown="if(event.key==='Enter')applySearch(this.value)">
+              <button type="button" class="search-icon" title="清空搜索" aria-label="清空搜索" onclick="clearSearch('featuredSearchInput')">
+                <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+              </button>
+            </div>
+            <button type="button" class="search-btn" title="搜索名称/链接" onclick="applySearch(document.getElementById('featuredSearchInput').value)">搜索</button>
+          </div>
+
+          {{ if .Links }}
+          <div class="table-scroll">
+          <table class="grid links-grid publish-links-grid">
+            {{ $rows := rows .Links true false }}
+            {{ template "linksTableHead" $rows }}
+            <tbody>
+            {{ template "linkRows" $rows }}
+            </tbody>
+          </table>
+          </div>
+
+          <div class="pager">
+            <span class="total-line" style="margin:0">共 {{ .Total }} 条 · 第 {{ .Page }} / {{ .MaxPage }} 页</span>
+            <span class="pager-btns">
+              <button onclick="go('{{ .Link "page" 1 }}')" {{ if eq .Page 1 }}disabled{{ end }} title="首页">«</button>
+              <button onclick="go('{{ .Link "page" .PrevPage }}')" {{ if eq .Page 1 }}disabled{{ end }}>上一页</button>
+              <select onchange="applyPage(this.value)">
+                {{ range .PageNums }}<option value="{{ . }}"{{ if eq $.Page . }} selected{{ end }}>{{ . }}</option>{{ end }}
+              </select>
+              <button onclick="go('{{ .Link "page" .NextPage }}')" {{ if ge .Page .MaxPage }}disabled{{ end }}>下一页</button>
+              <button onclick="go('{{ .Link "page" .MaxPage }}')" {{ if ge .Page .MaxPage }}disabled{{ end }} title="末页">»</button>
+              <label class="page-size">
+                <span>每页</span>
+                <select onchange="applySize(this.value)" title="当前页显示条数">
+                  {{ range .PageSizes }}<option value="{{ . }}"{{ if eq $.PageSize . }} selected{{ end }}>{{ . }}</option>{{ end }}
+                </select>
+                <span>条</span>
+              </label>
+            </span>
+          </div>
+          {{ else }}
+          {{/* Same rule as the public featured empty state (P3-2): a search that
+               matches nothing says so, instead of claiming there are no featured
+               links at all. */}}
+          <div class="sub-empty">{{ if .Q }}没有匹配的链接，换个关键词试试。{{ else }}还没有精选链接，点右上角「＋ 添加」从发布库里挑选，或在发布管理里给链接加星。{{ end }}</div>
+          {{ end }}
+        </div>
+      </div>
+
+      <div class="modal-mask" id="featuredAddModal" style="display:none">
+        <div class="modal wide" onclick="event.stopPropagation()">
+          <div class="modal-head">
+            <span>加入精选</span>
+            <span style="margin-left:auto;display:flex;gap:8px;align-items:center">
+              <button class="modal-x" onclick="closeFeaturedAdd()">×</button>
+            </span>
+          </div>
+          <div class="modal-body">
+            <div class="toolbar top-bar">
+              <div class="search-box">
+                <input id="featuredAddSearch" autocomplete="one-time-code" spellcheck="false" data-form-type="other" placeholder="搜索名称/链接…" onkeydown="if(event.key==='Enter')searchFeaturedCandidates()">
+              </div>
+              <button type="button" class="search-btn" title="搜索名称/链接" onclick="searchFeaturedCandidates()">搜索</button>
+            </div>
+            <div id="featuredAddResults"><div class="sub-empty">输入关键词搜索全部发布库的链接</div></div>
+          </div>
+          <div class="modal-foot">
+            <button onclick="closeFeaturedAdd()">完成</button>
           </div>
         </div>
       </div>
@@ -422,24 +538,35 @@
       <div id="taskPaneTasks">
       <div class="panel">
         <div class="panel-title task-title">
-          识别任务
-          <span class="task-title-actions">
-            <button type="button" onclick="loadTasks()">⟳ 刷新</button>
-          </span>
+          识别任务<span class="hint" id="taskTitleStats"></span>
         </div>
-        <p class="hint">在「发布管理 → 导入 → AI 接入」或本页「下发导入任务」提交链接后会生成识别任务，提交后可直接关闭窗口。识别完成后点行内「导入」即可入库，勾选多个任务可批量导入。</p>
-        {{/* Library options for the per-task import target selector (rendered by admin.js) */}}
-        <select id="taskLibSource" style="display:none">{{ range .Libs }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select>
+        {{/* One-line hint; the × hides it (localStorage) — the empty list still shows the full instructions. */}}
+        <p class="hint task-hint" id="taskHint">提交链接后会生成识别任务，识别完成后点行内「导入」即可入库，勾选多个任务可批量导入。<button type="button" class="hint-x" onclick="dismissTaskHint()" title="不再显示">×</button></p>
         <div class="task-toolbar">
-          <button class="primary" onclick="openTaskNew()">＋ 下发导入任务</button>
-          <span class="hint">默认导入「{{ range .Libs }}{{ if eq .ID $.DefaultLibID }}{{ .Name }}{{ end }}{{ end }}」</span>
-          <span class="task-bulk" id="taskBulkBar" style="display:none">
+          <button class="primary" onclick="openTaskNew()"{{ if not .Libs }} disabled title="没有可用的发布库（全部已全站隐藏）"{{ end }}>＋ 下发导入任务</button>
+          <label class="task-default-label" for="taskDefaultLib" title="新任务默认导入到该发布库；未单独指定目标的任务会跟随">默认导入到</label>
+          <select id="taskDefaultLib" onchange="changeTaskDefaultLib()" title="新任务默认导入到该发布库；未单独指定目标的任务会跟随"></select>
+          <select id="taskStatusFilter" onchange="loadTasks(1)" title="按状态筛选">
+            <option value="">全部状态</option>
+            <option value="running">识别中</option>
+            <option value="ready">待导入</option>
+            <option value="imported">已导入</option>
+            <option value="failed">失败</option>
+            <option value="cancelled">已取消</option>
+          </select>
+          <input id="taskSearch" type="search" placeholder="搜索内容 / 链接" title="按内容搜索，输入后按 Enter 或稍等片刻" onkeydown="if(event.key==='Enter')loadTasks(1)" oninput="taskSearchInput()">
+          <span class="task-bulk" id="taskBulkBar">
             已选 <b id="taskSelCount">0</b> 个
-            <button onclick="batchImportTasks()" id="taskBatchBtn">批量导入</button>
+            <button onclick="batchImportTasks()" id="taskBatchBtn" disabled>批量导入</button>
             <button onclick="clearTaskSel()">取消选择</button>
           </span>
         </div>
         <div id="taskList" class="task-list"><div class="sub-empty">正在加载任务…</div></div>
+        <div class="check-pager" id="taskPager" style="display:none">
+          <button id="taskPrev" onclick="taskPagerPrev()">上一页</button>
+          <span id="taskPageInfo"></span>
+          <button id="taskNext" onclick="taskPagerNext()">下一页</button>
+        </div>
       </div>
       </div>
 
@@ -448,35 +575,38 @@
           <div class="panel-title task-title">
             链接有效性检测
             <span class="hint" id="checkSummary"></span>
+            <span class="task-title-actions"><button onclick="openCheckTaskModal()">任务列表</button></span>
           </div>
           <p class="hint">检测结果保存在每条链接上，默认按发布库分组总览；每组可全选、查看该库全部或跨组勾选。状态分为 有效 / 失效 / 受限 / 异常 / 超时 / 无法访问 / 不支持。手动检测立即执行；定时检测按下方周期在后台运行；异常行可交给 AI 分析原因与修复建议。</p>
 
           <div class="check-settings">
             <label>定时检测</label>
-            <select id="checkEnabled">
+            <select id="checkEnabled" onchange="checkSettingsChanged()">
               <option value="0">关闭</option>
               <option value="1">开启</option>
             </select>
             <label>周期</label>
-            <select id="checkInterval">
+            <select id="checkInterval" onchange="checkSettingsChanged()">
               <option value="6">每 6 小时</option>
               <option value="12">每 12 小时</option>
               <option value="24">每天</option>
               <option value="72">每 3 天</option>
               <option value="168">每 7 天</option>
             </select>
-            <label class="chk"><input type="checkbox" id="checkNotify"> 异常时通知</label>
-            <label class="chk"><input type="checkbox" id="checkAiAuto"> 自动 AI 分析异常</label>
+            <label class="chk"><input type="checkbox" id="checkNotify" onchange="checkSettingsChanged()"> 异常时通知</label>
+            <label class="chk"><input type="checkbox" id="checkAiAuto" onchange="checkSettingsChanged()"> 自动 AI 分析异常</label>
             <button onclick="saveCheckSettings()" id="checkSaveBtn">保存设置</button>
             <span class="hint" id="checkScheduleHint"></span>
           </div>
 
           <div class="check-toolbar">
-            <button class="primary" onclick="runChecks('all')">检测全部</button>
-            <button onclick="runChecksSelected()">检测选中</button>
-            <button onclick="runChecks('failed')">重检失败项</button>
-            <button onclick="analyzeChecks()" title="对勾选行（未勾选则对全部异常行）做 AI 分析">AI 分析异常</button>
-            <input id="checkSearch" type="search" placeholder="搜索名称 / 链接" onkeydown="if(event.key==='Enter')loadChecks(1)">
+            <button class="primary" id="checkRunAllBtn" onclick="runChecks('all')">检测全部</button>
+            <button id="checkRunSelBtn" onclick="runChecksSelected()">检测选中</button>
+            <button id="checkClearSelBtn" onclick="clearCheckSel()" disabled>清除勾选</button>
+            <button id="checkRunFailedBtn" onclick="runChecks('failed')">重检失败项</button>
+            <button id="checkRunGreyBtn" onclick="runChecks('autohidden')" disabled title="重检全部自动隐藏的灰链，恢复的自动回到前台">重检灰链</button>
+            <button id="checkAnalyzeBtn" onclick="analyzeChecks()" title="对勾选行（未勾选则对全部异常行）做 AI 分析">AI 分析异常</button>
+            <input id="checkSearch" type="search" placeholder="搜索名称 / 链接" oninput="checkSearchInput()" onkeydown="if(event.key==='Enter')loadChecks(1)">
             <select id="checkLibrary" onchange="loadChecks(1)" title="选择发布库后查看该库的分页明细">
               <option value="">全部发布库（分组）</option>
               {{ range .Libs }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}
@@ -498,14 +628,31 @@
           <div class="check-progress" id="checkProgress" style="display:none">
             <div class="check-bar"><i id="checkBar"></i></div>
             <span id="checkProgressText"></span>
-            <button onclick="cancelChecks()">取消</button>
+            <button onclick="cancelChecks()">停止</button>
+          </div>
+
+          <div class="modal-mask" id="checkTaskModal" style="display:none">
+            <div class="modal wide" onclick="event.stopPropagation()">
+              <div class="modal-head">
+                <span>检测任务</span>
+                <span class="hint" id="checkTaskCounts"></span>
+                <span style="margin-left:auto;display:flex;gap:8px;align-items:center">
+                  <button id="checkTaskRefreshBtn" onclick="loadCheckTasks()">刷新</button>
+                  <button class="modal-x" onclick="closeModal('checkTaskModal')">×</button>
+                </span>
+              </div>
+              <div class="modal-body" id="checkTaskList"><div class="sub-empty">暂无检测任务</div></div>
+              <div class="modal-foot">
+                <button onclick="closeModal('checkTaskModal')">关闭</button>
+              </div>
+            </div>
           </div>
 
           <div id="checkList" class="task-list"><div class="sub-empty">正在加载检测结果…</div></div>
           <div class="check-pager" id="checkPager" style="display:none">
-            <button id="checkPrev" onclick="loadChecks(checkPage-1)">上一页</button>
+            <button id="checkPrev" onclick="checkPagerPrev()">上一页</button>
             <span id="checkPageInfo"></span>
-            <button id="checkNext" onclick="loadChecks(checkPage+1)">下一页</button>
+            <button id="checkNext" onclick="checkPagerNext()">下一页</button>
           </div>
         </div>
       </div>
@@ -514,14 +661,34 @@
       <div class="panel sub-main">
       <div class="sub-head">
         <div class="sub-tabs" id="subTabs">
-          <button data-tab="0" class="on">待审核<b id="subCount0">{{ index .SubCounts 1 }}</b></button>
-          <button data-tab="1">已通过<b id="subCount1">{{ index .SubCounts 2 }}</b></button>
-          <button data-tab="2">已拒绝<b id="subCount2">{{ index .SubCounts 3 }}</b></button>
-          <button data-tab="3">部分通过<b id="subCount3">0</b></button>
-          <button data-tab="ips">IP 管理</button>
+          <button data-tab="0" class="on">待审核<b id="subCount0">{{ index .SubBatchCounts 0 }}</b></button>
+          <button data-tab="1">已通过<b id="subCount1">{{ index .SubBatchCounts 1 }}</b></button>
+          <button data-tab="2">已拒绝<b id="subCount2">{{ index .SubBatchCounts 2 }}</b></button>
+          <button data-tab="3" title="同一投稿内部分条目通过、部分拒绝">部分通过<b id="subCount3">{{ index .SubBatchCounts 3 }}</b></button>
+          <button data-tab="ips">IP 管理<b id="subIpRuleCount"></b></button>
         </div>
         <span class="total-line" id="subTotalLine" style="margin:0"></span>
       </div>
+
+      <div class="sub-toolbar" id="subToolbar">
+        <div class="sub-search">
+          <input id="subSearch" type="search" placeholder="搜索投稿编号 / IP / 标题 / 链接…" autocomplete="off" spellcheck="false" aria-label="搜索投稿">
+          <button type="button" id="subSearchClear" title="清除搜索" style="display:none">×</button>
+        </div>
+        <select id="subPageSize" aria-label="每页条数">
+          <option value="20" selected>每页 20 条</option>
+          <option value="50">每页 50 条</option>
+          <option value="100">每页 100 条</option>
+        </select>
+        <span class="sub-batch-bar" id="subBatchBar">
+          <span class="sub-sel-hint">已选 <b id="subSelCount">0</b> 批</span>
+          <button type="button" class="primary" id="subBatchApproveBtn" onclick="decideSelected(1)" disabled>批量通过</button>
+          <button type="button" class="danger-solid" id="subBatchRejectBtn" onclick="decideSelected(0)" disabled>批量拒绝</button>
+          <button type="button" id="subBatchRecognizeBtn" onclick="recognizeSelected()" disabled>批量 AI 识别</button>
+          <button type="button" id="subClearSelBtn" onclick="subClearSel()" disabled>清除选择</button>
+        </span>
+      </div>
+      <p class="hint sub-hint" id="subHint">勾选待审核投稿可批量处理；整批通过会把其中链接发布到对应发布库。部分通过指同一投稿内部分条目通过、部分拒绝。</p>
 
       <div id="subBatchPane">
         <div id="subBatchList" class="sub-batch-list"><div class="sub-empty">正在加载投稿…</div></div>
@@ -560,6 +727,7 @@
           </div>
           <div class="modal-body" id="subBatchBody"></div>
           <div class="modal-foot">
+            <label class="sub-ai-adopt" id="subAdoptAiLabel" style="display:none" title="先点 AI 识别，识别出结果后可勾选"><input type="checkbox" id="subAdoptAi" disabled> 采用 AI 识别结果</label>
             <button onclick="closeModal('subBatchModal')">关闭</button>
             <button class="danger-solid" id="subBatchReject" onclick="decideBatch(0)">整批拒绝</button>
             <button class="primary" id="subBatchApprove" onclick="decideBatch(1)">整批通过</button>
@@ -567,12 +735,26 @@
         </div>
       </div>
 
+      <div class="modal-mask" id="subRecogBatchModal" style="display:none">
+        <div class="modal" onclick="event.stopPropagation()">
+          <div class="modal-head">
+            <span>批量 AI 识别</span>
+            <button class="modal-x" onclick="closeModal('subRecogBatchModal')">×</button>
+          </div>
+          <div class="modal-body" id="subRecogBatchBody"></div>
+          <div class="modal-foot">
+            <span id="subRecogBatchSummary"></span>
+            <button onclick="closeModal('subRecogBatchModal')">关闭</button>
+          </div>
+        </div>
+      </div>
+
     {{ else if eq .View "categories" }}
       <div class="cat-toolbar" id="catBatchBar" style="display:none">
         <span class="hint" id="catSelHint">已勾选 <b id="catSelCount">0</b> 项</span>
+        <span class="cat-bar-sep"></span>
         <button class="danger-solid" id="catBatchDel" onclick="catBatchDelete()">批量删除</button>
         <button id="catClear" onclick="catClear()">清空选择</button>
-        <span class="hint cat-toolbar-tip">重命名会同步更新已有链接；仍被链接使用的选项不能删除。</span>
       </div>
       {{/* Category switch as a horizontal chip row: no extra sidebar column, saves width */}}
       <div class="cat-kinds-wrap">
@@ -583,19 +765,18 @@
             {{ .Title }}<b>{{ .Count }}</b>
           </button>
           {{ end }}
-          {{ if eq .CatKind "tag" }}<button type="button" class="cat-kind cat-kind-tool" onclick="normalizeTags()" title="收敛同义标签并清理组织名、孤立数字等噪声标签">整理标签</button>{{ end }}
         </div>
       </div>
       <div class="publish-layout cat-layout{{ if .CatFolded }} lib-folded{{ end }}">
 
         <div class="links-column cat-options-column{{ if .CatFolded }} folded{{ end }}">
           <div class="panel">
-            <button class="col-fold" data-fold="cfold" onclick="toggleFold(this)" title="收起/展开选项列表">{{ if .CatFolded }}»{{ else }}«{{ end }}</button>
+            <button class="col-fold" data-fold="cfold" onclick="toggleFold(this)" title="收起/展开选项列表"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" width="16" height="16"><path d="M14.5 6l-6 6 6 6"/></svg></button>
             <div class="panel-title cat-panel-title">
               <span class="cat-panel-name">{{ .CatTitle }} <span class="badge manual" style="margin-left:6px">{{ .CatCount }}</span></span>
               <span class="cat-panel-actions">
                 <button type="button" class="cat-tool-btn" onclick="toggleCatSearch()" title="搜索选项">搜索</button>
-                <button type="button" class="cat-tool-btn primary" onclick="openCatNew()" title="新建{{ .CatTitle }}选项">+ 新建</button>
+                <button type="button" class="cat-tool-btn primary" onclick="openCatManage()" title="管理{{ .CatTitle }}：新建、重命名、删除、合并、空检测">管理分组</button>
               </span>
             </div>
             <div class="cat-search-row" id="catSearchWrap">
@@ -605,17 +786,13 @@
             <div class="cat-table-head">
               <input type="checkbox" id="catCheckAll">
               <span>名称</span>
-              <span>操作</span>
+              <button type="button" class="cat-tool-btn" id="catClearSel" onclick="catClearSel()" title="清除已选中的分类，并显示全部链接"{{ if .CatTerm }}{{ else }} disabled{{ end }}>清除选择</button>
             </div>
             <div class="category-items category-table">
               {{ range $i, $v := .CatValues }}
               <div class="category-item{{ if ge $i 200 }} cat-extra{{ end }}{{ if eq $.CatTerm $v }} selected{{ end }}" data-name="{{ $v }}" data-href="{{ $.Link "term" $v "lp" 0 }}" onclick="catPick(event,this)" title="点击在右侧查看该{{ $.CatTitle }}的链接"{{ if ge $i 200 }} style="display:none"{{ end }}>
                 <input type="checkbox" class="cat-check" value="{{ $v }}">
                 <span>{{ $v }}</span>
-                <div class="row-actions">
-                  <button onclick="catRename(this)">重命名</button>
-                  <button class="danger" onclick="catDel(this)">×</button>
-                </div>
               </div>
               {{ end }}
               {{ if eq .CatCount 0 }}<p class="hint">暂无选项</p>{{ end }}
@@ -629,15 +806,78 @@
         <aside class="panel catlinks-column">
           <div class="catlinks-head">
             <div class="panel-title">dlinks 链接 <span class="lib-badge">{{ .CatLinkTotal }}</span></div>
-            {{ if .CatTerm }}<button type="button" class="catlinks-clear" onclick="go('{{ .Link "term" 0 "lp" 0 }}')" title="清除筛选，显示全部链接">全部</button>{{ end }}
+            <div class="catlinks-tools">
+              <div class="catlinks-search">
+                <input id="catLinkQ" autocomplete="one-time-code" spellcheck="false" placeholder="搜索名称/链接…" value="{{ .CatQ }}" onkeydown="if(event.key==='Enter')applyCatLinkSearch()" aria-label="搜索链接">
+                <button type="button" onclick="applyCatLinkSearch()">搜索</button>
+              </div>
+              <div class="catlinks-filter-wrap">
+                <button type="button" class="filter-btn" id="catLinkFilterBtn" aria-haspopup="true" aria-expanded="false" onclick="toggleCatLinkFilterPanel(event)">筛选<span class="filter-count" id="catLinkFilterCount" hidden></span></button>
+                <div class="filter-panel" id="catLinkFilterPanel">
+                  <div class="filter-group" role="group" aria-label="链接筛选">
+                    {{ if ne .CatKind "group" }}
+                    <label>分组
+                      <select id="catFGroup" onchange="applyCatLinkFilter()">
+                        <option value="">全部分组</option>
+                        {{ range .Cats.Groups }}<option value="{{ . }}"{{ if eq . $.CatFGroup }} selected{{ end }}>{{ . }}</option>{{ end }}
+                      </select>
+                    </label>
+                    {{ end }}
+                    {{ if ne .CatKind "tag" }}
+                    <label>标签
+                      <select id="catFTag" onchange="applyCatLinkFilter()">
+                        <option value="">全部标签</option>
+                        {{ range .Cats.Tags }}<option value="{{ . }}"{{ if eq . $.CatFTag }} selected{{ end }}>{{ . }}</option>{{ end }}
+                      </select>
+                    </label>
+                    {{ end }}
+                    {{ if ne .CatKind "platform" }}
+                    <label>平台
+                      <select id="catFPlatform" onchange="applyCatLinkFilter()">
+                        <option value="">全部平台</option>
+                        {{ range .Cats.Platforms }}<option value="{{ . }}"{{ if eq . $.CatFPlatform }} selected{{ end }}>{{ . }}</option>{{ end }}
+                      </select>
+                    </label>
+                    {{ end }}
+                    {{ if ne .CatKind "type" }}
+                    <label>链接形式
+                      <select id="catFType" onchange="applyCatLinkFilter()">
+                        <option value="">全部形式</option>
+                        {{ range .Cats.LinkTypes }}<option value="{{ . }}"{{ if eq . $.CatFType }} selected{{ end }}>{{ . }}</option>{{ end }}
+                      </select>
+                    </label>
+                    {{ end }}
+                    <label>来源
+                      <select id="catFSrc" onchange="applyCatLinkFilter()">
+                        <option value="">全部来源</option>
+                        <option value="0"{{ if eq .CatSrc "0" }} selected{{ end }}>人工导入</option>
+                        <option value="1"{{ if eq .CatSrc "1" }} selected{{ end }}>AI接入</option>
+                        <option value="2"{{ if eq .CatSrc "2" }} selected{{ end }}>投稿</option>
+                      </select>
+                    </label>
+                    <label>检测状态
+                      <select id="catFCheck" onchange="applyCatLinkFilter()">
+                        <option value="">全部状态</option>
+                        <option value="ok"{{ if eq .CatCheck "ok" }} selected{{ end }}>有效</option>
+                        <option value="failed"{{ if eq .CatCheck "failed" }} selected{{ end }}>失效</option>
+                        <option value="unprobed"{{ if eq .CatCheck "unprobed" }} selected{{ end }}>未检测</option>
+                        <option value="blocked"{{ if eq .CatCheck "blocked" }} selected{{ end }}>受限</option>
+                        <option value="warn"{{ if eq .CatCheck "warn" }} selected{{ end }}>异常</option>
+                        <option value="timeout"{{ if eq .CatCheck "timeout" }} selected{{ end }}>超时</option>
+                        <option value="unreachable"{{ if eq .CatCheck "unreachable" }} selected{{ end }}>无法访问</option>
+                        <option value="unsupported"{{ if eq .CatCheck "unsupported" }} selected{{ end }}>不支持</option>
+                      </select>
+                    </label>
+                  </div>
+                </div>
+              </div>
+              {{ if .CatTerm }}<button type="button" class="catlinks-clear" onclick="go('{{ .Link "term" 0 "lp" 0 "q" 0 "group" 0 "tag" 0 "platform" 0 "linkType" 0 "importSource" 0 "checkStatus" 0 "fgroup" 0 "ftag" 0 "fplatform" 0 "ftype" 0 "src" 0 "check" 0 }}')" title="清除筛选，显示全部链接">全部</button>{{ end }}
+            </div>
           </div>
-          <p class="catlinks-sub">
-            {{ if .CatTerm }}{{ .CatTitle }}：<b>{{ .CatTerm }}</b> · 已筛选
-            {{ else }}全部链接 · 未筛选，点左侧任意一项按该项查看{{ end }}
-          </p>
+          {{ if .CatTerm }}<p class="catlinks-sub">{{ .CatTitle }}：<b>{{ .CatTerm }}</b> · 已筛选</p>{{ end }}
           <div class="table-scroll">
             <table class="grid links-grid">
-              {{ $rows := rows .CatLinks false }}
+              {{ $rows := rows .CatLinks false false }}
               {{ template "linksTableHead" $rows }}
               <tbody>
               {{ template "linkRows" $rows }}
@@ -658,26 +898,48 @@
       </div>
 
     {{ else if eq .View "users" }}
-      <div class="panel">
-        <div class="panel-title">用户管理</div>
+      <div class="panel users-panel">
+        <div class="panel-title">用户管理 <span class="hint" id="userCount">共 {{ len .Users }} 位管理员</span></div>
         {{ if not .IsSuperAdmin }}
           <p class="hint">仅超级管理员可管理用户。</p>
         {{ else }}
           <div class="toolbar">
             <input id="newUser" name="new-user-name" placeholder="新用户名" autocomplete="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other">
-            <input id="newPwd" type="password" placeholder="密码" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" data-bwignore="true">
+            <input id="newPwd" type="password" placeholder="密码（至少 8 位）" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" data-bwignore="true">
             <button class="primary" onclick="createUser()">创建管理员</button>
+            <input id="userSearch" class="user-search" type="search" placeholder="搜索用户名…" oninput="filterUsers()" autocomplete="off" spellcheck="false" aria-label="搜索用户名">
           </div>
-          <table class="grid">
-            <thead><tr><th>用户名</th><th>角色</th><th>MFA</th><th>创建时间</th></tr></thead>
-            <tbody>
+          <p class="hint">新建账号为普通管理员（Admin）；超级管理员可在列表中提升或降级他人角色。禁用后账号立即无法登录；角色、禁用、关闭 MFA 操作都会使该账号所有已登录会话立即失效，需重新登录。关闭 MFA 仅用于普通管理员丢失验证器的应急，关闭后由本人在「系统设置」重新绑定；超级管理员的 MFA 不可在此关闭。至少保留一位启用的超级管理员。</p>
+          <table class="grid" data-me="{{ .User }}" data-account-url="{{ .Link "view" "account" }}">
+            <thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>MFA</th><th>创建时间（UTC）</th><th>操作</th></tr></thead>
+            <tbody id="userRows">
             {{ range .Users }}
-              <tr><td>{{ .Username }}</td><td>{{ .Role }}</td><td>{{ if .MfaEnabled }}✓{{ else }}—{{ end }}</td><td>{{ date .CreatedAt }}</td></tr>
+              <tr data-username="{{ .Username }}"><td>{{ .Username }}{{ if eq .Username $.User }} <span class="badge check-ok">当前登录</span>{{ end }}</td><td>{{ if eq .Username $.User }}{{ if eq .Role "SuperAdmin" }}<span class="badge ai">SuperAdmin</span>{{ else }}<span class="badge manual">Admin</span>{{ end }}{{ else }}<select class="role-sel" data-role="{{ .Role }}" onchange="changeUserRole({{ .ID }},'{{ .Username }}',this)"><option value="SuperAdmin"{{ if eq .Role "SuperAdmin" }} selected{{ end }}>SuperAdmin</option><option value="Admin"{{ if eq .Role "Admin" }} selected{{ end }}>Admin</option></select>{{ end }}</td><td>{{ if .Disabled }}<span class="badge manual">已禁用</span>{{ else }}正常{{ end }}</td><td>{{ if .MfaEnabled }}<span class="badge ai">已开启</span>{{ else }}<span class="badge check-none">未开启</span>{{ if eq .Username $.User }} <a href="{{ $.Link "view" "account" }}">去开启</a>{{ end }}{{ end }}</td><td>{{ datetime .CreatedAt }}</td><td>{{ if eq .Username $.User }}<span class="hint">当前账号</span>{{ else }}<span class="row-actions"><button onclick="openResetPwd({{ .ID }},'{{ .Username }}')">重置密码</button><button class="danger" onclick="delUser({{ .ID }},'{{ .Username }}')">删除</button>{{ if .Disabled }}<button onclick="setUserDisabled({{ .ID }},'{{ .Username }}',false)">启用</button>{{ else }}<button onclick="setUserDisabled({{ .ID }},'{{ .Username }}',true)">禁用</button>{{ end }}{{ if and .MfaEnabled (ne .Role "SuperAdmin") }}<button onclick="disableUserMfa({{ .ID }},'{{ .Username }}')">关闭 MFA</button>{{ end }}</span>{{ end }}</td></tr>
+            {{ else }}
+              <tr><td colspan="6" class="hint">暂无管理员账号</td></tr>
             {{ end }}
             </tbody>
           </table>
+          <p class="msg" id="userMsg" style="display:none"></p>
         {{ end }}
       </div>
+
+    <!-- ========== Reset another admin's password ========== -->
+    <div class="modal-mask" id="userPwdModal" style="display:none">
+      <div class="modal modal-sm" onclick="event.stopPropagation()">
+        <div class="modal-head"><span id="userPwdTitle">重置密码</span><button class="modal-x" onclick="closeModal('userPwdModal')">×</button></div>
+        <div class="modal-body">
+          <p class="hint">为 <b id="userPwdName"></b> 设置新密码；保存后该账号所有已登录会话立即失效，需用新密码重新登录。</p>
+          <label>新密码（至少 8 位）</label>
+          <input id="userPwdNew" type="password" data-secret autocomplete="new-password" placeholder="••••••••" onkeydown="if(event.key==='Enter')doResetUserPwd()">
+          <p class="msg err" id="userPwdMsg" style="display:none"></p>
+        </div>
+        <div class="modal-foot">
+          <button onclick="closeModal('userPwdModal')">取消</button>
+          <button class="primary" onclick="doResetUserPwd()">保存新密码</button>
+        </div>
+      </div>
+    </div>
 
     {{ else if eq .View "llm" }}
       <div class="panel">
@@ -688,7 +950,7 @@
         <p class="hint">可添加多个 API 站点，每个站点可挂多个模型（可自定义任意模型名）；点卡片上的模型名可切换当前使用项。标记为默认的站点用于链接识别与批量补料。</p>
 
         {{ if eq (len .LlmConfigs) 0 }}
-          <p class="hint" style="padding:18px 0">还没有配置，点击右上角添加。</p>
+          <p class="hint" style="padding:18px 0">还没有配置提供商。点击右上角「添加自定义提供商」，可从 OpenAI、DeepSeek、通义千问等预设快速创建，或填写任意 OpenAI 兼容站点的信息。</p>
         {{ else }}
         <div class="provider-list">
           {{ range $c := .LlmConfigs }}
@@ -701,15 +963,22 @@
                 {{ if not $c.IsConfigured }}<span class="badge manual">未完成</span>{{ end }}
               </div>
               <div class="provider-meta">{{ $c.ApiEndpoint }}</div>
+              <div class="provider-sub">
+                <span>{{ if $c.HasApiKey }}密钥已配置{{ else }}<span class="key-missing">未配置密钥</span>{{ end }}</span>
+                {{ if $c.Model }}<span>当前使用：<b>{{ $c.Model }}</b></span>{{ end }}
+                {{ if not $c.IsConfigured }}<span class="provider-warn">未完成：{{ if eq $c.ApiEndpoint "" }}缺少接口地址{{ end }}{{ if not $c.HasApiKey }}{{ if eq $c.ApiEndpoint "" }}；{{ end }}缺少 API Key{{ end }}{{ if eq $c.Model "" }}{{ if or (eq $c.ApiEndpoint "") (not $c.HasApiKey) }}；{{ end }}缺少模型{{ end }}</span>{{ end }}
+              </div>
               <div class="provider-models">
                 {{ range $m := $c.Models }}
-                <button class="model-pill{{ if eq $m $c.Model }} on{{ end }}" title="设为当前模型"
-                  onclick="switchModel({{ $c.ID }},'{{ $m }}')">{{ $m }}</button>
+                {{ if eq $m $c.Model }}<button class="model-pill on" title="当前使用中" disabled>{{ $m }}</button>
+                {{ else }}<button class="model-pill" title="设为当前模型"
+                  onclick="switchModel({{ $c.ID }},'{{ $m }}')">{{ $m }}</button>{{ end }}
                 {{ end }}
               </div>
+              <p class="msg provider-test" id="providerTest-{{ $c.ID }}" style="display:none"></p>
             </div>
             <div class="provider-actions">
-              <button onclick="testProvider({{ $c.ID }})">检测</button>
+              <button onclick="testProvider({{ $c.ID }}, this)">检测</button>
               <button onclick="openProvider(this)" data-id="{{ $c.ID }}" data-name="{{ $c.Name }}" data-protocol="{{ $c.Protocol }}"
                 data-endpoint="{{ $c.ApiEndpoint }}" data-model="{{ $c.Model }}" data-models="{{ join $c.Models "," }}"
                 data-haskey="{{ if $c.HasApiKey }}1{{ else }}0{{ end }}"
@@ -717,7 +986,8 @@
                 data-retryon="{{ join $c.RetryOn "," }}"
                 data-default="{{ if $c.IsDefault }}1{{ else }}0{{ end }}">编辑</button>
               {{ if not $c.IsDefault }}<button onclick="setDefaultProvider({{ $c.ID }})">设为默认</button>{{ end }}
-              <button class="danger" onclick="delProvider({{ $c.ID }})">×</button>
+              <button class="danger" title="删除提供商" onclick="delProvider(this)" data-id="{{ $c.ID }}" data-name="{{ $c.Name }}"
+                data-default="{{ if $c.IsDefault }}1{{ else }}0{{ end }}" data-total="{{ len $.LlmConfigs }}">×</button>
             </div>
           </div>
           {{ end }}
@@ -732,6 +1002,7 @@
         <div class="panel-title">账号信息</div>
         <div class="kv-row"><span>用户名</span><b>{{ .User }}</b></div>
         <div class="kv-row"><span>角色</span><b>{{ .Role }}</b></div>
+        {{ if .MyCreatedAt }}<div class="kv-row"><span>账号创建</span><b>{{ .MyCreatedAt }}</b></div>{{ end }}
       </div>
 
       <div class="panel">
@@ -744,16 +1015,26 @@
         {{ if not .MyMfa }}
         <button class="primary" id="mfaEnableBtn" onclick="mfaStart()">开启 MFA</button>
         <div class="mfa-setup" id="mfaSetup" style="display:none">
-          <p class="hint">1. 在验证器 App（Google Authenticator / Microsoft Authenticator 等）中手动添加账号，密钥如下：</p>
+          <p class="hint">1. 用验证器 App（Google Authenticator / Microsoft Authenticator 等）扫码添加账号：</p>
+          <div class="mfa-qr">
+            <img id="mfaQrImg" alt="扫码绑定 MFA" style="display:none">
+          </div>
+          <p class="hint">或手动添加账号，密钥如下：</p>
           <div class="secret-box">
             <code id="mfaSecret"></code>
             <button type="button" onclick="copySecret()">复制</button>
+          </div>
+          <p class="hint">或复制下面的绑定链接，直接粘贴到验证器 App 导入（与上方密钥等效）：</p>
+          <div class="secret-box">
+            <code id="mfaQrUri"></code>
+            <button type="button" onclick="copyQrUri()">复制链接</button>
           </div>
           <p class="hint">2. 输入 App 显示的 6 位动态码完成绑定：</p>
           <div class="toolbar" style="margin:0">
             <input id="mfaCode" placeholder="000000" maxlength="6" style="width:130px">
             <button class="primary" onclick="mfaConfirm()">确认开启</button>
             <button onclick="mfaCancel()">取消</button>
+            <button onclick="mfaRegenerate()">重新生成</button>
           </div>
         </div>
         {{ else }}
@@ -779,18 +1060,37 @@
         <p class="msg" id="exportMsg" style="display:none"></p>
       </div>
 
+      {{ if .IsSuperAdmin }}
+      <div class="panel">
+        <div class="panel-title">导入备份包</div>
+        <p class="hint">上传之前导出的备份包（zip）恢复数据。链接恢复到下方选定的发布库；已存在的链接（按链接地址判断）会跳过，不重复建链接；包里没有的发布库会按名新建。文件不超过 10MB，包内不含任何密码或密钥，导入也不会写入密钥类内容。</p>
+        <label>恢复到发布库</label>
+        <select id="importPkgLib">{{ if not .Libs }}<option value="">无可用发布库（全部已全站隐藏）</option>{{ end }}{{ range .Libs }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select>
+        <label>选择备份包</label>
+        <input type="file" id="importPkgFile" accept=".zip,application/zip">
+        <label>输入当前账号密码以确认</label>
+        <input type="password" id="importPkgPwd" placeholder="••••••••" autocomplete="new-password" onkeydown="if(event.key==='Enter')importPackage()">
+        <div class="btn-row">
+          <button class="primary" id="importPkgBtn" onclick="importPackage()"{{ if not .Libs }} disabled title="没有可用的发布库（全部已全站隐藏）"{{ end }}>上传并恢复</button>
+        </div>
+        <p class="msg" id="importMsg" style="display:none"></p>
+      </div>
+      {{ end }}
+
       <div class="panel">
         <div class="panel-title">修改密码</div>
         <label>当前密码</label>
-        <input type="password" id="oldPwd" autocomplete="new-password">
+        <input type="password" id="oldPwd" autocomplete="new-password" oninput="pwdLiveCheck()">
         <label>新密码</label>
-        <input type="password" id="newPwd1" placeholder="至少 8 位" autocomplete="new-password">
+        <input type="password" id="newPwd1" placeholder="至少 8 位" autocomplete="new-password" oninput="pwdLiveCheck()">
         <label>确认新密码</label>
-        <input type="password" id="newPwd2" autocomplete="new-password">
+        <input type="password" id="newPwd2" autocomplete="new-password" oninput="pwdLiveCheck()">
+        <p class="hint" id="pwdHint" style="display:none"></p>
         <button class="primary" id="pwdBtn" onclick="changePwd()">保存</button>
         <p class="msg" id="pwdMsg" style="display:none"></p>
       </div>
 
+      {{ if .IsSuperAdmin }}
       <div class="panel" id="notifyPanel">
         <div class="panel-title">通知渠道（投稿提醒）</div>
         <p class="hint">用户提交投稿后，按下面启用的渠道推送一条消息，内容包含投稿ID、提交 IP 与每条链接；推送内容可用下方模板自定义。</p>
@@ -801,7 +1101,10 @@
             <label>Webhook 地址</label>
             <input id="dingWebhook" placeholder="https://oapi.dingtalk.com/robot/send?access_token=…" autocomplete="off" spellcheck="false">
             <label>加签密钥（安全设置选「加签」时填）</label>
-            <input id="dingSecret" placeholder="SEC…" autocomplete="off" spellcheck="false">
+            <div class="secret-row">
+              <input id="dingSecret" type="password" placeholder="留空表示不修改" autocomplete="new-password" spellcheck="false">
+              <button type="button" class="secret-toggle" id="dingSecretToggle" onclick="toggleSecret('dingSecret','dingSecretToggle')">显示</button>
+            </div>
           </div>
 
           <div class="notify-card">
@@ -812,14 +1115,31 @@
             </div>
             <div class="notify-row2">
               <div><label>账号</label><input id="smtpUser" placeholder="you@example.com" autocomplete="off" spellcheck="false"></div>
-              <div><label>密码 / 授权码</label><input id="smtpPassword" placeholder="留空表示不修改" data-secret="1" autocomplete="new-password"></div>
+              <div><label>密码 / 授权码</label><div class="secret-row"><input id="smtpPassword" type="password" placeholder="留空表示不修改" autocomplete="new-password"><button type="button" class="secret-toggle" id="smtpPasswordToggle" onclick="toggleSecret('smtpPassword','smtpPasswordToggle')">显示</button></div></div>
             </div>
             <div class="notify-row2">
               <div><label>发件人</label><input id="mailFrom" placeholder="留空则用账号" autocomplete="off"></div>
               <div><label>收件人</label><input id="mailTo" placeholder="多个用逗号分隔" autocomplete="off"></div>
             </div>
             <label class="notify-switch" style="margin-top:6px"><input type="checkbox" id="smtpUseTls"> 使用 SSL/TLS 直连（465 端口）</label>
+            <p class="hint">465 端口通常配合 SSL/TLS 直连；587 端口通常不勾选。</p>
           </div>
+        </div>
+
+        <div class="notify-card" style="margin-top:10px">
+          <label class="notify-switch"><input type="checkbox" id="digestEnabled"> 失效周汇总推送</label>
+          <p class="hint">按下面的时间推送一次新增失效（标题、域名、失效原因），超 20 条只列前 20 条加总数；没有新增失效时推送一条“无新增失效”。未启用任何通知渠道时不推送。建议间隔不小于 1 天。</p>
+          <div class="notify-row2">
+            <div><label>推送时间（cron 表达式：分 时 日 月 周）</label><input id="digestCron" placeholder="0 9 * * 1" autocomplete="off" spellcheck="false"></div>
+            <div><label>上次推送</label><input id="digestLastDeliveredAt" readonly autocomplete="off"></div>
+          </div>
+          <div class="notify-row2">
+            <div><label>下次推送</label><input id="digestNextRun" readonly autocomplete="off"></div>
+            <div style="align-self:end"><button onclick="testDigest()">发送测试汇总</button></div>
+          </div>
+          <p class="hint">测试发送使用已保存的配置，不影响本周的正式推送；修改后请先点「保存通知设置」再测试。</p>
+          <label id="digestPreviewLabel" style="display:none;margin-top:8px">上次测试汇总内容</label>
+          <textarea id="digestPreview" rows="8" readonly spellcheck="false" style="display:none" placeholder="测试汇总内容"></textarea>
         </div>
 
         <label>推送内容模板 <span class="notify-tip">可用占位符：{code} {ip} {count} {library} {items} {time}</span></label>
@@ -829,8 +1149,12 @@
           <button class="primary" onclick="saveNotify()">保存通知设置</button>
           <button onclick="testNotify()">发送测试通知</button>
         </div>
+        <p class="hint">测试发送使用已保存的配置；修改渠道后请先点「保存通知设置」再测试。</p>
         <p class="msg" id="notifyMsg" style="display:none"></p>
       </div>
+      {{ else }}
+      <p class="hint">通知渠道仅超级管理员可配置。</p>
+      {{ end }}
       </div>
     {{ end }}
     </div>
@@ -853,6 +1177,29 @@
             <button class="primary" onclick="saveLib()">保存</button>
             <button onclick="closeModal('libModal')">取消</button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ========== Recognition task modal (opened from the publish toolbar: the same list as the task center, without batch selection) ========== -->
+    {{/* Library options for the per-task import target selector (rendered by admin.js).
+          Global, not inside the tasks view: the publish page's modal needs it too. */}}
+    <select id="taskLibSource" style="display:none">{{ range .Libs }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select>
+    <div class="modal-mask" id="recogTaskModal" style="display:none">
+      <div class="modal wide" onclick="event.stopPropagation()">
+        <div class="modal-head">
+          <span>识别任务</span>
+          <span style="margin-left:auto;display:flex;gap:8px;align-items:center">
+            <button onclick="loadRecogTasks()">刷新</button>
+            <button class="modal-x" onclick="closeModal('recogTaskModal')">×</button>
+          </span>
+        </div>
+        <div class="modal-body">
+          <div id="recogTaskList" class="task-list"><div class="sub-empty">正在加载任务…</div></div>
+        </div>
+        <div class="modal-foot">
+          <button class="primary" onclick="goTaskCenter()">打开任务中心</button>
+          <button onclick="closeModal('recogTaskModal')">关闭</button>
         </div>
       </div>
     </div>
@@ -934,7 +1281,8 @@
         </div>
         <div class="modal-foot" id="linkFootDefault">
           <button onclick="closeModal('linkModal')">取消</button>
-          <button class="primary" onclick="saveLink()">保存</button>
+          <button class="primary" id="lfSave" onclick="saveLink()">保存</button>
+          <button class="primary" id="lfSaveApprove" style="display:none" onclick="saveSubEdit(true)">保存并通过</button>
         </div>
         <div class="modal-foot" id="linkFootTask" style="display:none">
           <span class="hint" id="taskFootHint" style="margin-right:auto"></span>
@@ -945,22 +1293,84 @@
       </div>
     </div>
 
-    <!-- ========== New category option modal ========== -->
-    <div class="modal-mask" id="catNewModal" style="display:none">
+    <!-- ========== Manage categories modal (tabs: create / rename / delete / merge / empty scan) ========== -->
+    <div class="modal-mask" id="catManageModal" style="display:none">
       <div class="modal modal-sm" onclick="event.stopPropagation()">
-        <div class="modal-head"><span>新建选项</span><button class="modal-x" onclick="closeModal('catNewModal')">×</button></div>
+        <div class="modal-head"><span>管理分组</span><button class="modal-x" onclick="closeModal('catManageModal')">×</button></div>
         <div class="modal-body">
           <label>分类</label>
-          <select id="catNewKind">
+          <select id="catManageKind" onchange="catManageKindChanged()">
             {{ range .CatSections }}<option value="{{ .Kind }}">{{ .Title }}</option>{{ end }}
           </select>
-          <label>名称</label>
-          <input id="catNew" placeholder="输入名称，回车创建" onkeydown="if(event.key==='Enter')catAdd()">
-          <p class="msg err" id="catNewMsg" style="display:none"></p>
+          <div class="modal-tabs">
+            <button type="button" class="cat-manage-tab on" data-tab="create" onclick="catManageTab('create')">新建</button>
+            <button type="button" class="cat-manage-tab" data-tab="rename" onclick="catManageTab('rename')">重命名</button>
+            <button type="button" class="cat-manage-tab" data-tab="delete" onclick="catManageTab('delete')">删除</button>
+            <button type="button" class="cat-manage-tab" data-tab="merge" onclick="catManageTab('merge')">合并</button>
+            <button type="button" class="cat-manage-tab" data-tab="empty" onclick="catManageTab('empty')">空检测</button>
+          </div>
+          <div id="catTabCreate">
+            <label>名称</label>
+            <input id="catNew" placeholder="输入名称，回车创建" onkeydown="if(event.key==='Enter')catAdd()">
+            <div class="btn-row">
+              <button class="primary" onclick="catAdd()">创建</button>
+            </div>
+          </div>
+          <div id="catTabRename" style="display:none">
+            <label>原名称</label>
+            <select id="catRenameFrom"></select>
+            <label>新名称</label>
+            <input id="catRenameTo" placeholder="输入新名称" onkeydown="if(event.key==='Enter')catManageRename()">
+            <p class="hint">重命名会同步更新已使用该选项的链接。</p>
+            <div class="btn-row">
+              <button class="primary" onclick="catManageRename()">重命名</button>
+            </div>
+          </div>
+          <div id="catTabDelete" style="display:none">
+            <label>名称</label>
+            <select id="catDeleteName"></select>
+            <p class="hint">仍被未删除链接使用的分组/平台/链接形式不能删除；标签可二次确认强制删除并解除关联。</p>
+            <div class="btn-row">
+              <button class="danger-solid" onclick="catManageDelete()">删除</button>
+            </div>
+          </div>
+          <div id="catTabMerge" style="display:none">
+            <label>保留项</label>
+            <select id="catMergeTo" onchange="catMergeToChanged()"></select>
+            <label>被合并项（源）</label>
+            <div id="catMergeSources"></div>
+            <button type="button" class="cat-merge-add" id="catMergeAddSrc" onclick="catMergeAddSource()">+ 添加一组源</button>
+            <p class="hint">多个源项的链接关联会一起迁移到保留项，然后删除这些源项。</p>
+            <div class="btn-row">
+              <button class="primary" onclick="catMerge()">合并</button>
+              <button type="button" onclick="catMergeCase()" title="把当前分类下仅大小写不同的重复项自动合并，保留首字母大写者">合并大小写重复项</button>
+            </div>
+          </div>
+          <div id="catTabEmpty" style="display:none">
+            <p class="hint">按全部未删除链接计数（包括全站隐藏发布库和待审核投稿），只列出 0 条链接引用的空项。删除前服务器会再次核对，检测后变为在用的项会被跳过。</p>
+            <div class="btn-row">
+              <button type="button" class="primary" id="catEmptyScanBtn" onclick="catEmptyScan()">开始检测</button>
+            </div>
+            <p class="hint" id="catEmptySummary">尚未检测。切换上方分类后，检测对应分类的空项。</p>
+            <div class="cat-empty-list" id="catEmptyList" style="display:none"></div>
+            <div class="btn-row cat-empty-actions">
+              <button type="button" id="catEmptySelectAllBtn" onclick="catEmptySelectAll()" disabled>全选</button>
+              <button type="button" class="danger" id="catEmptyDeleteSelectedBtn" onclick="catEmptyDeleteSelected()" disabled>删除选中</button>
+              <button type="button" class="danger-solid" id="catEmptyDeleteAllBtn" onclick="catEmptyDeleteAll()" disabled>删除全部空项</button>
+            </div>
+          </div>
+          <div id="catTagTools" style="display:none">
+            <div class="cat-manage-sep"></div>
+            <label>标签整理</label>
+            <p class="hint">收敛同义标签并清理组织名、域名、孤立数字等噪声标签；已关联链接会自动迁到规范标签。</p>
+            <div class="btn-row">
+              <button type="button" onclick="normalizeTags()">整理标签</button>
+            </div>
+          </div>
+          <p class="msg err" id="catManageMsg" style="display:none"></p>
         </div>
         <div class="modal-foot">
-          <button onclick="closeModal('catNewModal')">取消</button>
-          <button class="primary" onclick="catAdd()">创建</button>
+          <button onclick="closeModal('catManageModal')">取消</button>
         </div>
       </div>
     </div>
@@ -975,7 +1385,7 @@
         <div class="modal-body">
           <p class="hint">提交后识别在后台进行，可关闭本窗口；完成后到任务中心点「导入」即可入库。</p>
           <label>导入到发布库</label>
-          <select id="taskNewLib">{{ range .Libs }}<option value="{{ .ID }}"{{ if eq .ID $.DefaultLibID }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select>
+          <select id="taskNewLib">{{ if not .Libs }}<option value="">无可用发布库（全部已全站隐藏）</option>{{ end }}{{ range .Libs }}<option value="{{ .ID }}"{{ if eq .ID $.DefaultLibID }} selected{{ end }}>{{ .Name }}</option>{{ end }}</select>
           <label style="margin-top:10px">粘贴链接（每行一条，可附说明）</label>
           <textarea id="taskNewText" rows="8" placeholder="https://example.com/app.exe（每行一条，可附提取码等说明）"></textarea>
           <p class="msg err" id="taskNewMsg" style="display:none"></p>
@@ -1033,28 +1443,29 @@
     </div>
 
     <!-- ========== Reorder libraries ========== -->
-    {{ if .Libs }}
+    {{ if .ManageLibs }}
     <div class="modal-mask" id="libOrderModal" style="display:none">
       <div class="modal modal-sm lib-manage-modal" onclick="event.stopPropagation()">
         <div class="modal-head"><span>管理发布库</span><button class="modal-x" onclick="closeLibOrder()">×</button></div>
         <div class="modal-body">
-          <p class="hint" style="margin:0 0 10px">拖动左侧把手排序（↑ ↓ 微调），行内可直接改名、切换网页端 / 客户端、删除发布库；排序改动点「保存顺序」生效。</p>
+          <p class="hint" style="margin:0 0 10px">拖动左侧把手排序（↑ ↓ 微调），行内可直接改名、切换全站显示 / 隐藏与网页端 / 客户端、删除发布库；全站隐藏的库仅在此处可见，数据与渠道开关保留。排序改动点「保存顺序」生效。</p>{{ if gt .SiteHiddenLibCount 0 }}<p class="hint" style="margin:0 0 10px">当前全站隐藏 {{ .SiteHiddenLibCount }} 个发布库、{{ .SiteHiddenLinkCount }} 条链接（不计入看板统计）。</p>{{ end }}
           <div class="lib-manage-all">
             <span aria-hidden="true"></span>
             <span class="lib-manage-all-name">全部发布库</span>
-            <span class="lib-order-count">{{ .AllCount }} 条</span>
+            <span class="lib-order-count">{{ .ManageAllCount }} 条{{ if gt .UnassignedCount 0 }}（含未分配 {{ .UnassignedCount }} 条）{{ end }}</span>
             <span class="lib-manage-ch">
-              <button type="button" class="ch-pill {{ .WebState }}" data-state="{{ .WebState }}" onclick="toggleAllChannels(true, this)" title="全部库网页端：点击统一切换">网页端</button>
-              <button type="button" class="ch-pill {{ .ClientState }}" data-state="{{ .ClientState }}" onclick="toggleAllChannels(false, this)" title="全部库客户端：点击统一切换">客户端</button>
+              <button type="button" class="ch-pill {{ .WebState }}" data-state="{{ .WebState }}" onclick="toggleAllChannels(true, this)" title="全部可见发布库网页端：点击统一切换（全站隐藏库不受影响）"{{ if not .Libs }} disabled{{ end }}>网页端</button>
+              <button type="button" class="ch-pill {{ .ClientState }}" data-state="{{ .ClientState }}" onclick="toggleAllChannels(false, this)" title="全部可见发布库客户端：点击统一切换（全站隐藏库不受影响）"{{ if not .Libs }} disabled{{ end }}>客户端</button>
             </span>
           </div>
           <div class="lib-order-list" id="libOrderList">
-            {{ range .Libs }}
-            <div class="lib-order-item" data-id="{{ .ID }}" data-name="{{ .Name }}" data-desc="{{ ptr .Description }}" data-web="{{ .VisibleOnWeb }}" data-client="{{ .VisibleOnClient }}" draggable="true">
+            {{ range .ManageLibs }}
+            <div class="lib-order-item{{ if .SiteHidden }} site-hidden{{ end }}" data-id="{{ .ID }}" data-name="{{ .Name }}" data-desc="{{ ptr .Description }}" data-web="{{ .VisibleOnWeb }}" data-client="{{ .VisibleOnClient }}" data-site-hidden="{{ .SiteHidden }}" draggable="true">
               <span class="lib-order-grip" aria-hidden="true"><svg viewBox="0 0 10 16" width="10" height="16"><circle cx="3" cy="4" r="1.2"/><circle cx="7" cy="4" r="1.2"/><circle cx="3" cy="8" r="1.2"/><circle cx="7" cy="8" r="1.2"/><circle cx="3" cy="12" r="1.2"/><circle cx="7" cy="12" r="1.2"/></svg></span>
               <input class="lib-order-name-input" value="{{ .Name }}" title="点击修改名称，回车或移开保存" onchange="libManageRename(this)" onkeydown="if(event.key==='Enter'){this.blur()}" onclick="event.stopPropagation()">
               <span class="lib-order-count">{{ .LinkCount }} 条</span>
               <span class="lib-manage-ch">
+                <button type="button" class="ch-pill site-pill {{ if .SiteHidden }}off{{ else }}on{{ end }}" onclick="libManageSiteToggle(this)" title="全站显示/隐藏：隐藏后仅在本弹窗可见">{{ if .SiteHidden }}已隐藏{{ else }}全站显示{{ end }}</button>
                 <button type="button" class="ch-pill {{ if .VisibleOnWeb }}on{{ else }}off{{ end }}" data-ch="web" onclick="libManageToggle(this)" title="切换网页端显示">网页端</button>
                 <button type="button" class="ch-pill {{ if .VisibleOnClient }}on{{ else }}off{{ end }}" data-ch="client" onclick="libManageToggle(this)" title="切换客户端显示">客户端</button>
               </span>
@@ -1106,8 +1517,21 @@
           <label>提供商名称</label>
           <input id="pfName" name="llm-profile-name" placeholder="例如 OpenAI / 中转站 A" autocomplete="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other">
           <label>API 密钥</label>
-          <input id="pfKey" type="text" data-secret="1" placeholder="sk-..." autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" data-bwignore="true">
+          <div class="secret-row">
+            <input id="pfKey" type="text" data-secret="1" placeholder="sk-..." autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" data-bwignore="true">
+            <button type="button" class="secret-toggle" id="pfKeyToggle" onclick="togglePfKey()">显示</button>
+          </div>
           <p class="hint" id="pfKeyHint" style="display:none">已保存密钥，留空表示不修改。</p>
+
+          <div class="form-section">从预设创建（可选）</div>
+          <select id="pfPreset" onchange="applyProviderPreset(this.value)">
+            <option value="">选择预设…</option>
+            <option value="openai">OpenAI</option><option value="anthropic">Anthropic</option>
+            <option value="gemini">Gemini</option><option value="deepseek">DeepSeek</option>
+            <option value="qwen">通义千问</option><option value="moonshot">Kimi 月之暗面</option>
+            <option value="zhipu">智谱 GLM</option><option value="siliconflow">硅基流动</option>
+          </select>
+          <p class="hint">选择预设将填入名称、协议、端点与模型列表，API Key 需另行填写。</p>
 
           <div class="form-section">端点设置</div>
           <div class="form-2col">
@@ -1179,15 +1603,6 @@
             <label><input type="checkbox" id="pfDefault"> 设为默认配置</label>
           </div>
 
-          <div class="form-section">从预设创建（可选）</div>
-          <select id="pfPreset" onchange="applyProviderPreset(this.value)">
-            <option value="">选择预设…</option>
-            <option value="openai">OpenAI</option><option value="anthropic">Anthropic</option>
-            <option value="gemini">Gemini</option><option value="deepseek">DeepSeek</option>
-            <option value="qwen">通义千问</option><option value="moonshot">Kimi 月之暗面</option>
-            <option value="zhipu">智谱 GLM</option><option value="siliconflow">硅基流动</option>
-          </select>
-
           <p class="msg err" id="pfMsg" style="display:none"></p>
         </div>
         <div class="modal-foot">
@@ -1224,6 +1639,15 @@
           <div id="askRenameBox" style="display:none">
             <label>输入新名称</label>
             <input id="askValue" placeholder="新名称">
+          </div>
+          <div id="askSourceBox" style="display:none">
+            <label for="askSource">检测来源</label>
+            <select id="askSource">
+              <option value="server">服务器</option>
+              <option value="browser">本地浏览器（仅测可达 / 不可达）</option>
+            </select>
+            <div class="hint">本地浏览器检测需保持本页打开。</div>
+            <div class="hint" id="askSourceHttpsHint" style="display:none">当前管理端为 https，http:// 链接会被浏览器拦截而判不通，如需测 http:// 链接请用服务器源。</div>
           </div>
         </div>
         <div class="modal-foot">

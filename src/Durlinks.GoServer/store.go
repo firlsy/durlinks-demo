@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -33,7 +34,12 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (string, []any) {
 
 	if public {
 		conds = append(conds, `l."IsHidden" = `+d.False(), `l."IsDeleted" = `+d.False())
-		conds = append(conds, `lib."Id" IS NOT NULL`, `lib."IsDeleted" = `+d.False())
+		// M2 (global logic 2026-12-10): defense in depth — a pending
+		// submission must never appear on the public page, even if its
+		// IsHidden flag was flipped by mistake (it shares the flag with
+		// manual hides).
+		conds = append(conds, `l."SubmissionState" <> 1`)
+		conds = append(conds, `lib."Id" IS NOT NULL`, `lib."IsDeleted" = `+d.False(), `lib."IsSiteHidden" = `+d.False())
 		if q.Channel == "client" {
 			conds = append(conds, `lib."VisibleOnClient" = `+d.True())
 		} else {
@@ -41,6 +47,16 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (string, []any) {
 		}
 	} else {
 		conds = append(conds, `l."IsDeleted" = `+d.False())
+		// Site-hidden libraries are invisible in the admin list too (only
+		// the manage-libraries dialog shows them); NULL-library legacy
+		// rows keep their current visibility. The one exception is loading
+		// a single pending submission for review editing (q.ID > 0): the
+		// review queue stays visible even when its library is hidden.
+		if q.ID > 0 {
+			conds = append(conds, `(`+d.siteVisibleJoinCond("lib")+` OR l."SubmissionState" = 1)`)
+		} else {
+			conds = append(conds, d.siteVisibleJoinCond("lib"))
+		}
 	}
 
 	if q.ID > 0 {
@@ -53,12 +69,32 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (string, []any) {
 		args = append(args, *q.LibraryID)
 	}
 
+	// Featured channel: only starred links. With public=true the visibility
+	// conditions above already apply, so this is purely an additional AND.
+	if q.StarredOnly {
+		conds = append(conds, `l."IsStarred" = `+d.True())
+	}
+
+	// Hot list: only links somebody actually clicked — a zero-click row in
+	// a "hot" ranking is noise, and an all-zero library shows the empty
+	// state instead of the whole catalogue in arbitrary order.
+	if q.HotOnly {
+		conds = append(conds, `l."ClickCount" > 0`)
+	}
+
 	if q.Q != "" {
-		kw := "%" + q.Q + "%"
+		// P2-2 (global review 2026-12-10): escape LIKE wildcards in the
+		// keyword, like the group/platform branches below do — searching
+		// "100%" must not match every row containing "100".
+		kw := "%" + escapeLike(q.Q) + "%"
 		like := d.likeOp()
-		conds = append(conds, fmt.Sprintf(`(l."Title" %s ? OR l."Url" %s ? OR l."GroupName" %s ? OR COALESCE(l."Summary",'') %s ? OR COALESCE(l."Platform",'') %s ?)`,
-			like, like, like, like, like))
-		args = append(args, kw, kw, kw, kw, kw)
+		// Keyword search also covers the multi-URL field (LinkUrls) and the
+		// sub-links (LinkSubLinks Url + Title): a visitor searching for a
+		// command or address that only appears in a sub-link must find the
+		// link (e.g. "irm" inside "irm https://get.activated.win | iex").
+		conds = append(conds, fmt.Sprintf(`(l."Title" %s ? ESCAPE '\' OR l."Url" %s ? ESCAPE '\' OR l."GroupName" %s ? ESCAPE '\' OR COALESCE(l."Summary",'') %s ? ESCAPE '\' OR COALESCE(l."Platform",'') %s ? ESCAPE '\' OR EXISTS (SELECT 1 FROM "LinkUrls" lu WHERE lu."LinkId" = l."Id" AND lu."Url" %s ? ESCAPE '\') OR EXISTS (SELECT 1 FROM "LinkSubLinks" sl WHERE sl."LinkId" = l."Id" AND (sl."Url" %s ? ESCAPE '\' OR COALESCE(sl."Title",'') %s ? ESCAPE '\')))`,
+			like, like, like, like, like, like, like, like))
+		args = append(args, kw, kw, kw, kw, kw, kw, kw, kw)
 	}
 
 	// Groups: prefer multi-values, fall back to single; comma-wrapped for atomic matching
@@ -112,6 +148,23 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (string, []any) {
 		args = append(args, q.LinkType)
 	}
 
+	// Probe status: exact value, or the "failed" (broken set) / "unprobed" sentinels
+	if q.CheckStatus != "" {
+		switch q.CheckStatus {
+		case "failed":
+			failed := checkFailedStatuses()
+			conds = append(conds, `l."CheckStatus" IN (`+placeholders(len(failed))+`)`)
+			for _, s := range failed {
+				args = append(args, s)
+			}
+		case "unprobed":
+			conds = append(conds, `COALESCE(l."CheckStatus",'') = ''`)
+		default:
+			conds = append(conds, `l."CheckStatus" = ?`)
+			args = append(args, q.CheckStatus)
+		}
+	}
+
 	return " WHERE " + strings.Join(conds, " AND "), args
 }
 
@@ -137,6 +190,8 @@ func (d *DB) countLinks(q LinkQuery, public bool) (int, error) {
 // If the page were queried directly with the user's page value and only "corrected" to a
 // valid value after hitting an empty page, the UI would show contradictory text like
 // "Page 5/5 · no matching links". Counting first removes that window.
+// The COUNT runs exactly once: queryLinkPage takes the already-counted total
+// instead of counting again like queryLinks does.
 func (d *DB) queryLinksClamped(q LinkQuery, public bool, maxSize int) (items []LinkDto, total, page, pageSize int, err error) {
 	q.Page = max(1, q.Page)
 	pageSize = clamp(q.PageSize, 1, maxSize)
@@ -157,12 +212,25 @@ func (d *DB) queryLinksClamped(q LinkQuery, public bool, maxSize int) (items []L
 	if total == 0 {
 		return []LinkDto{}, 0, page, pageSize, nil
 	}
-	items, _, err = d.queryLinks(q, public)
+	items, err = d.queryLinkPage(q, public, total)
 	return items, total, page, pageSize, err
 }
 
 // queryLinks queries links with pagination and fills in urls / subLinks / tags.
 func (d *DB) queryLinks(q LinkQuery, public bool) ([]LinkDto, int, error) {
+	total, err := d.countLinks(q, public)
+	if err != nil {
+		return nil, 0, err
+	}
+	items, err := d.queryLinkPage(q, public, total)
+	return items, total, err
+}
+
+// queryLinkPage fetches one page of links for a total that has already been
+// counted. It does the pagination normalization and the row query; the COUNT
+// itself lives in countLinks so callers that already counted do not pay for
+// a second one.
+func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, error) {
 	q.Page = max(1, q.Page)
 	limit := adminMaxPageSize
 	if public {
@@ -183,47 +251,61 @@ func (d *DB) queryLinks(q LinkQuery, public bool) ([]LinkDto, int, error) {
 	where, args := d.buildLinkWhere(q, public)
 	base := ` FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"` + where
 
-	var total int
-	if err := d.sql.QueryRow(d.Rebind(`SELECT COUNT(*)`+base), args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
 	items := []LinkDto{}
 	if total == 0 {
-		return items, 0, nil
+		return items, nil
 	}
 
 	offset := (q.Page - 1) * q.PageSize
 	listSQL := d.Rebind(`SELECT l."Id", l."SortOrder", l."LinkType", l."GroupName", l."Title", l."Url",
 		l."ExtractCode", l."ExpireAt", l."Platform", l."Version", l."Remark", l."Summary",
-		l."CreatedAt", l."ImportSource", l."IsHidden", l."IsDeleted", l."LibraryId", lib."Name",
-		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt",
-		COALESCE(l."IconUrl", '')` + base +
-		` ORDER BY l."SortOrder", l."Id" LIMIT ? OFFSET ?`)
+		l."CreatedAt", l."ImportSource", l."IsHidden", l."IsDeleted", l."LibraryId", lib."Name", lib."VisibleOnWeb",
+		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckSource",
+		l."CheckFailStreak", l."AutoHiddenAt", l."SubmissionState",
+		COALESCE(l."IconUrl", ''), l."IsStarred", l."StarredAt", l."ClickCount", l."LastClickedAt",
+		COALESCE(l."PendingTags", '')` + base +
+		featuredOrderBy(q) + ` LIMIT ? OFFSET ?`)
 	rows, err := d.sql.Query(listSQL, append(args, q.PageSize, offset)...)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer rows.Close()
 
+	// PendingTags snapshots, parallel to items: a pending submission's tags
+	// live there until approval, not in LinkTags (see the fill after
+	// attachDetails).
+	var pendingTags []string
 	for rows.Next() {
 		var (
 			it                                 LinkDto
 			sortOrder, importSource            int
 			extract, expire, platform, version sql.NullString
 			remark, summary, libraryName       sql.NullString
+			libVisible                         sql.NullBool
 			createdAt                          any
 			isHidden, isDeleted                any
 			libraryID                          sql.NullInt64
 			checkStatus, checkError            string
 			checkHTTP, checkLatency            int
-			checkedAt                          any
+			checkFailStreak                    int
+			checkedAt, autoHiddenAt            any
+			checkSource                        string
+			subState                           int
+			isStarred                          any
+			starredAt                          any
+			clickCount                         int
+			lastClickedAt                      any
+			pendingTagJSON                     string
 		)
 		if err := rows.Scan(&it.ID, &sortOrder, &it.LinkType, &it.GroupName, &it.Title, &it.URL,
 			&extract, &expire, &platform, &version, &remark, &summary,
-			&createdAt, &importSource, &isHidden, &isDeleted, &libraryID, &libraryName,
-			&checkStatus, &checkHTTP, &checkError, &checkLatency, &checkedAt, &it.IconURL); err != nil {
-			return nil, 0, err
+			&createdAt, &importSource, &isHidden, &isDeleted, &libraryID, &libraryName, &libVisible,
+			&checkStatus, &checkHTTP, &checkError, &checkLatency, &checkedAt, &checkSource,
+			&checkFailStreak, &autoHiddenAt, &subState, &it.IconURL, &isStarred, &starredAt,
+			&clickCount, &lastClickedAt, &pendingTagJSON); err != nil {
+			return nil, err
 		}
+		it.SubmissionState = subState
 		it.SortOrder = sortOrder
 		it.ExtractCode = nullableString(extract)
 		it.ExpireAt = nullableString(expire)
@@ -243,32 +325,104 @@ func (d *DB) queryLinks(q LinkQuery, public bool) ([]LinkDto, int, error) {
 		}
 		it.IsHidden = scanBool(isHidden)
 		it.IsDeleted = scanBool(isDeleted)
+		it.IsStarred = scanBool(isStarred)
+		if t := scanTime(starredAt); !t.IsZero() {
+			s := isoTime(t)
+			it.StarredAt = &s
+		}
 		it.LibraryID = nullableInt(libraryID)
 		it.LibraryName = nullableString(libraryName)
+		if libVisible.Valid {
+			v := libVisible.Bool
+			it.LibraryVisible = &v
+		}
+		// CheckStatus / CheckStatusLabel are public-safe — link validity is the same
+		// information a visitor gets by clicking the link — so the public list can
+		// show "检测可用 / 已失效" instead of the internal import source. The probe
+		// details (HTTP code, error text, latency, check time) stay admin-only.
+		it.CheckStatus = checkStatus
+		it.CheckStatusLabel = checkStatusLabel(checkStatus)
 		if !public {
-			it.CheckStatus = checkStatus
-			it.CheckStatusLabel = checkStatusLabel(checkStatus)
+			// CheckSource is admin-only, like the probe details below: the
+			// public list only ever shows "检测可用 / 已失效".
+			it.CheckSource = checkSource
 			it.CheckHTTP = checkHTTP
 			it.CheckError = checkError
 			it.CheckLatency = checkLatency
+			// The Phase 3 streak and auto-hide marker are admin-only too:
+			// the public list never sees a hidden row, and the streak is
+			// a probe detail like the HTTP code.
+			it.CheckFailStreak = checkFailStreak
+			if t := scanTime(autoHiddenAt); !t.IsZero() {
+				s := isoTime(t)
+				it.AutoHiddenAt = &s
+			}
 			if t := scanTime(checkedAt); !t.IsZero() {
 				s := isoTime(t)
 				it.CheckedAt = &s
+			}
+			// Click totals are admin-only too: the public hot tab ranks by
+			// them server-side but never shows counts (3A), and
+			// LastClickedAt is visitor activity timing.
+			it.ClickCount = clickCount
+			if t := scanTime(lastClickedAt); !t.IsZero() {
+				s := isoTime(t)
+				it.LastClickedAt = &s
 			}
 		}
 		it.Urls = []string{}
 		it.SubLinks = []SubLinkDto{}
 		it.Tags = []string{}
 		items = append(items, it)
+		pendingTags = append(pendingTags, pendingTagJSON)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 
 	if err := d.attachDetails(items); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	return items, total, nil
+	if !public {
+		// A pending submission's tags live in the PendingTags snapshot until
+		// approval writes them into LinkTags. Without this fill the admin
+		// edit form opened with empty tags and saving wiped the snapshot.
+		// Admin-only: the public query never returns pending rows, and the
+		// snapshot is review-internal state.
+		for i := range items {
+			if items[i].SubmissionState != SubmissionPending || len(items[i].Tags) > 0 {
+				continue
+			}
+			if raw := strings.TrimSpace(pendingTags[i]); raw != "" {
+				var tags []string
+				if json.Unmarshal([]byte(raw), &tags) == nil && len(tags) > 0 {
+					items[i].Tags = tags
+				}
+			}
+		}
+	}
+	return items, nil
+}
+
+// featuredOrderBy: the featured channel orders by star time, newest first.
+// NULLS LAST is belt-and-braces: the star API always writes StarredAt
+// together with IsStarred, so a starred row without one cannot arise in
+// normal flow — but if one ever did (a manual DB edit, a future import
+// path), it must sort last, not first. Both engines accept the syntax
+// (PostgreSQL natively, SQLite since 3.30). Every other list keeps the
+// existing SortOrder order.
+func featuredOrderBy(q LinkQuery) string {
+	if q.StarredOnly {
+		return ` ORDER BY l."StarredAt" DESC NULLS LAST, l."Id"`
+	}
+	// Hot list: click total first; ties go to the most recently clicked,
+	// then Id for a stable order. Featured wins when both are set (the
+	// tabs are mutually exclusive in the UI; this only settles a hand-made
+	// API query).
+	if q.HotOnly {
+		return ` ORDER BY l."ClickCount" DESC, l."LastClickedAt" DESC NULLS LAST, l."Id"`
+	}
+	return ` ORDER BY l."SortOrder", l."Id"`
 }
 
 // attachDetails batch-loads urls / subLinks / tags (avoids N+1).
@@ -354,7 +508,10 @@ func (d *DB) attachDetails(items []LinkDto) error {
 	return nil
 }
 
-// resolveLibraryID falls back to the first available library when unset or invalid;
+// resolveLibraryID falls back to the first site-visible library when unset;
+// a specified site-hidden (or missing) library resolves to nil so callers
+// reject it — nothing new may be written into a hidden library. Submission
+// approval is the one exception and does not go through here.
 // returns nil when the specified library does not exist.
 func (d *DB) resolveLibraryID(libraryID *int) (*int, error) {
 	return d.resolveLibraryIDQ(d.sql, libraryID)
@@ -369,7 +526,7 @@ func (d *DB) resolveLibraryID(libraryID *int) (*int, error) {
 func (d *DB) resolveLibraryIDQ(q dbQuerier, libraryID *int) (*int, error) {
 	if libraryID != nil && *libraryID > 0 {
 		var n int
-		err := q.QueryRow(d.Rebind(`SELECT COUNT(*) FROM "PublishLibraries" WHERE "Id" = ? AND "IsDeleted" = `+d.False()), *libraryID).Scan(&n)
+		err := q.QueryRow(d.Rebind(`SELECT COUNT(*) FROM "PublishLibraries" WHERE "Id" = ? AND "IsDeleted" = `+d.False()+` AND "IsSiteHidden" = `+d.False()), *libraryID).Scan(&n)
 		if err != nil {
 			return nil, err
 		}
@@ -379,7 +536,7 @@ func (d *DB) resolveLibraryIDQ(q dbQuerier, libraryID *int) (*int, error) {
 		return libraryID, nil
 	}
 	var id sql.NullInt64
-	err := q.QueryRow(`SELECT "Id" FROM "PublishLibraries" WHERE "IsDeleted" = ` + d.False() + ` ORDER BY "SortOrder","Id" LIMIT 1`).Scan(&id)
+	err := q.QueryRow(`SELECT "Id" FROM "PublishLibraries" WHERE "IsDeleted" = ` + d.False() + ` AND "IsSiteHidden" = ` + d.False() + ` ORDER BY "SortOrder","Id" LIMIT 1`).Scan(&id)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
@@ -403,33 +560,4 @@ func (d *DB) maxSortOrder(libraryID int) (int, error) {
 		return int(maxSort.Int64), nil
 	}
 	return 0, nil
-}
-
-// ensureTag fetches a tag by name, creating it when missing. The caller handles concurrent
-// unique-index conflicts.
-func (d *DB) ensureTag(name string) (int, error) {
-	var id int
-	err := d.sql.QueryRow(d.Rebind(`SELECT "Id" FROM "Tags" WHERE "Name" = ?`), name).Scan(&id)
-	if err == nil {
-		return id, nil
-	}
-	if err != sql.ErrNoRows {
-		return 0, err
-	}
-	if d.pg {
-		if err := d.sql.QueryRow(d.Rebind(`INSERT INTO "Tags" ("Name") VALUES (?) RETURNING "Id"`), name).Scan(&id); err == nil {
-			return id, nil
-		}
-	} else {
-		if res, err := d.sql.Exec(d.Rebind(`INSERT INTO "Tags" ("Name") VALUES (?)`), name); err == nil {
-			if last, err2 := res.LastInsertId(); err2 == nil {
-				return int(last), nil
-			}
-		}
-	}
-	// Race: someone else just inserted it; re-query
-	if err := d.sql.QueryRow(d.Rebind(`SELECT "Id" FROM "Tags" WHERE "Name" = ?`), name).Scan(&id); err != nil {
-		return 0, err
-	}
-	return id, nil
 }

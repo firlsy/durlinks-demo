@@ -63,11 +63,11 @@ func TestImportSeenAfterCommitAndBatchDedupe(t *testing.T) {
 		mk("https://example.com/dup"),
 		mk("https://example.com/second"),
 	}
-	imported, skipped, failed := a.importParsedLinks(links, *libID, ImportManual, nil, nil)
+	imported, skipped, failed, _ := a.importParsedLinks(links, *libID, ImportManual, nil, nil)
 	if imported != 2 || skipped != 1 || failed != 0 {
 		t.Fatalf("首次导入 imported=%d skipped=%d failed=%d，期望 2/1/0", imported, skipped, failed)
 	}
-	imported2, skipped2, failed2 := a.importParsedLinks(links, *libID, ImportManual, nil, nil)
+	imported2, skipped2, failed2, _ := a.importParsedLinks(links, *libID, ImportManual, nil, nil)
 	if imported2 != 0 || skipped2 != 3 || failed2 != 0 {
 		t.Fatalf("重复导入 imported=%d skipped=%d failed=%d，期望 0/3/0（提交成功后才登记 seen）", imported2, skipped2, failed2)
 	}
@@ -222,7 +222,7 @@ func TestBatchDecisionSyncsStatusAndPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	items, total, err := a.querySubmissionBatches(-1, 1, 20)
+	items, total, _, err := a.querySubmissionBatches(-1, 1, 20, "")
 	if err != nil || total != 1 || len(items) != 1 || items[0].Preview != "预览标题" {
 		t.Fatalf("预览应随列表一次返回: total=%d items=%+v err=%v", total, items, err)
 	}

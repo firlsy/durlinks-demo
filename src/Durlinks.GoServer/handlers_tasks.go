@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -19,13 +20,35 @@ import (
 // come back to the task center to preview / edit / delete / import it.
 
 const (
-	taskRunning  = "running"
-	taskReady    = "ready"
-	taskFailed   = "failed"
-	taskImported = "imported"
+	taskRunning = "running"
+	// taskImporting is the atomic import claim: exactly one importer moves
+	// ready/failed → importing, everyone else (second import, cancel,
+	// edit, retry, delete) loses with 409 until it lands imported or
+	// reverts. Transient like running; a crash mid-import leaves it for
+	// the startup reset (same treatment as running recognition).
+	taskImporting = "importing"
+	taskReady     = "ready"
+	taskFailed    = "failed"
+	taskImported  = "imported"
+	taskCancelled = "cancelled"
 
 	maxTaskLines = 100 // matches the old per-request recognition cap
+
+	// List defaults: 20 rows fit a 1080p viewport at the compact row height.
+	taskPageSize    = 20
+	taskMaxPageSize = 100
 )
+
+// TaskPage is the paged shape of GET /api/admin/import/tasks: the current page
+// plus global status counts. The tab badges must count all tasks, not just the
+// page being viewed, so counts are computed over the whole table.
+type TaskPage struct {
+	Items    []ImportTaskDto `json:"items"`
+	Total    int             `json:"total"`
+	Page     int             `json:"page"`
+	PageSize int             `json:"pageSize"`
+	Counts   map[string]int  `json:"counts"`
+}
 
 // TaskItem is one recognized row, aligned with the 新建链接 draft columns so the
 // frontend can reuse the draft editor verbatim.
@@ -158,6 +181,18 @@ func (a *App) loadTask(id int) (*ImportTaskDto, error) {
 	return &t, nil
 }
 
+var errTaskSiteHidden = errors.New("任务目标发布库已全站隐藏")
+
+// taskSiteHidden reports whether the task targets a site-hidden library.
+// Such tasks are invisible and frozen (get/update/retry/import blocked);
+// cancel/delete stay allowed so they can still be cleaned up.
+func (a *App) taskSiteHidden(t *ImportTaskDto) (bool, error) {
+	if t == nil || t.LibraryID <= 0 {
+		return false, nil
+	}
+	return a.db.isSiteHiddenLibrary(t.LibraryID)
+}
+
 func decodeTaskItems(raw string, dst *[]TaskItem) bool {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -192,25 +227,32 @@ func (a *App) createTask(text string, libraryID int, lines []string) *ImportTask
 	if libraryID > 0 {
 		libArg = libraryID
 	}
-	res, err := a.db.sql.Exec(a.db.Rebind(`INSERT INTO "ImportTasks"
+	insertSQL := `INSERT INTO "ImportTasks"
 		("LibraryId","Text","Status","ItemCount","DoneCount","ItemsJson","Message","CreatedAt","UpdatedAt")
-		VALUES (?,?,?,?,?,?,?,?,?)`),
-		libArg, text, taskRunning, len(lines), 0, "[]", "排队中…", isoTime(now), isoTime(now))
-	if err != nil {
-		a.logf("创建识别任务失败：%v", err)
-		return nil
-	}
-	id64, err := res.LastInsertId()
-	if err != nil || id64 <= 0 {
-		// pgx without RETURNING does not report LastInsertId; fall back to max(Id).
-		var id int
-		if err2 := a.db.sql.QueryRow(`SELECT MAX("Id") FROM "ImportTasks"`).Scan(&id); err2 == nil {
-			id64 = int64(id)
+		VALUES (?,?,?,?,?,?,?,?,?)`
+	insertArgs := []any{libArg, text, taskRunning, len(lines), 0, "[]", "排队中…", isoTime(now), isoTime(now)}
+	// The id comes back with RETURNING on Postgres (pgx never reports it via
+	// LastInsertId); SQLite reports it via LastInsertId. No MAX(Id) fallback:
+	// under concurrent creates it can hand back another task's id and start
+	// recognition on (and return) the wrong row.
+	var id int
+	if a.db.pg {
+		if err := a.db.sql.QueryRow(a.db.Rebind(insertSQL+` RETURNING "Id"`), insertArgs...).Scan(&id); err != nil {
+			a.logf("创建识别任务失败：%v", err)
+			return nil
 		}
-	}
-	id := int(id64)
-	if id <= 0 {
-		return nil
+	} else {
+		res, err := a.db.sql.Exec(a.db.Rebind(insertSQL), insertArgs...)
+		if err != nil {
+			a.logf("创建识别任务失败：%v", err)
+			return nil
+		}
+		id64, err := res.LastInsertId()
+		if err != nil || id64 <= 0 {
+			a.logf("创建识别任务失败：LastInsertId err=%v id=%d", err, id64)
+			return nil
+		}
+		id = int(id64)
 	}
 	go a.runTaskRecognition(id, lines)
 	t, _ := a.loadTask(id)
@@ -293,7 +335,9 @@ func (a *App) recognizeTaskLine(ctx context.Context, cfg *LlmConfig, line string
 	}
 	// A security-verification page ("安全验证" / "Just a moment…") is not site
 	// content; using it would write the challenge into the title/summary.
-	if meta := a.pageMetaFor(ctx, line); meta != nil && !meta.isSecurityVerification() {
+	// A download-trigger page ("Thanks for downloading…") is the same: it
+	// names the act, not the file, so the domain fallback title beats it.
+	if meta := a.pageMetaFor(ctx, line); meta != nil && !meta.isSecurityVerification() && !meta.isDownloadInterstitial() {
 		if meta.Title != "" {
 			item.Title = meta.Title
 		}
@@ -310,10 +354,7 @@ func taskItemFallback(line string) TaskItem {
 	if u == "" {
 		u = line
 	}
-	title := extractDomain(u)
-	if title == "" {
-		title = line
-	}
+	title := fallbackTitle(u)
 	return TaskItem{
 		RawText: line, URL: u, Title: title, LinkType: "普通网址",
 		GroupName: "未分类", Tags: []string{}, SubLinks: []string{},
@@ -356,9 +397,40 @@ func (a *App) updateTaskProgress(id int, status string, done int, message string
 
 // ---------- HTTP handlers ----------
 
-// handleListImportTasks GET /api/admin/import/tasks
+// handleListImportTasks GET /api/admin/import/tasks?page=&pageSize=&status=&q=
+// status: "" (all) | running | ready | failed | imported | cancelled; anything else is 400.
+// q matches the pasted text, the recognized rows (ItemsJson) and the status
+// message. The page is clamped to the last page, like queryLinksClamped.
 func (a *App) handleListImportTasks(w http.ResponseWriter, r *http.Request) {
-	rows, err := a.db.sql.Query(`SELECT "Id" FROM "ImportTasks" ORDER BY "Id" DESC LIMIT 100`)
+	page := queryInt(r, "page", 1)
+	if page < 1 {
+		page = 1
+	}
+	size := clamp(queryInt(r, "pageSize", taskPageSize), 1, taskMaxPageSize)
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	switch status {
+	case "", taskRunning, taskImporting, taskReady, taskFailed, taskImported, taskCancelled:
+	default:
+		writeErr(w, http.StatusBadRequest, "未知的筛选状态")
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+
+	where, args := taskListWhere(a, status, q)
+	var total int
+	if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "ImportTasks" WHERE `+where), args...).Scan(&total); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	maxPage := 1
+	if total > 0 {
+		maxPage = (total + size - 1) / size
+	}
+	if page > maxPage {
+		page = maxPage
+	}
+	// LIMIT/OFFSET are %d-formatted ints from clamped values, never user strings.
+	rows, err := a.db.sql.Query(a.db.Rebind(fmt.Sprintf(`SELECT "Id" FROM "ImportTasks" WHERE %s ORDER BY "Id" DESC LIMIT %d OFFSET %d`, where, size, (page-1)*size)), args...)
 	if err != nil {
 		writeInternalErr(w, err)
 		return
@@ -371,6 +443,10 @@ func (a *App) handleListImportTasks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
 	out := make([]ImportTaskDto, 0, len(ids))
 	for _, id := range ids {
 		if t, err := a.loadTask(id); err == nil && t != nil {
@@ -379,7 +455,101 @@ func (a *App) handleListImportTasks(w http.ResponseWriter, r *http.Request) {
 			out = append(out, *t)
 		}
 	}
-	writeOK(w, out)
+	counts, err := a.taskStatusCounts()
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	writeOK(w, TaskPage{Items: out, Total: total, Page: page, PageSize: size, Counts: counts})
+}
+
+// taskListWhere builds the WHERE clause (and args) for the task list: an exact
+// status match plus a q search over the pasted text, the recognized rows and
+// the status message. q is LIKE-escaped, unlike the checks list (P3-1).
+func taskListWhere(a *App, status, q string) (string, []any) {
+	where := a.db.siteVisibleTaskCond(`"ImportTasks"`)
+	args := []any{}
+	if status != "" {
+		where += ` AND "Status" = ?`
+		args = append(args, status)
+	}
+	if q != "" {
+		like := "%" + escapeLike(q) + "%"
+		op := a.db.likeOp()
+		where += ` AND ("Text" ` + op + ` ? ESCAPE '\' OR "ItemsJson" ` + op + ` ? ESCAPE '\' OR "Message" ` + op + ` ? ESCAPE '\')`
+		args = append(args, like, like, like)
+	}
+	return where, args
+}
+
+// taskStatusCounts counts tasks per status over the whole table (unfiltered:
+// the tab badges show global numbers, like checkCounts on the checks page).
+// "total" is the sum of all statuses.
+func (a *App) taskStatusCounts() (map[string]int, error) {
+	counts := map[string]int{"total": 0, taskRunning: 0, taskImporting: 0, taskReady: 0, taskFailed: 0, taskImported: 0, taskCancelled: 0}
+	rows, err := a.db.sql.Query(`SELECT "Status", COUNT(*) FROM "ImportTasks" WHERE ` + a.db.siteVisibleTaskCond(`"ImportTasks"`) + ` GROUP BY "Status"`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var status string
+		var n int
+		if err := rows.Scan(&status, &n); err != nil {
+			return nil, err
+		}
+		counts[status] = n
+		counts["total"] += n
+	}
+	return counts, rows.Err()
+}
+
+// handleApplyTaskDefaultLibrary POST /api/admin/import/tasks/apply-default-library
+// Points every not-yet-imported task at the given library, except the ones the
+// admin overrode per row (excludeIds). "Default" therefore means two things:
+// new tasks land here, and every task the admin never pointed elsewhere follows
+// along when the default changes. Imported tasks are untouched: their rows
+// already live in a library.
+func (a *App) handleApplyTaskDefaultLibrary(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		LibraryID  int   `json:"libraryId"`
+		ExcludeIDs []int `json:"excludeIds"`
+	}
+	if err := decodeJSON(r, &req, 1<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.LibraryID <= 0 {
+		writeErr(w, http.StatusBadRequest, "请选择发布库")
+		return
+	}
+	resolved, err := a.db.resolveLibraryID(&req.LibraryID)
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	if resolved == nil {
+		writeErr(w, http.StatusBadRequest, "发布库不存在或已全站隐藏")
+		return
+	}
+	// Cancelled tasks still follow the default library: they have not been
+	// imported yet, so their target is as undecided as a ready one's.
+	// (ExcludeIDs still protects tasks whose library was set individually.)
+	sql := `UPDATE "ImportTasks" SET "LibraryId" = ? WHERE "Status" IN ('ready','running','failed','cancelled') AND ` + a.db.siteVisibleTaskCond(`"ImportTasks"`)
+	args := []any{*resolved}
+	if len(req.ExcludeIDs) > 0 {
+		sql += ` AND "Id" NOT IN (` + placeholders(len(req.ExcludeIDs)) + `)`
+		for _, id := range req.ExcludeIDs {
+			args = append(args, id)
+		}
+	}
+	res, err := a.db.sql.Exec(a.db.Rebind(sql), args...)
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	n, _ := res.RowsAffected()
+	writeOK(w, map[string]any{"updated": n, "libraryId": *resolved})
 }
 
 // handleGetImportTask GET /api/admin/import/tasks/{id}
@@ -391,6 +561,13 @@ func (a *App) handleGetImportTask(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := a.loadTask(id)
 	if err != nil {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	if hidden, err := a.taskSiteHidden(t); err != nil {
+		writeInternalErr(w, err)
+		return
+	} else if hidden {
 		writeErr(w, http.StatusNotFound, "任务不存在")
 		return
 	}
@@ -422,9 +599,23 @@ func (a *App) handleCreateImportTask(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
-	target := 0
-	if libID != nil {
-		target = *libID
+	if libID == nil {
+		if req.LibraryID != nil && *req.LibraryID > 0 {
+			writeErr(w, http.StatusBadRequest, "发布库不存在或已全站隐藏")
+		} else {
+			writeErr(w, http.StatusBadRequest, "没有可用的发布库（全部已全站隐藏）")
+		}
+		return
+	}
+	target := *libID
+	// Re-check right before writing: hidden between resolve and create
+	// must not spawn a task for the hidden library.
+	if hidden, err := a.db.isSiteHiddenLibrary(target); err != nil {
+		writeInternalErr(w, err)
+		return
+	} else if hidden {
+		writeErr(w, http.StatusBadRequest, "发布库不存在或已全站隐藏")
+		return
 	}
 	t := a.createTask(strings.TrimSpace(req.Text), target, lines)
 	if t == nil {
@@ -447,6 +638,17 @@ func (a *App) handleUpdateImportTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "任务不存在")
 		return
 	}
+	if hidden, err := a.taskSiteHidden(t); err != nil {
+		writeInternalErr(w, err)
+		return
+	} else if hidden {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	if t.Status == taskImporting {
+		writeErr(w, http.StatusConflict, "任务正在导入中，请稍后再修改")
+		return
+	}
 	var req struct {
 		LibraryID *int        `json:"libraryId"`
 		Items     *[]TaskItem `json:"items"`
@@ -456,24 +658,30 @@ func (a *App) handleUpdateImportTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	libID := t.LibraryID
-	if req.LibraryID != nil {
+	if req.LibraryID != nil && *req.LibraryID > 0 {
 		resolved, err := a.db.resolveLibraryID(req.LibraryID)
 		if err != nil {
 			writeInternalErr(w, err)
 			return
 		}
-		if resolved != nil {
-			libID = *resolved
+		if resolved == nil {
+			writeErr(w, http.StatusBadRequest, "发布库不存在或已全站隐藏")
+			return
 		}
+		libID = *resolved
 	}
 	items := t.Items
 	if req.Items != nil {
 		items = normalizeTaskItems(*req.Items)
 	}
-	_, err = a.db.sql.Exec(a.db.Rebind(`UPDATE "ImportTasks" SET "LibraryId" = ?, "ItemsJson" = ?, "ItemCount" = ?, "UpdatedAt" = ? WHERE "Id" = ?`),
-		libID, encodeTaskItems(items), len(items), isoTime(time.Now()), id)
+	res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "ImportTasks" SET "LibraryId" = ?, "ItemsJson" = ?, "ItemCount" = ?, "UpdatedAt" = ? WHERE "Id" = ? AND "Status" <> ?`),
+		libID, encodeTaskItems(items), len(items), isoTime(time.Now()), id, taskImporting)
 	if err != nil {
 		writeInternalErr(w, err)
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeErr(w, http.StatusConflict, "任务正在导入中，请稍后再修改")
 		return
 	}
 	if out, err := a.loadTask(id); err == nil {
@@ -495,9 +703,30 @@ func (a *App) handleRetryImportTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "任务不存在")
 		return
 	}
+	if hidden, err := a.taskSiteHidden(t); err != nil {
+		writeInternalErr(w, err)
+		return
+	} else if hidden {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	if t.Status == taskImporting {
+		writeErr(w, http.StatusConflict, "任务正在导入中，请稍后再试")
+		return
+	}
 	lines := linkLinesForTask(t.Text)
 	if len(lines) == 0 {
 		writeErr(w, http.StatusBadRequest, "任务里没有可识别的链接")
+		return
+	}
+	// A cancelled task keeps its recognition rows: cancelling is reversible,
+	// so retry restores the kept rows to ready instead of discarding them
+	// and re-running recognition (which could also return a different
+	// result if the model fluctuates). Only a cancelled task with no rows
+	// re-runs recognition below.
+	if t.Status == taskCancelled && len(t.Items) > 0 {
+		a.updateTaskProgress(id, taskReady, len(t.Items), "", t.Items)
+		writeOK(w, map[string]any{"started": true, "restored": true})
 		return
 	}
 	if !taskRunGuard.acquire(id) {
@@ -508,6 +737,78 @@ func (a *App) handleRetryImportTask(w http.ResponseWriter, r *http.Request) {
 	a.updateTaskProgress(id, taskRunning, 0, "重新识别中…", []TaskItem{})
 	go a.runTaskRecognition(id, lines)
 	writeOK(w, map[string]any{"started": true})
+}
+
+// handleCancelImportTask POST /api/admin/import/tasks/{id}/cancel
+// "取消导入" is not a delete: the task record stays, but it leaves the import
+// queue — it cannot be imported (single or batch) and drops out of the batch
+// selection. Retry (重新识别) is the way back: a cancelled task that still
+// has recognition rows is restored to ready with its rows kept, one with no
+// rows re-runs recognition. Only a task waiting to be imported (ready /
+// failed) can be cancelled; a running task must finish first, an imported
+// one is already in a library.
+func (a *App) handleCancelImportTask(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "任务编号无效")
+		return
+	}
+	t, err := a.loadTask(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	switch t.Status {
+	case taskCancelled:
+		writeOK(w, map[string]any{"cancelled": true, "status": taskCancelled})
+		return
+	case taskImporting:
+		writeErr(w, http.StatusConflict, "任务正在导入中，无法取消")
+		return
+	case taskRunning:
+		writeErr(w, http.StatusConflict, "任务正在识别中，请稍后再取消")
+		return
+	case taskImported:
+		writeErr(w, http.StatusConflict, "任务已导入，无法取消")
+		return
+	}
+	// Keep the old failure reason (if any): the message doubles as the
+	// diagnosis shown under the row, and overwriting it would erase it.
+	msg := "已取消导入"
+	if t.Message != "" {
+		msg = t.Message + "；已取消导入"
+	}
+	// The status predicate makes the transition atomic: if a retry (or the
+	// recognition worker) moved the task to running between the read above
+	// and this write, the UPDATE matches nothing and the cancel loses.
+	res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "ImportTasks" SET "Status" = ?, "Message" = ?, "UpdatedAt" = ? WHERE "Id" = ? AND "Status" IN ('ready','failed')`),
+		taskCancelled, msg, isoTime(time.Now()), id)
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		// Lost the race: answer from the task's current state.
+		if t2, err2 := a.loadTask(id); err2 == nil {
+			switch t2.Status {
+			case taskCancelled:
+				writeOK(w, map[string]any{"cancelled": true, "status": taskCancelled})
+				return
+			case taskImporting:
+				writeErr(w, http.StatusConflict, "任务正在导入中，无法取消")
+				return
+			case taskRunning:
+				writeErr(w, http.StatusConflict, "任务正在识别中，请稍后再取消")
+				return
+			case taskImported:
+				writeErr(w, http.StatusConflict, "任务已导入，无法取消")
+				return
+			}
+		}
+		writeErr(w, http.StatusConflict, "任务状态已变化，请刷新后重试")
+		return
+	}
+	writeOK(w, map[string]any{"cancelled": true, "status": taskCancelled})
 }
 
 // handleDeleteImportTask DELETE /api/admin/import/tasks/{id}
@@ -522,9 +823,16 @@ func (a *App) handleDeleteImportTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "任务正在识别中，请稍后再删除")
 		return
 	}
-	if _, err := a.db.sql.Exec(a.db.Rebind(`DELETE FROM "ImportTasks" WHERE "Id" = ?`), id); err != nil {
+	res, err := a.db.sql.Exec(a.db.Rebind(`DELETE FROM "ImportTasks" WHERE "Id" = ? AND "Status" <> ?`), id, taskImporting)
+	if err != nil {
 		writeInternalErr(w, err)
 		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		if t, lerr := a.loadTask(id); lerr == nil && t.Status == taskImporting {
+			writeErr(w, http.StatusConflict, "任务正在导入中，请稍后再删除")
+			return
+		}
 	}
 	writeOK(w, map[string]any{"deleted": true})
 }
@@ -542,6 +850,30 @@ func (a *App) handleImportImportTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "任务不存在")
 		return
 	}
+	if hidden, err := a.taskSiteHidden(t); err != nil {
+		writeInternalErr(w, err)
+		return
+	} else if hidden {
+		writeErr(w, http.StatusNotFound, "任务不存在")
+		return
+	}
+	// Only a task waiting to be imported may be imported: a cancelled task
+	// left the queue on purpose, a running one has partial rows, and an
+	// imported one is already in a library.
+	switch t.Status {
+	case taskImporting:
+		writeErr(w, http.StatusConflict, "任务正在导入中")
+		return
+	case taskRunning:
+		writeErr(w, http.StatusConflict, "任务正在识别中，请稍后再导入")
+		return
+	case taskImported:
+		writeErr(w, http.StatusConflict, "任务已导入")
+		return
+	case taskCancelled:
+		writeErr(w, http.StatusConflict, "任务已取消导入")
+		return
+	}
 	var req struct {
 		LibraryID *int        `json:"libraryId"`
 		Items     *[]TaskItem `json:"items"`
@@ -551,15 +883,17 @@ func (a *App) handleImportImportTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	libID := t.LibraryID
-	if req.LibraryID != nil {
+	if req.LibraryID != nil && *req.LibraryID > 0 {
 		resolved, err := a.db.resolveLibraryID(req.LibraryID)
 		if err != nil {
 			writeInternalErr(w, err)
 			return
 		}
-		if resolved != nil {
-			libID = *resolved
+		if resolved == nil {
+			writeErr(w, http.StatusBadRequest, "发布库不存在或已全站隐藏")
+			return
 		}
+		libID = *resolved
 	}
 	if libID <= 0 {
 		writeErr(w, http.StatusBadRequest, "请选择要导入的发布库")
@@ -569,20 +903,46 @@ func (a *App) handleImportImportTask(w http.ResponseWriter, r *http.Request) {
 	if req.Items != nil {
 		items = *req.Items
 	}
-	imported, skipped, failed, msg, err := a.importTaskRows(t, libID, normalizeTaskItems(items))
+	imported, skipped, failed, msg, replaceable, err := a.importTaskRows(t, libID, normalizeTaskItems(items))
 	if err != nil {
+		if errors.Is(err, errTaskSiteHidden) {
+			writeErr(w, http.StatusNotFound, "任务不存在")
+			return
+		}
+		if errors.Is(err, errTaskStateChanged) {
+			writeErr(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeOK(w, map[string]any{"imported": imported, "skipped": skipped, "failed": failed, "message": msg, "libraryId": libID})
+	writeOK(w, map[string]any{"imported": imported, "skipped": skipped, "failed": failed, "message": msg, "libraryId": libID, "replaceable": replaceable})
 }
 
 // importTaskRows writes the rows into the library and marks the task imported.
 // Shared by the row-level 导入 button and the batch import, so both behave the same
 // (per-row SAVEPOINT, URL dedupe, ImportSource=AI).
-func (a *App) importTaskRows(t *ImportTaskDto, libID int, items []TaskItem) (imported, skipped, failed int, msg string, err error) {
+// replaceable lists the skipped rows that match auto-hidden failed links
+// (Phase 3): the caller reports them so the frontend can offer a replace.
+// errTaskStateChanged is returned when the task stopped waiting to be imported
+// between the caller's status check and the final mark (a concurrent cancel):
+// the single-import handler maps it to 409, the batch counts it as failed.
+var errTaskStateChanged = errors.New("任务状态已变化，请刷新后重试")
+
+func (a *App) importTaskRows(t *ImportTaskDto, libID int, items []TaskItem) (imported, skipped, failed int, msg string, replaceable []ReplaceLinkItem, err error) {
+	// Defence in depth against the hide-between-check-and-import race.
+	if hidden, herr := a.taskSiteHidden(t); herr != nil {
+		return 0, 0, 0, "", nil, herr
+	} else if hidden {
+		return 0, 0, 0, "", nil, errTaskSiteHidden
+	}
+	if hidden, herr := a.db.isSiteHiddenLibrary(libID); herr != nil {
+		return 0, 0, 0, "", nil, herr
+	} else if hidden {
+		return 0, 0, 0, "", nil, errTaskSiteHidden
+	}
 	if libID <= 0 {
-		return 0, 0, 0, "", errors.New("请选择要导入的发布库")
+		return 0, 0, 0, "", nil, errors.New("请选择要导入的发布库")
 	}
 	var parsed []*parsedLink
 	for _, it := range items {
@@ -591,9 +951,36 @@ func (a *App) importTaskRows(t *ImportTaskDto, libID int, items []TaskItem) (imp
 		}
 	}
 	if len(parsed) == 0 {
-		return 0, 0, 0, "", errors.New("没有可导入的链接")
+		return 0, 0, 0, "", nil, errors.New("没有可导入的链接")
 	}
-	imported, skipped, failed = a.importParsedLinks(parsed, libID, ImportAI, nil, nil)
+	// Atomic claim BEFORE writing any link: exactly one importer moves
+	// ready/failed → importing. A concurrent second import or a cancel
+	// that already landed matches 0 rows and writes nothing; a cancel
+	// arriving after the claim likewise matches 0 rows (its guard is
+	// ready/failed) and loses. The old order — write links, then guarded
+	// mark — let a cancelled task's rows land anyway and let two imports
+	// race the dedupe.
+	prevStatus := t.Status
+	if prevStatus != taskReady && prevStatus != taskFailed {
+		prevStatus = taskReady
+	}
+	res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "ImportTasks" SET "Status" = ?, "UpdatedAt" = ? WHERE "Id" = ? AND "Status" IN ('ready','failed')`),
+		taskImporting, isoTime(time.Now()), t.ID)
+	if err != nil {
+		return 0, 0, 0, "", nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return 0, 0, 0, "", nil, errTaskStateChanged
+	}
+	// Re-check hiding after the claim: hidden in between must not import.
+	if hidden, herr := a.db.isSiteHiddenLibrary(libID); herr != nil || hidden {
+		a.revertTaskImportClaim(t.ID, prevStatus)
+		if herr != nil {
+			return 0, 0, 0, "", nil, herr
+		}
+		return 0, 0, 0, "", nil, errTaskSiteHidden
+	}
+	imported, skipped, failed, replaceable = a.importParsedLinks(parsed, libID, ImportAI, nil, nil)
 	msg = "已导入 " + itoa(imported) + " 条"
 	if skipped > 0 {
 		msg += "，跳过重复 " + itoa(skipped) + " 条"
@@ -601,14 +988,33 @@ func (a *App) importTaskRows(t *ImportTaskDto, libID int, items []TaskItem) (imp
 	if failed > 0 {
 		msg += "，失败 " + itoa(failed) + " 条"
 	}
-	_, _ = a.db.sql.Exec(a.db.Rebind(`UPDATE "ImportTasks" SET "Status" = ?, "ItemsJson" = ?, "ItemCount" = ?, "Message" = ?, "UpdatedAt" = ? WHERE "Id" = ?`),
-		taskImported, encodeTaskItems(items), len(items), msg, isoTime(time.Now()), t.ID)
-	return imported, skipped, failed, msg, nil
+	res, err = a.db.sql.Exec(a.db.Rebind(`UPDATE "ImportTasks" SET "Status" = ?, "ItemsJson" = ?, "ItemCount" = ?, "Message" = ?, "UpdatedAt" = ? WHERE "Id" = ? AND "Status" = ?`),
+		taskImported, encodeTaskItems(items), len(items), msg, isoTime(time.Now()), t.ID, taskImporting)
+	if err != nil {
+		a.revertTaskImportClaim(t.ID, prevStatus)
+		return imported, skipped, failed, "", nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		// Claim lost mid-import (should not happen: every other transition
+		// is guarded away from importing). Links are written; surface it.
+		return imported, skipped, failed, "", nil, errTaskStateChanged
+	}
+	return imported, skipped, failed, msg, replaceable, nil
+}
+
+// revertTaskImportClaim releases an import claim after a post-claim failure,
+// restoring the pre-import status so the task can be imported again (the
+// URL dedupe makes a retry after a partial write safe).
+func (a *App) revertTaskImportClaim(id int, prevStatus string) {
+	if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "ImportTasks" SET "Status" = ?, "UpdatedAt" = ? WHERE "Id" = ? AND "Status" = ?`),
+		prevStatus, isoTime(time.Now()), id, taskImporting); err != nil {
+		a.logf("释放识别任务 #%d 导入认领失败：%v", id, err)
+	}
 }
 
 // handleBatchImportTasks POST /api/admin/import/tasks/batch-import
 // Imports several selected tasks in one go, each into its own target library.
-// Already-imported tasks are skipped instead of re-scanned.
+// Already-imported and cancelled tasks are skipped instead of re-scanned.
 func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		IDs []int `json:"ids"`
@@ -627,6 +1033,8 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	var imported, skipped, failed, done, skippedTasks int
 	var lastErr string
+	var replaceable []ReplaceLinkItem
+	seenReplaceable := map[int]bool{}
 	for _, id := range req.IDs {
 		t, err := a.loadTask(id)
 		if err != nil {
@@ -634,11 +1042,19 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 			lastErr = "任务 #" + itoa(id) + " 不存在"
 			continue
 		}
+		if hidden, herr := a.taskSiteHidden(t); herr != nil {
+			failed++
+			lastErr = "任务 #" + itoa(id) + "：" + herr.Error()
+			continue
+		} else if hidden {
+			skippedTasks++
+			continue
+		}
 		if t.Status == taskRunning || taskRunGuard.running(id) {
 			skippedTasks++
 			continue
 		}
-		if t.Status == taskImported {
+		if t.Status == taskImported || t.Status == taskCancelled || t.Status == taskImporting {
 			skippedTasks++
 			continue
 		}
@@ -647,7 +1063,11 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 			skippedTasks++
 			continue
 		}
-		imp, skip, fail, _, err := a.importTaskRows(t, t.LibraryID, items)
+		imp, skip, fail, _, rep, err := a.importTaskRows(t, t.LibraryID, items)
+		if errors.Is(err, errTaskSiteHidden) || errors.Is(err, errTaskStateChanged) {
+			skippedTasks++
+			continue
+		}
 		if err != nil {
 			failed++
 			lastErr = "任务 #" + itoa(id) + "：" + err.Error()
@@ -656,6 +1076,15 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 		imported += imp
 		skipped += skip
 		failed += fail
+		// L7: two tasks can carry the same URL; the same old row would
+		// otherwise be listed twice in the confirm dialog. Dedupe by
+		// existingId across tasks (the per-call dedup only covers one).
+		for _, r := range rep {
+			if !seenReplaceable[r.ExistingID] {
+				seenReplaceable[r.ExistingID] = true
+				replaceable = append(replaceable, r)
+			}
+		}
 		done++
 	}
 	msg := "批量导入完成：" + itoa(done) + " 个任务，新增 " + itoa(imported) + " 条"
@@ -663,7 +1092,7 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 		msg += "，跳过重复 " + itoa(skipped) + " 条"
 	}
 	if skippedTasks > 0 {
-		msg += "，忽略 " + itoa(skippedTasks) + " 个（识别中/已导入/空任务）"
+		msg += "，忽略 " + itoa(skippedTasks) + " 个（识别中/已导入/已取消/空任务/全站隐藏）"
 	}
 	if failed > 0 {
 		msg += "，失败 " + itoa(failed) + " 条"
@@ -675,6 +1104,7 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{
 		"tasks": done, "imported": imported, "skipped": skipped,
 		"failed": failed, "ignored": skippedTasks, "message": msg,
+		"replaceable": replaceable,
 	})
 }
 
@@ -718,7 +1148,7 @@ func parsedLinkFromTaskItem(it TaskItem) *parsedLink {
 	}
 	title := strings.TrimSpace(it.Title)
 	if title == "" {
-		title = nz(extractDomain(u), u)
+		title = fallbackTitle(u)
 	}
 	pl := &parsedLink{
 		LinkType:    nz(it.LinkType, "普通网址"),

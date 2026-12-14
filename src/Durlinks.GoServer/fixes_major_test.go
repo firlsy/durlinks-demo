@@ -263,7 +263,7 @@ func TestImportRejectsUnsafeURLs(t *testing.T) {
 		}
 	}
 	badMain := mk("https://ok.example\njavascript:alert(1)")
-	imported, skipped, failed := a.importParsedLinks([]*parsedLink{badMain}, *libID, ImportManual, nil, nil)
+	imported, skipped, failed, _ := a.importParsedLinks([]*parsedLink{badMain}, *libID, ImportManual, nil, nil)
 	if imported != 0 || skipped != 0 || failed != 1 {
 		t.Fatalf("多行危险 URL: imported=%d skipped=%d failed=%d，期望 0/0/1", imported, skipped, failed)
 	}
@@ -273,7 +273,7 @@ func TestImportRejectsUnsafeURLs(t *testing.T) {
 		URL   string
 		Title *string
 	}{URL: "data:text/html,<script>alert(1)</script>"})
-	imported, skipped, failed = a.importParsedLinks([]*parsedLink{badSub}, *libID, ImportManual, nil, nil)
+	imported, skipped, failed, _ = a.importParsedLinks([]*parsedLink{badSub}, *libID, ImportManual, nil, nil)
 	if imported != 0 || skipped != 0 || failed != 1 {
 		t.Fatalf("危险附属链接: imported=%d skipped=%d failed=%d，期望 0/0/1", imported, skipped, failed)
 	}
@@ -397,8 +397,10 @@ func TestQueryLinksEscapesGroupWildcard(t *testing.T) {
 	}
 }
 
-// M-007: % / _ in category names must not become LIKE wildcards.
-func TestMultiValueInUseEscapesWildcards(t *testing.T) {
+// M-007: % / _ in category names are literal atoms, never LIKE wildcards.
+// Usage counting splits multi-value fields in Go, so wildcard characters in
+// a name cannot match other atoms.
+func TestCategoryLinkCountsMultiValueAtoms(t *testing.T) {
 	if got := escapeLike(`a\%_b`); got != `a\\\%\_b` {
 		t.Fatalf("escapeLike = %q", got)
 	}
@@ -429,16 +431,15 @@ func TestMultiValueInUseEscapesWildcards(t *testing.T) {
 		{"a", false},
 		{"b_c", false},
 		{"win", true},
-		// Without escapeLike at the SQL call site, bare % / _ would become wildcards and match all rows.
 		{"%", false},
 		{"_", false},
 	} {
-		got, err := a.multiValueInUse(a.db.sql, "Platform", tc.name)
+		counts, err := a.categoryLinkCounts("platform")
 		if err != nil {
-			t.Fatalf("查询 %s 失败: %v", tc.name, err)
+			t.Fatalf("统计平台用量失败: %v", err)
 		}
-		if got != tc.want {
-			t.Errorf("multiValueInUse(%q)=%v want %v", tc.name, got, tc.want)
+		if got := categoryUsageCount(counts, tc.name) > 0; got != tc.want {
+			t.Errorf("platform %q in use = %v, want %v (counts %v)", tc.name, got, tc.want, counts)
 		}
 	}
 }

@@ -92,10 +92,6 @@ func (a *App) countRecentBatchesQ(q dbQuerier, ip string, since time.Time) (int,
 	return n, err
 }
 
-func (a *App) countRecentBatches(ip string, since time.Time) (int, error) {
-	return a.countRecentBatchesQ(a.db.sql, ip, since)
-}
-
 // advisoryLockKey generates a stable int4 key for Postgres's pg_advisory_xact_lock.
 // A collision just briefly serializes two IPs and never affects correctness.
 func advisoryLockKey(ip string) int64 {
@@ -239,23 +235,45 @@ func (a *App) countSubmissionBatches() (map[int]int, error) {
 }
 
 // querySubmissionBatches fetches a paginated batch list by status. Status: 0=pending, 1=approved, 2=rejected, 3=partial.
-func (a *App) querySubmissionBatches(state, page, size int) ([]SubmissionBatchDto, int, error) {
+// q matches the batch code, the submitter IP, or the title/URL of any item in the batch.
+// It returns the effective page: the page is clamped into [1, ceil(total/size)]
+// (same rule as queryLinksClamped) so the UI never shows "page 5000 / 3, 0 rows".
+func (a *App) querySubmissionBatches(state, page, size int, q string) ([]SubmissionBatchDto, int, int, error) {
 	where := ``
 	args := []any{}
 	if state >= 0 {
 		where = ` WHERE s."Status" = ?`
 		args = append(args, state)
 	}
+	if q = strings.TrimSpace(q); q != "" {
+		like := "%" + escapeLike(q) + "%"
+		op := a.db.likeOp()
+		cond := `(s."Code" ` + op + ` ? ESCAPE '\' OR s."Ip" ` + op + ` ? ESCAPE '\' OR EXISTS ` +
+			`(SELECT 1 FROM "Links" fl WHERE fl."SubmissionId" = s."Id" AND (fl."Title" ` + op + ` ? ESCAPE '\' OR fl."Url" ` + op + ` ? ESCAPE '\')))`
+		if where == "" {
+			where = ` WHERE ` + cond
+		} else {
+			where += ` AND ` + cond
+		}
+		args = append(args, like, like, like, like)
+	}
 	var total int
 	if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Submissions" s`+where), args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	out := []SubmissionBatchDto{}
-	if total == 0 {
-		return out, 0, nil
+		return nil, 0, page, err
 	}
 	if page < 1 {
 		page = 1
+	}
+	maxPage := 1
+	if total > 0 {
+		maxPage = (total + size - 1) / size
+	}
+	if page > maxPage {
+		page = maxPage
+	}
+	out := []SubmissionBatchDto{}
+	if total == 0 {
+		return out, 0, page, nil
 	}
 	offset := (page - 1) * size
 	// The title preview uses one correlated subquery: the previous version queried Links
@@ -268,7 +286,7 @@ func (a *App) querySubmissionBatches(state, page, size int) ([]SubmissionBatchDt
 		FROM "Submissions" s LEFT JOIN "PublishLibraries" lib ON lib."Id" = s."LibraryId"`+where+`
 		ORDER BY s."CreatedAt" DESC, s."Id" DESC LIMIT ? OFFSET ?`), append(args, size, offset)...)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, page, err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -280,18 +298,21 @@ func (a *App) querySubmissionBatches(state, page, size int) ([]SubmissionBatchDt
 		)
 		var preview sql.NullString
 		if err := rows.Scan(&b.ID, &code, &b.IP, &b.ItemCount, &b.Status, &libID, &created, &b.LibraryName, &preview); err != nil {
-			return nil, 0, err
+			return nil, 0, page, err
 		}
 		b.Preview = preview.String
 		b.Code = batchCode(b.ID, code)
 		b.StatusLabel = batchStatusLabel(b.Status)
 		b.CreatedAt = shortTime(created)
+		if t := scanTime(created); !t.IsZero() {
+			b.CreatedFull = t.Local().Format("2006-01-02 15:04")
+		}
 		out = append(out, b)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return nil, 0, page, err
 	}
-	return out, total, nil
+	return out, total, page, nil
 }
 
 // getSubmissionDetail fetches all items of a batch (including tags and sub-links).
@@ -514,18 +535,20 @@ IP：{ip}
 // loadNotifyConfig reads the notification config; with no record it returns an empty
 // config carrying the default template.
 func (a *App) loadNotifyConfig() (*NotifyConfig, error) {
-	cfg := &NotifyConfig{Template: defaultNotifyTemplate}
+	cfg := &NotifyConfig{Template: defaultNotifyTemplate, DigestCron: digestDefaultCron}
 	var (
 		// Boolean columns must be scanned into any: SQLite returns 1/0 while PostgreSQL
 		// returns bool; scanning directly into int fails on PG with
 		// "converting driver.Value type bool to a int"
-		ding, mail, tls any
-		updated         any
+		ding, mail, tls, digest any
+		lastSent, lastDelivered any
+		updated                 any
 	)
 	err := a.db.sql.QueryRow(`SELECT "DingEnabled","DingWebhook","DingSecret","MailEnabled","SmtpHost","SmtpPort",
-		"SmtpUser","SmtpPassword","MailFrom","MailTo","UseTLS","Template","UpdatedAt" FROM "NotifyConfigs" WHERE "Id" = 1`).
+		"SmtpUser","SmtpPassword","MailFrom","MailTo","UseTLS","Template","DigestEnabled","DigestCron","DigestLastSentAt","DigestLastDeliveredAt","UpdatedAt" FROM "NotifyConfigs" WHERE "Id" = 1`).
 		Scan(&ding, &cfg.DingWebhook, &cfg.DingSecret, &mail, &cfg.SmtpHost, &cfg.SmtpPort,
-			&cfg.SmtpUser, &cfg.SmtpPassword, &cfg.MailFrom, &cfg.MailTo, &tls, &cfg.Template, &updated)
+			&cfg.SmtpUser, &cfg.SmtpPassword, &cfg.MailFrom, &cfg.MailTo, &tls, &cfg.Template,
+			&digest, &cfg.DigestCron, &lastSent, &lastDelivered, &updated)
 	if err == sql.ErrNoRows {
 		return cfg, nil
 	}
@@ -535,8 +558,16 @@ func (a *App) loadNotifyConfig() (*NotifyConfig, error) {
 	cfg.DingEnabled = scanBool(ding)
 	cfg.MailEnabled = scanBool(mail)
 	cfg.UseTLS = scanBool(tls)
+	cfg.DigestEnabled = scanBool(digest)
 	if strings.TrimSpace(cfg.Template) == "" {
 		cfg.Template = defaultNotifyTemplate
+	}
+	cfg.DigestCron = digestCronOrDefault(cfg.DigestCron)
+	if t := scanTime(lastSent); !t.IsZero() {
+		cfg.DigestLastSentAt = &t
+	}
+	if t := scanTime(lastDelivered); !t.IsZero() {
+		cfg.DigestLastDeliveredAt = &t
 	}
 	return cfg, nil
 }
@@ -545,21 +576,31 @@ func (a *App) loadNotifyConfig() (*NotifyConfig, error) {
 // Also uses upsert: two admins saving simultaneously no longer produce one UPDATE
 // hitting 0 rows and the other INSERT colliding on the primary key.
 func (a *App) saveNotifyConfig(cfg *NotifyConfig) error {
+	var lastSent, lastDelivered any
+	if cfg.DigestLastSentAt != nil {
+		lastSent = isoTime(*cfg.DigestLastSentAt)
+	}
+	if cfg.DigestLastDeliveredAt != nil {
+		lastDelivered = isoTime(*cfg.DigestLastDeliveredAt)
+	}
 	args := []any{
 		1, a.db.BoolValue(cfg.DingEnabled), cfg.DingWebhook, cfg.DingSecret,
 		a.db.BoolValue(cfg.MailEnabled), cfg.SmtpHost, cfg.SmtpPort, cfg.SmtpUser, cfg.SmtpPassword,
-		cfg.MailFrom, cfg.MailTo, a.db.BoolValue(cfg.UseTLS), cfg.Template, a.db.now(),
+		cfg.MailFrom, cfg.MailTo, a.db.BoolValue(cfg.UseTLS), cfg.Template,
+		a.db.BoolValue(cfg.DigestEnabled), digestCronOrDefault(cfg.DigestCron), lastSent, lastDelivered, a.db.now(),
 	}
 	_, err := a.db.sql.Exec(a.db.Rebind(`INSERT INTO "NotifyConfigs"
 		("Id","DingEnabled","DingWebhook","DingSecret","MailEnabled","SmtpHost","SmtpPort","SmtpUser","SmtpPassword",
-		 "MailFrom","MailTo","UseTLS","Template","UpdatedAt")
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		 "MailFrom","MailTo","UseTLS","Template","DigestEnabled","DigestCron","DigestLastSentAt","DigestLastDeliveredAt","UpdatedAt")
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT ("Id") DO UPDATE SET
 		 "DingEnabled" = excluded."DingEnabled", "DingWebhook" = excluded."DingWebhook",
 		 "DingSecret" = excluded."DingSecret", "MailEnabled" = excluded."MailEnabled",
 		 "SmtpHost" = excluded."SmtpHost", "SmtpPort" = excluded."SmtpPort",
 		 "SmtpUser" = excluded."SmtpUser", "SmtpPassword" = excluded."SmtpPassword",
 		 "MailFrom" = excluded."MailFrom", "MailTo" = excluded."MailTo",
-		 "UseTLS" = excluded."UseTLS", "Template" = excluded."Template", "UpdatedAt" = excluded."UpdatedAt"`), args...)
+		 "UseTLS" = excluded."UseTLS", "Template" = excluded."Template",
+		 "DigestEnabled" = excluded."DigestEnabled", "DigestCron" = excluded."DigestCron",
+		 "DigestLastSentAt" = excluded."DigestLastSentAt", "DigestLastDeliveredAt" = excluded."DigestLastDeliveredAt", "UpdatedAt" = excluded."UpdatedAt"`), args...)
 	return err
 }

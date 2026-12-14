@@ -130,11 +130,24 @@ func (a *App) countSubmissions() (map[int]int, error) {
 
 // reviewSubmission single-entry review: state update and batch recalculation must share one transaction.
 // Previously UPDATE and syncBatchStatus() were two steps; a crash left "entries reviewed, batch still pending".
+// Optional body {useAi, items} (same shape as the batch endpoint): with useAi
+// the approval adopts the given AI title/tags for this link (1C, extended to
+// single entries 2026-12-10). No body (old callers, reject) means plain
+// approval with the submitted text.
 func (a *App) reviewSubmission(w http.ResponseWriter, r *http.Request, approve bool) {
 	id, ok := pathID(r, "id")
 	if !ok {
 		writeErr(w, http.StatusNotFound, "投稿不存在")
 		return
+	}
+	var req aiAdoptRequest
+	if err := decodeJSON(r, &req, 512<<10); err != nil {
+		writeErr(w, http.StatusBadRequest, "参数不正确")
+		return
+	}
+	var adopt *aiAdopt
+	if approve && req.UseAI {
+		adopt = &aiAdopt{items: req.Items}
 	}
 	tx, err := a.db.sql.Begin()
 	if err != nil {
@@ -144,16 +157,42 @@ func (a *App) reviewSubmission(w http.ResponseWriter, r *http.Request, approve b
 	defer tx.Rollback()
 
 	var batchID sql.NullInt64
-	if err := tx.QueryRow(a.db.Rebind(`SELECT "SubmissionId" FROM "Links" WHERE "Id" = ?`), id).Scan(&batchID); err != nil && err != sql.ErrNoRows {
-		writeInternalErr(w, err)
-		return
+	// P3-6/L3: remember whether the row exists at all, so a 0-row update
+	// below can tell "missing" (404) from "already decided" (409).
+	exists := true
+	if err := tx.QueryRow(a.db.Rebind(`SELECT "SubmissionId" FROM "Links" WHERE "Id" = ?`), id).Scan(&batchID); err != nil {
+		if err == sql.ErrNoRows {
+			exists = false
+		} else {
+			writeInternalErr(w, err)
+			return
+		}
 	}
-	var groupName, platform, pendingTags string
+	var groupName, platform, pendingTags, url string
 	if approve {
 		// These original values are needed only on approval: groups/platforms get added
-		// to the category tables, tags get formally persisted.
-		if err := tx.QueryRow(a.db.Rebind(`SELECT "GroupName",COALESCE("Platform",''),COALESCE("PendingTags",'')
-			FROM "Links" WHERE "Id" = ?`), id).Scan(&groupName, &platform, &pendingTags); err != nil && err != sql.ErrNoRows {
+		// to the category tables, tags get formally persisted. The URL feeds
+		// weakTitle (1C adoption skips bare-domain fallback titles).
+		if err := tx.QueryRow(a.db.Rebind(`SELECT "GroupName",COALESCE("Platform",''),COALESCE("PendingTags",''),"Url"
+			FROM "Links" WHERE "Id" = ?`), id).Scan(&groupName, &platform, &pendingTags, &url); err != nil && err != sql.ErrNoRows {
+			writeInternalErr(w, err)
+			return
+		}
+	}
+	// Build the shared pendingMeta once: applyAdoptedAIQ may override its
+	// tags (1C), and applyPendingMetaQ below writes them through the usual
+	// replaceTags path. (An earlier version passed a throwaway slice to
+	// applyAdoptedAIQ, so the tag override was discarded and the submitted
+	// PendingTags won — caught by the new test.)
+	meta := []pendingMeta{{id: id, group: groupName, platform: platform, tags: pendingTags, url: url}}
+	// 1C adoption runs BEFORE the approve UPDATE below: its title write is
+	// guarded by SubmissionState=pending, which only holds while the row is
+	// still pending (same ordering as decideSubmissionBatch; if the UPDATE
+	// below then affects 0 rows, the deferred Rollback undoes the adoption).
+	adopted := 0
+	if approve && adopt != nil && len(adopt.items) > 0 {
+		adopted, err = a.applyAdoptedAIQ(tx, meta, adopt.items)
+		if err != nil {
 			writeInternalErr(w, err)
 			return
 		}
@@ -162,7 +201,12 @@ func (a *App) reviewSubmission(w http.ResponseWriter, r *http.Request, approve b
 	state := SubmissionRejected
 	if approve {
 		state = SubmissionApproved
-		res, err = tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsHidden" = `+a.db.False()+`, "SubmissionState" = ?
+		// M1 (global logic 2026-12-10): approval clears any probe state the
+		// row accumulated — a fresh link starts clean, so one later failure
+		// cannot re-hide it (same set the edit-URL path clears).
+		res, err = tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsHidden" = `+a.db.False()+`, "SubmissionState" = ?,
+			"CheckStatus" = '', "CheckSource" = '', "CheckHttp" = 0, "CheckError" = '', "CheckLatency" = 0, "CheckedAt" = NULL,
+			"CheckFailedAt" = NULL, "CheckFailStreak" = 0, "AutoHiddenAt" = NULL, "CheckAi" = '', "CheckAiAt" = NULL
 			WHERE "Id" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()),
 			state, id, SubmissionPending)
 	} else {
@@ -175,6 +219,12 @@ func (a *App) reviewSubmission(w http.ResponseWriter, r *http.Request, approve b
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		// P3-6/L3: the row exists but is no longer pending → 409; the row
+		// never existed → 404 (the old code always said 409).
+		if !exists {
+			writeErr(w, http.StatusNotFound, "投稿不存在")
+			return
+		}
 		writeErr(w, http.StatusConflict, "这条投稿已被处理过了")
 		return
 	}
@@ -182,7 +232,7 @@ func (a *App) reviewSubmission(w http.ResponseWriter, r *http.Request, approve b
 	// create tags and link them, then clear PendingTags. Rejected submissions stay
 	// untouched and don't pollute the category tables.
 	if approve {
-		if err := a.applyPendingMetaQ(tx, []pendingMeta{{id: id, group: groupName, platform: platform, tags: pendingTags}}); err != nil {
+		if err := a.applyPendingMetaQ(tx, meta); err != nil {
 			writeInternalErr(w, err)
 			return
 		}
@@ -197,7 +247,7 @@ func (a *App) reviewSubmission(w http.ResponseWriter, r *http.Request, approve b
 		writeInternalErr(w, err)
 		return
 	}
-	writeOK(w, map[string]any{"id": id, "state": state})
+	writeOK(w, map[string]any{"id": id, "state": state, "adopted": adopted})
 }
 
 // handleApproveSubmission POST /api/admin/submissions/{id}/approve
@@ -237,10 +287,16 @@ type pendingMeta struct {
 	group    string
 	platform string
 	tags     string
+	// url is the first URL of the link (1C): the AI title is skipped when it
+	// is only a weak (bare-domain) fallback for this URL — see weakTitle.
+	url string
 }
 
 // applyPendingMetaQ makes user-entered categories take formal effect on approval:
 // groups/platforms are added to category tables, tags are created and linked, and PendingTags is cleared at last.
+// PendingTags is the snapshot of the submitted tags; the admin edit path
+// (handleUpdateLink) keeps it in sync when a pending row's tags are edited,
+// so approval applies the admin's latest tags, not the submitted ones (L3).
 func (a *App) applyPendingMetaQ(tx *sql.Tx, items []pendingMeta) error {
 	for _, it := range items {
 		for _, name := range splitCategoryNames(it.group) {
@@ -274,18 +330,12 @@ func splitCategoryNames(raw string) []string {
 	raw = strings.ReplaceAll(raw, "，", ",")
 	raw = strings.ReplaceAll(raw, "\r\n", "\n")
 	raw = strings.ReplaceAll(raw, "\n", ",")
-	seen := map[string]bool{}
 	out := make([]string, 0, 4)
 	for _, p := range strings.Split(raw, ",") {
 		v := strings.TrimSpace(p)
-		if v == "" {
+		if v == "" || containsFold(out, v) {
 			continue
 		}
-		k := strings.ToLower(v)
-		if seen[k] {
-			continue
-		}
-		seen[k] = true
 		out = append(out, v)
 	}
 	return out
@@ -301,11 +351,10 @@ func (a *App) ensureCategoryNameQ(tx *sql.Tx, table, name string) error {
 		return nil
 	}
 	// Skip insert when a same name (case-insensitive) exists, avoiding duplicate categories like Linux / linux.
-	var n int
-	if err := tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "`+table+`" WHERE LOWER("Name") = LOWER(?)`), name).Scan(&n); err != nil {
+	// EqualFold in Go: SQLite LOWER only folds ASCII, so a SQL LOWER comparison would miss non-ASCII variants.
+	if _, existing, err := findFoldEntry(tx, table, name, 0); err != nil {
 		return err
-	}
-	if n > 0 {
+	} else if existing != "" {
 		return nil
 	}
 	_, err := tx.Exec(a.db.Rebind(`INSERT INTO "`+table+`" ("Name") VALUES (?) ON CONFLICT ("Name") DO NOTHING`), name)

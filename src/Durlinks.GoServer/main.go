@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -21,7 +22,7 @@ const claimsKey ctxKey = 1
 
 // AppVersion is the release number: `durlinks-server --version` prints it and the admin
 // console footer shows the same string. Bump it together with docs/VERSION.md.
-const AppVersion = "1.8.35"
+const AppVersion = "1.9.0"
 
 type App struct {
 	db           *DB
@@ -34,15 +35,40 @@ type App struct {
 	// try captchas without limit either.
 	captchaGuard *queryLimiter
 	mfaGuard     *queryLimiter
-	submitGuard  *queryLimiter
-	cfg          *Config
-	baseDir      string
-	webMode      string
-	adminWebMode string
-	userSite     string
-	adminSite    string
-	publicPort   int
-	adminPort    int
+	// mfaChallenges holds in-flight second-step login challenges: opaque,
+	// single-use, 5-minute tokens issued after the password step passed.
+	// They are not JWTs and can never be used as session credentials.
+	mfaMu         sync.Mutex
+	mfaChallenges map[string]*mfaChallenge
+	// llmProbeGuard caps LLM probe/model-list calls per real IP (P3-3):
+	// 10 per minute. Probes can take 35s each and their bare
+	// success/failure already distinguishes intranet port liveness.
+	llmProbeGuard *queryLimiter
+	submitGuard   *queryLimiter
+	cfg           *Config
+	baseDir       string
+	webMode       string
+	adminWebMode  string
+	userSite      string
+	adminSite     string
+	publicPort    int
+	adminPort     int
+	// Link-check task queue (check_tasks.go): one serial worker per App.
+	checkQueueMu      sync.Mutex
+	checkQueueWake    chan struct{}
+	checkQueueStop    chan struct{}
+	checkQueueDone    chan struct{}
+	checkQueueStarted bool
+	checkQueueCtl     sync.Map // map[int]*checkTaskCtl, only for the running task
+	// checkSubmitMu serialises submitCheckTask's dedup-check + insert, so two
+	// concurrent clicks cannot both pass the "no active duplicate" check.
+	checkSubmitMu sync.Mutex
+	// Browser-source checks (check_browser.go): per-task failed ids reported
+	// by the page, so completion can notify / AI-analyse like a server run.
+	browserCheckState sync.Map // map[int]*browserCheckState
+	// Weekly failed-links digest (digest.go): serializes the decide-build-mark
+	// unit so two concurrent ticks cannot both claim the same fire time.
+	digestMu sync.Mutex
 }
 
 func (a *App) logf(format string, args ...any) { log.Printf(format, args...) }
@@ -161,18 +187,19 @@ func main() {
 		// Global per-real-IP rate limit: limiting only by IP+username lets an attacker
 		// bypass by switching usernames, gaining 9 free guesses per name. Cap the total
 		// volume per IP instead.
-		loginIPGuard: newQueryLimiter(5*time.Minute, 60),
-		captchaGuard: newQueryLimiter(5*time.Minute, 20),
-		mfaGuard:     newQueryLimiter(10*time.Minute, 30),
-		submitGuard:  newQueryLimiter(10*time.Minute, 5),
-		cfg:          cfg,
-		webMode:      cfg.Web.Mode,
-		adminWebMode: cfg.Web.AdminMode,
-		baseDir:      base,
-		userSite:     ResolvePath(base, cfg.StaticFiles.UserDir),
-		adminSite:    ResolvePath(base, cfg.StaticFiles.AdminDir),
-		publicPort:   cfg.Ports.Public,
-		adminPort:    cfg.Ports.Admin,
+		loginIPGuard:  newQueryLimiter(5*time.Minute, 60),
+		captchaGuard:  newQueryLimiter(5*time.Minute, 20),
+		mfaGuard:      newQueryLimiter(10*time.Minute, 30),
+		llmProbeGuard: newQueryLimiter(time.Minute, 10),
+		submitGuard:   newQueryLimiter(10*time.Minute, 5),
+		cfg:           cfg,
+		webMode:       cfg.Web.Mode,
+		adminWebMode:  cfg.Web.AdminMode,
+		baseDir:       base,
+		userSite:      ResolvePath(base, cfg.StaticFiles.UserDir),
+		adminSite:     ResolvePath(base, cfg.StaticFiles.AdminDir),
+		publicPort:    cfg.Ports.Public,
+		adminPort:     cfg.Ports.Admin,
 	}
 
 	listenHost := cfg.Kestrel.Host
@@ -216,8 +243,10 @@ func main() {
 		log.Fatalf("管理端监听失败(%s): %v（端口被占用时改 appsettings.json 的 ports.admin）", adminSrv.Addr, err)
 	}
 
-	// Scheduled link checks: a one-minute ticker that starts a run when the
-	// configured interval has elapsed (off by default, configured in the task center).
+	// Scheduled link checks: a one-minute ticker that submits a queue task when
+	// the configured interval has elapsed (off by default, configured in the
+	// task center). The queue worker runs submitted tasks serially.
+	app.startCheckQueueWorker()
 	app.startCheckScheduler()
 
 	// Print the entry URLs before deciding whether to detach: after detaching, output
@@ -269,12 +298,18 @@ func main() {
 // portGuard makes the public port read-only: GET only, with the API limited to public search endpoints.
 func (a *App) portGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := r.URL.Path
-		isAPI := strings.HasPrefix(strings.ToLower(path), "/api")
+		// Lowercase first, like authMiddleware does: the public-endpoint checks
+		// below are all case-sensitive, so without this /API/LINKS would be
+		// treated as a non-public API path and rejected with 403.
+		path := strings.ToLower(r.URL.Path)
+		isAPI := strings.HasPrefix(path, "/api")
 		if isAPI {
 			// Submission is the only write operation allowed on the public port; the path is
-			// hardcoded and never widened to any prefix.
-			if r.Method == http.MethodPost && path == "/api/submit" {
+			// hardcoded and never widened to any prefix. The click beacon is the one
+			// addition: POST /api/links/{id}/click, matched by shape so no other
+			// /api/links/* write slips through.
+			if r.Method == http.MethodPost && (path == "/api/submit" ||
+				(strings.HasPrefix(path, "/api/links/") && strings.HasSuffix(path, "/click"))) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -302,6 +337,7 @@ func (a *App) authMiddleware(next http.Handler) http.Handler {
 		path := strings.ToLower(r.URL.Path)
 		if !strings.HasPrefix(path, "/api") ||
 			path == "/api/auth/login" ||
+			path == "/api/auth/mfa/login" ||
 			path == "/api/auth/captcha" ||
 			path == "/api/auth/captcha/image" ||
 			path == "/api/auth/mfa/check" {
@@ -370,7 +406,15 @@ func superAdminOnly(h http.HandlerFunc) http.HandlerFunc {
 // cross-origin form posts, and iframe embedding are all blocked.
 // Note: when web.mode=static serves a static site build, wasm-unsafe-eval needs
 // to be allowed as well.
-func (a *App) securityHeadersMW(next http.Handler) http.Handler {
+//
+// connect-src differs per site: the public site only talks to itself, but the
+// admin console's browser-source check worker (admin.js) must fetch arbitrary
+// link URLs to probe them, so the admin policy allows outbound http:/https:
+// connections — the same allowance img-src already has for site favicons.
+// Scripts, frames and form posts stay same-origin on both sites; the loosened
+// connect-src only lets page JS open network connections, which is exactly
+// what a client-side probe is.
+func (a *App) securityHeadersMW(next http.Handler, connectSrc string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
@@ -381,7 +425,7 @@ func (a *App) securityHeadersMW(next http.Handler) http.Handler {
 			// favicon straight from that site (site_icon.go); scripts, frames and form
 			// posts stay same-origin.
 			"default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; "+
-				"script-src 'self' 'unsafe-inline'; connect-src 'self'; "+
+				"script-src 'self' 'unsafe-inline'; connect-src "+connectSrc+"; "+
 				"frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		next.ServeHTTP(w, r)
 	})
@@ -422,10 +466,13 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("GET /api/auth/captcha/image", a.handleCaptchaImage)
 	mux.HandleFunc("GET /api/auth/mfa/check", a.handleMfaCheck)
 	mux.HandleFunc("POST /api/auth/login", a.handleLogin)
+	mux.HandleFunc("POST /api/auth/mfa/login", a.handleMfaLogin)
 
 	if !admin {
 		// Public submissions: POST; all other endpoints on the read-only port are GET.
 		mux.HandleFunc("POST /api/submit", a.handleSubmitLink)
+		// Click beacon for the hot list: counts a main-URL click, returns 204.
+		mux.HandleFunc("POST /api/links/{id}/click", a.handleLinkClick)
 		return mux
 	}
 
@@ -442,6 +489,11 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/auth/mfa/verify", a.handleMfaVerify)
 	mux.HandleFunc("GET /api/auth/users", superAdminOnly(a.handleListUsers))
 	mux.HandleFunc("POST /api/auth/users", superAdminOnly(a.handleCreateUser))
+	mux.HandleFunc("DELETE /api/auth/users/{id}", superAdminOnly(a.handleDeleteUser))
+	mux.HandleFunc("POST /api/auth/users/{id}/reset-password", superAdminOnly(a.handleResetUserPassword))
+	mux.HandleFunc("POST /api/auth/users/{id}/role", superAdminOnly(a.handleChangeUserRole))
+	mux.HandleFunc("POST /api/auth/users/{id}/disabled", superAdminOnly(a.handleSetUserDisabled))
+	mux.HandleFunc("POST /api/auth/users/{id}/mfa-disable", superAdminOnly(a.handleDisableUserMfa))
 
 	// Dashboard
 	mux.HandleFunc("GET /api/admin/stats", a.handleStats)
@@ -452,6 +504,7 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("PUT /api/admin/links/{id}", a.handleUpdateLink)
 	mux.HandleFunc("DELETE /api/admin/links/{id}", a.handleSoftDelete)
 	mux.HandleFunc("PATCH /api/admin/links/{id}/hidden", a.handleSetHidden)
+	mux.HandleFunc("POST /api/admin/links/{id}/star", a.handleSetStarred)
 	mux.HandleFunc("PATCH /api/admin/links/batch/hidden", a.handleBatchHidden)
 	mux.HandleFunc("DELETE /api/admin/links/batch", a.handleBatchDelete)
 	mux.HandleFunc("POST /api/admin/links/move", a.handleMoveLinks)
@@ -468,7 +521,9 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/admin/submissions/{id}/reject", a.handleRejectSubmission)
 	// Submission batches: view and review as a whole by batch
 	mux.HandleFunc("GET /api/admin/submissions/batches", a.handleAdminSubmissionBatches)
+	mux.HandleFunc("POST /api/admin/submissions/batches/decide", a.handleAdminBatchDecide)
 	mux.HandleFunc("GET /api/admin/submissions/batches/{id}", a.handleAdminSubmissionBatchDetail)
+	mux.HandleFunc("POST /api/admin/submissions/batches/{id}/recognize", a.handleRecognizeSubmissionBatch)
 	mux.HandleFunc("POST /api/admin/submissions/batches/{id}/approve", a.handleAdminBatchDecision)
 	mux.HandleFunc("POST /api/admin/submissions/batches/{id}/reject", a.handleAdminBatchDecision)
 	// Submission IP white/blacklists and submission-count leaderboard
@@ -479,6 +534,7 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("GET /api/admin/notify", superAdminOnly(a.handleGetNotifyConfig))
 	mux.HandleFunc("PUT /api/admin/notify", superAdminOnly(a.handleSaveNotifyConfig))
 	mux.HandleFunc("POST /api/admin/notify/test", superAdminOnly(a.handleTestNotify))
+	mux.HandleFunc("POST /api/admin/notify/digest/test", superAdminOnly(a.handleTestDigest))
 	mux.HandleFunc("POST /api/admin/import/links", a.handleImportLinks)
 	mux.HandleFunc("POST /api/admin/import/links/parse", a.handleParseLinks)
 
@@ -486,11 +542,13 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("GET /api/admin/import/tasks", a.handleListImportTasks)
 	mux.HandleFunc("POST /api/admin/import/tasks", a.handleCreateImportTask)
 	mux.HandleFunc("POST /api/admin/import/tasks/batch-import", a.handleBatchImportTasks)
+	mux.HandleFunc("POST /api/admin/import/tasks/apply-default-library", a.handleApplyTaskDefaultLibrary)
 	mux.HandleFunc("GET /api/admin/import/tasks/{id}", a.handleGetImportTask)
 	mux.HandleFunc("PUT /api/admin/import/tasks/{id}", a.handleUpdateImportTask)
 	mux.HandleFunc("DELETE /api/admin/import/tasks/{id}", a.handleDeleteImportTask)
 	mux.HandleFunc("POST /api/admin/import/tasks/{id}/retry", a.handleRetryImportTask)
 	mux.HandleFunc("POST /api/admin/import/tasks/{id}/import", a.handleImportImportTask)
+	mux.HandleFunc("POST /api/admin/import/tasks/{id}/cancel", a.handleCancelImportTask)
 
 	// Data backup / restore (super admin only)
 	mux.HandleFunc("GET /api/admin/data/backups", superAdminOnly(a.handleListBackups))
@@ -507,6 +565,18 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/admin/checks/analyze", a.handleAnalyzeChecks)
 	mux.HandleFunc("GET /api/admin/checks/settings", a.handleGetCheckSettings)
 	mux.HandleFunc("PUT /api/admin/checks/settings", a.handleSaveCheckSettings)
+	// Check-task queue: list / detail / pause / resume / stop / cancel.
+	mux.HandleFunc("GET /api/admin/checks/tasks", a.handleListCheckTasks)
+	mux.HandleFunc("GET /api/admin/checks/tasks/{id}", a.handleGetCheckTask)
+	mux.HandleFunc("POST /api/admin/checks/tasks/{id}/pause", a.handlePauseCheckTask)
+	mux.HandleFunc("POST /api/admin/checks/tasks/{id}/resume", a.handleResumeCheckTask)
+	mux.HandleFunc("POST /api/admin/checks/tasks/{id}/stop", a.handleStopCheckTask)
+	mux.HandleFunc("POST /api/admin/checks/tasks/{id}/cancel", a.handleCancelCheckTask)
+	// Browser-source checks (part 2): the admin page claims a browser task,
+	// probes the URLs itself and reports the outcomes back.
+	mux.HandleFunc("POST /api/admin/checks/tasks/{id}/claim", a.handleClaimBrowserCheckTask)
+	mux.HandleFunc("POST /api/admin/checks/tasks/{id}/heartbeat", a.handleHeartbeatBrowserCheckTask)
+	mux.HandleFunc("POST /api/admin/checks/tasks/{id}/results", a.handleReportBrowserCheckResults)
 
 	// Publish libraries
 	mux.HandleFunc("GET /api/admin/libraries", a.handleAdminLibraries)
@@ -522,19 +592,22 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/admin/categories/{kind}", a.handleCreateCategory)
 	mux.HandleFunc("PUT /api/admin/categories/{kind}", a.handleRenameCategory)
 	mux.HandleFunc("DELETE /api/admin/categories/{kind}", a.handleDeleteCategory)
+	mux.HandleFunc("GET /api/admin/categories/{kind}/empty", a.handleEmptyCategories)
 	mux.HandleFunc("POST /api/admin/categories/{kind}/batch-delete", a.handleBatchDeleteCategories)
+	mux.HandleFunc("POST /api/admin/categories/{kind}/merge", a.handleMergeCategory)
+	mux.HandleFunc("POST /api/admin/categories/{kind}/merge-case-duplicates", a.handleMergeCaseDuplicates)
 	mux.HandleFunc("POST /api/admin/categories/tags/normalize", a.handleNormalizeTags)
 
 	// LLM configs
-	mux.HandleFunc("GET /api/admin/llm/configs", a.handleListLlmConfigs)
-	mux.HandleFunc("POST /api/admin/llm/configs", a.handleSaveLlmConfig)
-	mux.HandleFunc("DELETE /api/admin/llm/configs/{id}", a.handleDeleteLlmConfig)
-	mux.HandleFunc("POST /api/admin/llm/configs/{id}/default", a.handleSetDefaultLlmConfig)
-	mux.HandleFunc("POST /api/admin/llm/configs/{id}/model", a.handleSetLlmModel)
-	mux.HandleFunc("GET /api/admin/llm/config", a.handleGetLlmConfig)
-	mux.HandleFunc("PUT /api/admin/llm/config", a.handleLegacySetLlmConfig)
-	mux.HandleFunc("POST /api/admin/llm/test", a.handleTestLlm)
-	mux.HandleFunc("POST /api/admin/llm/models", a.handleListLlmModels)
+	mux.HandleFunc("GET /api/admin/llm/configs", superAdminOnly(a.handleListLlmConfigs))
+	mux.HandleFunc("POST /api/admin/llm/configs", superAdminOnly(a.handleSaveLlmConfig))
+	mux.HandleFunc("DELETE /api/admin/llm/configs/{id}", superAdminOnly(a.handleDeleteLlmConfig))
+	mux.HandleFunc("POST /api/admin/llm/configs/{id}/default", superAdminOnly(a.handleSetDefaultLlmConfig))
+	mux.HandleFunc("POST /api/admin/llm/configs/{id}/model", superAdminOnly(a.handleSetLlmModel))
+	mux.HandleFunc("GET /api/admin/llm/config", superAdminOnly(a.handleGetLlmConfig))
+	mux.HandleFunc("PUT /api/admin/llm/config", superAdminOnly(a.handleLegacySetLlmConfig))
+	mux.HandleFunc("POST /api/admin/llm/test", superAdminOnly(a.handleTestLlm))
+	mux.HandleFunc("POST /api/admin/llm/models", superAdminOnly(a.handleListLlmModels))
 
 	// Import / export (Excel)
 	mux.HandleFunc("GET /api/admin/import/template", a.handleImportTemplate)
@@ -542,6 +615,7 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/admin/import/excel/jobs", a.handleStartExcelImport)
 	mux.HandleFunc("GET /api/admin/import/excel/jobs/status", a.handleExcelImportStatus)
 	mux.HandleFunc("POST /api/admin/import/excel/jobs/cancel", a.handleCancelExcelImport)
+	mux.HandleFunc("POST /api/admin/import/replace-hidden", a.handleReplaceHiddenLinks)
 	mux.HandleFunc("GET /api/admin/ai/enrich/export", a.handleExportEnriched)
 
 	// AI enrichment
@@ -552,6 +626,8 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 
 	// Export data package (zip)
 	mux.HandleFunc("POST /api/admin/export/package", a.handleExportPackage)
+	// Import a previously exported backup package (zip); SuperAdmin only.
+	mux.HandleFunc("POST /api/admin/import/package", superAdminOnly(a.handleImportPackage))
 
 	// Unimplemented endpoints uniformly return 501 + explicit JSON, so the frontend never gets HTML
 	mux.HandleFunc("/api/admin/", a.notImplemented)
@@ -584,6 +660,11 @@ func (a *App) publicHandler() http.Handler {
 			mux.ServeHTTP(w, r)
 			return
 		}
+		// Conventional icon locations, fetched by clients that never parse HTML.
+		if path == "/favicon.ico" || path == "/apple-touch-icon.png" {
+			serveEmbeddedFile(w, r, webAssets, "web/static", strings.TrimPrefix(path, "/"))
+			return
+		}
 		// go mode: the public site is rendered directly by Go, with no frontend build artifacts
 		if a.webMode == "go" {
 			switch {
@@ -594,10 +675,20 @@ func (a *App) publicHandler() http.Handler {
 				a.handleWebAssets(w, r)
 				return
 			}
+			// A real file under the static dir still wins; anything else is
+			// an unknown frontend path (e.g. an admin /console URL typed on
+			// the public port) and goes to the homepage instead of a bare
+			// 404. 302, not 301: a path that later becomes real (e.g. the
+			// /l/{id} share pages) must not stay cached as a redirect.
+			if a.serveStatic(w, r, a.userSite, true) {
+				return
+			}
+			http.Redirect(w, r, "/", http.StatusFound)
+			return
 		}
 		a.staticHandler(a.userSite, true).ServeHTTP(w, r)
 	})
-	return a.securityHeadersMW(a.recoverMW(a.logMW(a.portGuard(handler))))
+	return a.securityHeadersMW(a.recoverMW(a.logMW(a.portGuard(handler))), "'self'")
 }
 
 func (a *App) adminHandler() http.Handler {
@@ -608,11 +699,19 @@ func (a *App) adminHandler() http.Handler {
 			mux.ServeHTTP(w, r)
 			return
 		}
+		// Conventional icon locations, fetched by clients that never parse HTML.
+		if path == "/favicon.ico" || path == "/apple-touch-icon.png" {
+			serveEmbeddedFile(w, r, adminAssets, "webadmin/static", strings.TrimPrefix(path, "/"))
+			return
+		}
 		// go mode: the admin console is server-rendered (templates + embed)
 		if a.adminWebMode == "go" {
 			switch {
 			case path == "/" || path == "/login" || path == "/login.html":
 				a.handleAdminLoginPage(w, r)
+				return
+			case path == "/mfa":
+				a.handleMfaPage(w, r)
 				return
 			case path == "/console" || path == "/console/":
 				a.handleConsole(w, r)
@@ -627,7 +726,7 @@ func (a *App) adminHandler() http.Handler {
 		}
 		a.staticHandler(a.adminSite, false).ServeHTTP(w, r)
 	})
-	return a.securityHeadersMW(a.recoverMW(a.logMW(a.authMiddleware(handler))))
+	return a.securityHeadersMW(a.recoverMW(a.logMW(a.authMiddleware(handler))), "'self' http: https:")
 }
 
 func randomSecret(n int) string {

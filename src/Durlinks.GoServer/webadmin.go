@@ -35,13 +35,17 @@ func shortHash(name string) string {
 // linkRowsData drives the shared link table. The publish page shows the check column
 // (status badge + per-row 检测 button), the grouped page does not; everything else is the
 // same markup, so one define serves both and the two lists cannot drift apart.
+// WithSelect adds the checkbox column — only the publish page has the bulk
+// bar it feeds (featured-admin review P2-1); the featured and grouped lists
+// render no checkboxes.
 type linkRowsData struct {
-	Links     []LinkDto
-	WithCheck bool
+	Links      []LinkDto
+	WithCheck  bool
+	WithSelect bool
 }
 
-func linkRowsOf(links []LinkDto, withCheck bool) linkRowsData {
-	return linkRowsData{Links: links, WithCheck: withCheck}
+func linkRowsOf(links []LinkDto, withCheck bool, withSelect bool) linkRowsData {
+	return linkRowsData{Links: links, WithCheck: withCheck, WithSelect: withSelect}
 }
 
 var adminTemplate = template.Must(template.New("admin.html").Funcs(template.FuncMap{
@@ -66,17 +70,27 @@ var adminTemplate = template.Must(template.New("admin.html").Funcs(template.Func
 		}
 		return v
 	},
+	// yyyy-MM-dd HH:mm (UTC, from the ISO timestamp); used where the time of
+	// day matters, e.g. user creation time. Falls back to the raw value when
+	// the string is too short to hold a time.
+	"datetime": func(v string) string {
+		if len(v) >= 16 {
+			return v[:10] + " " + v[11:16]
+		}
+		return v
+	},
 }).ParseFS(adminAssets, "webadmin/templates/admin.html"))
 
 var navTitles = map[string]string{
 	"dashboard":   "数据看板",
 	"publish":     "发布管理",
+	"featured":    "精选频道",
 	"tasks":       "任务中心",
 	"submissions": "投稿管理",
 	"categories":  "分组管理",
 	"users":       "用户管理",
 	"llm":         "LLM 设置",
-	"account":     "账号设置",
+	"account":     "系统设置",
 }
 
 var adminPageSizes = []int{20, 50, 100, 200, 500, 1000}
@@ -90,17 +104,29 @@ type adminData struct {
 	Initial   string
 	NavFolded bool
 
-	Stats                                             map[string]int
-	BarManual, BarAI, BarSub, BarNetdisk, BarDownload int
+	Stats map[string]int
+	// BarManual..BarDownload are bar HEIGHTS, relative within their own chart
+	// (minimum 6 so a rare bar stays visible) — never percentage labels. The
+	// labels next to them come from Bar*Pct (real share of all links) and
+	// Bar*N (real counts).
+	BarManual, BarAI, BarSub, BarNetdisk, BarDownload                int
+	BarManualN, BarAIN, BarSubN, BarNetdiskN, BarDownloadN           int
+	BarManualPct, BarAIPct, BarSubPct, BarNetdiskPct, BarDownloadPct int
 	// Dashboard "AI providers": usable=fully configured (endpoint+key+model), failed=incomplete
 	LlmTotal  int
 	LlmUsable int
 	LlmFailed int
 
-	Libs       []LibraryDto
-	CurLib     int
-	AllCount   int
-	CurLibName string
+	Libs []LibraryDto
+	// ManageLibs includes site-hidden libraries; only the manage dialog uses it.
+	ManageLibs          []LibraryDto
+	ManageAllCount      int
+	UnassignedCount     int
+	SiteHiddenLibCount  int
+	SiteHiddenLinkCount int
+	CurLib              int
+	AllCount            int
+	CurLibName          string
 	// Import target: with lib=0 (all-libraries view) imports land in the default
 	// (first) library, so the import modal shows the real destination name.
 	ImportLibID   int
@@ -114,6 +140,10 @@ type adminData struct {
 	PendingCount int
 	SubState     int
 	SubCounts    map[int]int
+	// Batch counts for the submissions tabs (0 pending / 1 approved / 2 rejected /
+	// 3 partial). The SSR tab numbers must use batches, not items: the JS list
+	// renders batches, and item counts would visibly flip after the first load.
+	SubBatchCounts map[int]int
 	// Dashboard "submission overview": the four figures are flattened so templates
 	// don't have to dig through a map
 	SubPending  int
@@ -172,14 +202,27 @@ type adminData struct {
 	CatLinkNext  int
 	CatLinkSize  int
 
+	// Right-panel search + filters (q: keyword; fgroup/ftag/fplatform/ftype:
+	// the other dimensions; src: import source 0/1/2; check: probe status)
+	CatQ         string
+	CatFGroup    string
+	CatFTag      string
+	CatFPlatform string
+	CatFType     string
+	CatSrc       string
+	CatCheck     string
+
 	LibFolded bool
 	// Cache-busting versions for the embedded assets (content hashes)
-	AssetCSS     string
-	AssetJS      string
-	FoldNext     string
-	PageNums     []int
-	Users        []UserDto
-	MyMfa        bool
+	AssetCSS string
+	AssetJS  string
+	FoldNext string
+	PageNums []int
+	Users    []UserDto
+	MyMfa    bool
+	// MyCreatedAt is the current account's creation date (yyyy-MM-dd), shown
+	// on the system-settings page next to the username/role.
+	MyCreatedAt  string
 	LlmConfigs   []LlmConfigDto
 	IsSuperAdmin bool
 
@@ -252,8 +295,10 @@ func (d adminData) Link(kv ...any) string {
 	return "/console?" + v.Encode()
 }
 
-// barHeight converts a category's link count into a bar height percentage (minimum 6%
-// so it stays visible).
+// barHeight converts a category's link count into a bar HEIGHT relative to the
+// largest bar in the same chart (minimum 6 so a zero/rare bar stays visible).
+// It is a height only: never render its return value as a "%" label — a 0-count
+// bar would otherwise read "6%", and the largest bar would always read "100%".
 func barHeight(v, max int) int {
 	if max <= 0 || v <= 0 {
 		return 6
@@ -263,6 +308,14 @@ func barHeight(v, max int) int {
 		h = 6
 	}
 	return h
+}
+
+// pctOf returns n as a whole-number percentage of total; 0 when total is 0.
+func pctOf(n, total int) int {
+	if total <= 0 || n <= 0 {
+		return 0
+	}
+	return n * 100 / total
 }
 
 // authFromRequest validates the JWT in the cookie (page navigation has no Authorization
@@ -307,6 +360,37 @@ func (a *App) handleAdminLoginPage(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
+// handleMfaPage GET /mfa — second login step: enter the 6-digit code from the
+// authenticator app. The challenge token lives in sessionStorage (set by the
+// login page after the password step); without it there is nothing to verify,
+// so go back to login. A browser that already holds a session skips to the
+// console, same as the login page.
+func (a *App) handleMfaPage(w http.ResponseWriter, r *http.Request) {
+	if u, _ := a.authFromRequest(r); u != nil {
+		http.Redirect(w, r, "/console", http.StatusFound)
+		return
+	}
+	data, err := adminAssets.ReadFile("webadmin/templates/mfa.html")
+	if err != nil {
+		http.Error(w, "验证页缺失", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(data)
+}
+
+// queryParamAlias reads a query parameter by its canonical name, falling back
+// to a legacy name: the API names (group/tag/platform/linkType/importSource/
+// checkStatus) are canonical, the SSR's old f*/src/check spellings keep
+// working for bookmarked URLs.
+func queryParamAlias(qs url.Values, canonical, legacy string) string {
+	if v := strings.TrimSpace(qs.Get(canonical)); v != "" {
+		return v
+	}
+	return strings.TrimSpace(qs.Get(legacy))
+}
+
 // handleConsole GET /console — server-renders the admin console.
 func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 	user, claims := a.authFromRequest(r)
@@ -334,7 +418,7 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		User: claims.UniqueName, Role: claims.Role,
 		Initial:  strings.ToUpper(substrRunes(claims.UniqueName, 0, 1)),
 		Q:        strings.TrimSpace(qs.Get("q")),
-		Src:      strings.TrimSpace(qs.Get("src")),
+		Src:      queryParamAlias(qs, "importSource", "src"),
 		Group:    strings.TrimSpace(qs.Get("group")),
 		Tag:      strings.TrimSpace(qs.Get("tag")),
 		Platform: strings.TrimSpace(qs.Get("platform")),
@@ -362,14 +446,21 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 
 	// Open recognition tasks (running / waiting to import) drive the sidebar badge.
 	// A failure here must not break page rendering, so the error is swallowed.
-	_ = a.db.sql.QueryRow(`SELECT COUNT(*) FROM "ImportTasks" WHERE "Status" IN ('running','ready')`).Scan(&data.TaskOpen)
+	_ = a.db.sql.QueryRow(`SELECT COUNT(*) FROM "ImportTasks" t WHERE t."Status" IN ('running','ready') AND ` + a.db.siteVisibleTaskCond("t")).Scan(&data.TaskOpen)
 
 	switch view {
+	case "account":
+		// The import-backup-package panel needs the library list for its
+		// target selector; other account cards do not use it.
+		if libs, err := a.queryLibraries(false); err == nil {
+			data.Libs = libs
+		}
+
 	case "tasks":
 		// Task rows are rendered by admin.js (they poll while recognition runs);
 		// the page only needs the library list for the import target selector and
 		// the category dictionaries for the reused 新建链接 editor.
-		if libs, err := a.queryLibraries(); err == nil {
+		if libs, err := a.queryLibraries(false); err == nil {
 			data.Libs = libs
 		}
 		if id, err := a.db.resolveLibraryID(nil); err == nil && id != nil {
@@ -380,7 +471,7 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		if cats, err := a.categoryOptions(); err == nil {
 			data.Cats = cats
 		}
-		if err := a.db.sql.QueryRow(`SELECT COUNT(*) FROM "ImportTasks"`).Scan(&data.TaskCount); err != nil {
+		if err := a.db.sql.QueryRow(`SELECT COUNT(*) FROM "ImportTasks" t WHERE ` + a.db.siteVisibleTaskCond("t")).Scan(&data.TaskCount); err != nil {
 			writeInternalErr(w, err)
 			return
 		}
@@ -389,10 +480,25 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		data.SubState = submissionStateParam(qs.Get("state"))
 		data.SubPage = page
 		data.SubSize = size
-		// Clamp the page via counts first, so an out-of-range page doesn't yield an empty list
-		if maxHint := max(1, (data.SubCounts[data.SubState]+size-1)/size); page > maxHint {
-			page = maxHint
-			data.SubPage = page
+		// The SSR tab numbers and the page clamp use batch counts (see SubBatchCounts):
+		// the list renders batches, so item counts would both flash wrong numbers and
+		// clamp the page against the wrong total. Item state 1/2/3 maps to batch 0/1/2.
+		batchState := BatchPending
+		switch data.SubState {
+		case SubmissionApproved:
+			batchState = BatchApproved
+		case SubmissionRejected:
+			batchState = BatchRejected
+		}
+		if batchCounts, err := a.countSubmissionBatches(); err == nil {
+			data.SubBatchCounts = batchCounts
+			if maxHint := max(1, (batchCounts[batchState]+size-1)/size); page > maxHint {
+				page = maxHint
+				data.SubPage = page
+			}
+		}
+		if data.SubBatchCounts == nil {
+			data.SubBatchCounts = map[int]int{}
 		}
 		items, total, err := a.querySubmissions(data.SubState, page, size)
 		if err != nil {
@@ -455,7 +561,47 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		if n, err := strconv.Atoi(qs.Get("lp")); err == nil && n > 1 {
 			data.CatLinkPage = n
 		}
+		// Search + extra filters (only dimensions other than the current kind;
+		// the term itself already filters its own dimension). Parameter names
+		// follow the API (group/tag/platform/linkType/importSource/checkStatus);
+		// the old f*/src/check spellings are accepted as aliases.
+		data.CatQ = strings.TrimSpace(qs.Get("q"))
+		data.CatFGroup = queryParamAlias(qs, "group", "fgroup")
+		data.CatFTag = queryParamAlias(qs, "tag", "ftag")
+		data.CatFPlatform = queryParamAlias(qs, "platform", "fplatform")
+		data.CatFType = queryParamAlias(qs, "linkType", "ftype")
+		data.CatSrc = queryParamAlias(qs, "importSource", "src")
+		data.CatCheck = queryParamAlias(qs, "checkStatus", "check")
+		if data.CatCheck != "" && data.CatCheck != "failed" && data.CatCheck != "unprobed" {
+			if _, ok := checkStatusLabels[data.CatCheck]; !ok {
+				data.CatCheck = ""
+			}
+		}
 		lq := LinkQuery{Page: data.CatLinkPage, PageSize: data.CatLinkSize}
+		lq.Q = data.CatQ
+		if kind != "group" && data.CatFGroup != "" {
+			lq.Group = data.CatFGroup
+		}
+		if kind != "tag" && data.CatFTag != "" {
+			lq.Tag = data.CatFTag
+		}
+		if kind != "platform" && data.CatFPlatform != "" {
+			lq.Platform = data.CatFPlatform
+		}
+		if kind != "type" && data.CatFType != "" {
+			lq.LinkType = data.CatFType
+		}
+		if data.CatSrc != "" {
+			src, ok, err := parseImportSource(data.CatSrc)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if ok {
+				lq.ImportSource = &src
+			}
+		}
+		lq.CheckStatus = data.CatCheck
 		switch kind {
 		case "platform":
 			lq.Platform = data.CatTerm
@@ -496,6 +642,14 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		data.LlmConfigs = out
 
 	case "dashboard":
+		// Visible libraries gate the quick-import button (all hidden =>
+		// no import target, button disabled instead of a dead modal).
+		libs, err := a.queryLibraries(false)
+		if err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		data.Libs = libs
 		stats, err := a.queryStatsMap()
 		if err != nil {
 			writeInternalErr(w, err)
@@ -506,17 +660,30 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		if manual < 0 {
 			manual = 0
 		}
-		max := manual
-		for _, v := range []int{stats["aiCount"], stats["subCount"], stats["netdisk"], stats["download"]} {
-			if v > max {
-				max = v
+		total := stats["total"]
+		// Counts and real shares (share of all links) drive the labels. The two
+		// charts are different dimensions — source (manual/ai/sub) and link type
+		// (netdisk/download) — so each chart scales its bar heights to its own max
+		// instead of sharing one scale across both dimensions.
+		data.BarManualN, data.BarAIN, data.BarSubN = manual, stats["aiCount"], stats["subCount"]
+		data.BarNetdiskN, data.BarDownloadN = stats["netdisk"], stats["download"]
+		data.BarManualPct = pctOf(manual, total)
+		data.BarAIPct = pctOf(stats["aiCount"], total)
+		data.BarSubPct = pctOf(stats["subCount"], total)
+		data.BarNetdiskPct = pctOf(stats["netdisk"], total)
+		data.BarDownloadPct = pctOf(stats["download"], total)
+		srcMax := manual
+		for _, v := range []int{stats["aiCount"], stats["subCount"]} {
+			if v > srcMax {
+				srcMax = v
 			}
 		}
-		data.BarManual = barHeight(manual, max)
-		data.BarAI = barHeight(stats["aiCount"], max)
-		data.BarSub = barHeight(stats["subCount"], max)
-		data.BarNetdisk = barHeight(stats["netdisk"], max)
-		data.BarDownload = barHeight(stats["download"], max)
+		typeMax := max(stats["netdisk"], stats["download"])
+		data.BarManual = barHeight(manual, srcMax)
+		data.BarAI = barHeight(stats["aiCount"], srcMax)
+		data.BarSub = barHeight(stats["subCount"], srcMax)
+		data.BarNetdisk = barHeight(stats["netdisk"], typeMax)
+		data.BarDownload = barHeight(stats["download"], typeMax)
 		// Dashboard "AI providers" only counts provider availability, unrelated to model
 		// count or the number of AI-imported links
 		if err := a.db.sql.QueryRow(`SELECT COUNT(*) FROM "LlmConfigs"`).Scan(&data.LlmTotal); err != nil {
@@ -530,12 +697,28 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		data.LlmFailed = data.LlmTotal - data.LlmUsable
 
 	case "publish":
-		libs, err := a.queryLibraries()
+		libs, err := a.queryLibraries(false)
 		if err != nil {
 			writeInternalErr(w, err)
 			return
 		}
 		data.Libs = libs
+		// ManageLibs is the only recovery path when every library is
+		// hidden: a query failure must surface, never silently drop the
+		// dialog (same for the hidden counts annotating it).
+		manage, err := a.queryLibraries(true)
+		if err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		data.ManageLibs = manage
+		shLibs, shLinks, err := a.db.siteHiddenStats()
+		if err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		data.SiteHiddenLibCount = shLibs
+		data.SiteHiddenLinkCount = shLinks
 		data.LibFolded = qs.Get("fold") == "1"
 		data.FoldNext = "1"
 		if data.LibFolded {
@@ -551,6 +734,19 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		// ordering/editing/deleting, and is not offered as a target for submissions
 		// or enrichment.
 		data.CurLib = queryInt(r, "lib", 0)
+		if data.CurLib > 0 {
+			found := false
+			for _, lb := range libs {
+				if lb.ID == data.CurLib {
+					found = true
+					break
+				}
+			}
+			if !found {
+				// Hidden (or deleted) library in a stale URL: fall back to all.
+				data.CurLib = 0
+			}
+		}
 		var libPtr *int
 		if data.CurLib > 0 {
 			libPtr = &data.CurLib
@@ -574,16 +770,23 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if data.ImportLibName == "" {
-				data.ImportLibName = "默认发布库"
+				data.ImportLibName = "无可用发布库"
 			}
 		}
 		if data.CurLib > 0 {
 			data.ImportLibID = data.CurLib
 			data.ImportLibName = data.CurLibName
 		}
-		// Total link count shown on the virtual card (all undeleted links, same counting
-		// basis as per-library counts)
-		if err := a.db.sql.QueryRow(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False()).Scan(&data.AllCount); err != nil {
+		// Total link count shown on the virtual card: site-visible libraries only
+		// (same basis as the per-library counts beside it).
+		if err := a.db.sql.QueryRow(`SELECT COUNT(*) FROM "Links" l WHERE l."IsDeleted" = ` + a.db.False() + ` AND ` + a.db.siteVisibleLinkCond("l")).Scan(&data.AllCount); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		data.ManageAllCount = data.AllCount + data.SiteHiddenLinkCount
+		// NULL-library legacy rows are inside AllCount but in no library
+		// row; annotate the difference in the dialog.
+		if err := a.db.sql.QueryRow(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "LibraryId" IS NULL`).Scan(&data.UnassignedCount); err != nil {
 			writeInternalErr(w, err)
 			return
 		}
@@ -592,10 +795,14 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 			LibraryID: libPtr,
 			Group:     data.Group, Tag: data.Tag, Platform: data.Platform,
 		}
-		if data.Src == "0" || data.Src == "1" || data.Src == "2" {
-			if n, err := strconv.Atoi(data.Src); err == nil {
-				s := ImportSource(n)
-				lq.ImportSource = &s
+		if data.Src != "" {
+			src, ok, err := parseImportSource(data.Src)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if ok {
+				lq.ImportSource = &src
 			}
 		}
 		items, total, page, size, err := a.db.queryLinksClamped(lq, false, adminMaxPageSize)
@@ -646,10 +853,45 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		data.BackQuery = "/console?" + back.Encode()
+
+	case "featured":
+		// Featured channel: starred links across all libraries. The admin
+		// view lists them all — hidden and pending rows included, so the
+		// row state column shows why a starred link is not on the public
+		// featured tab. No library sidebar, no library filter, no Cats.
+		lq := LinkQuery{StarredOnly: true, Q: data.Q, Page: page, PageSize: size}
+		items, total, page, size, err := a.db.queryLinksClamped(lq, false, adminMaxPageSize)
+		if err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		data.Links = items
+		data.Total = total
+		data.Page = page
+		data.PageSize = size
+		data.MaxPage = 1
+		if size > 0 && total > 0 {
+			data.MaxPage = (total + size - 1) / size
+		}
+		data.PrevPage = max(1, page-1)
+		data.NextPage = min(data.MaxPage, page+1)
+		data.PageNums = make([]int, 0, data.MaxPage)
+		for p := 1; p <= data.MaxPage; p++ {
+			data.PageNums = append(data.PageNums, p)
+		}
+		// The edit dialog is shared site-wide and its group/platform/tag/
+		// type datalists are filled from Cats: without this, the four
+		// selectors on a featured row offer nothing to pick (review P1-2).
+		if cats, err := a.categoryOptions(); err == nil {
+			data.Cats = cats
+		}
 	}
 
 	data.IsSuperAdmin = claims.Role == "SuperAdmin"
 	data.MyMfa = user.MfaEnabled
+	if !user.CreatedAt.IsZero() {
+		data.MyCreatedAt = user.CreatedAt.Format("2006-01-02")
+	}
 
 	var buf bytes.Buffer
 	data.AssetCSS, data.AssetJS = assetVersion()
@@ -688,7 +930,7 @@ func (a *App) findLinkDto(id int) *LinkDto {
 
 // listUsers returns the user list (same source as /api/auth/users).
 func (a *App) listUsers() ([]UserDto, error) {
-	rows, err := a.db.sql.Query(`SELECT "Id","Username","Role","MfaEnabled","CreatedAt" FROM "Users" ORDER BY "Id"`)
+	rows, err := a.db.sql.Query(`SELECT "Id","Username","Role","MfaEnabled","Disabled","CreatedAt" FROM "Users" ORDER BY "Id"`)
 	if err != nil {
 		return nil, err
 	}
@@ -699,14 +941,15 @@ func (a *App) listUsers() ([]UserDto, error) {
 			id, role  int
 			username  string
 			mfa       any
+			disabled  any
 			createdAt any
 		)
-		if err := rows.Scan(&id, &username, &role, &mfa, &createdAt); err != nil {
+		if err := rows.Scan(&id, &username, &role, &mfa, &disabled, &createdAt); err != nil {
 			return nil, err
 		}
 		out = append(out, UserDto{
 			ID: id, Username: username, Role: UserRole(role).String(),
-			MfaEnabled: scanBool(mfa), CreatedAt: isoTime(scanTime(createdAt)),
+			MfaEnabled: scanBool(mfa), Disabled: scanBool(disabled), CreatedAt: isoTime(scanTime(createdAt)),
 		})
 	}
 	return out, rows.Err()

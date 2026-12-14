@@ -1,4 +1,8 @@
 // Admin console frontend script: SSR pages + a few fetch interactions (the .NET version's code-behind equivalent)
+//
+// API 调用约定（D5）：新代码统一用 subApi(path, method, body)—— api() 的薄包装，
+// 失败时抛错，调用方只写 .then + .catch。老代码仍有直接调 api() 后手工判断
+// r.ok 的写法（LLM / 用户 / 检测等节），随手改只做改动小、风险低的，不大面积重构。
 (function () {
   'use strict';
 
@@ -41,6 +45,10 @@
       return;
     }
     try {
+      if (sessionStorage.getItem('libManageReopen') === '1') {
+        sessionStorage.removeItem('libManageReopen');
+        setTimeout(function () { if (window.openLibOrder) window.openLibOrder(); }, 60);
+      }
       var target = sessionStorage.getItem('libScrollTo');
       if (target) {
         sessionStorage.removeItem('libScrollTo');
@@ -84,35 +92,91 @@
     return head + '：' + text.slice(0, 160);
   }
 
+  // apiResult turns a fetch Response into the {ok, status, data} shape every
+  // admin call uses: 401 logs out and throws, a JSON body is parsed, anything
+  // else becomes a readable message. Every admin API answers JSON
+  // (writeOK/writeJSON/writeErr); a 2xx with a non-JSON body (e.g. a proxy
+  // error page served as 200) is a failure, not a success — otherwise
+  // importExcel would report a false "导入完成". An empty body is the one
+  // exception: the single-category DELETE answers 204 No Content, so an
+  // empty body keeps r.ok and data stays {}.
+  function apiResult(r) {
+    if (r.status === 401) {
+      var err = new Error('登录已失效');
+      err.authFailed = true;
+      logout();
+      throw err;
+    }
+    return r.text().then(function (raw) {
+      if (!raw) {
+        var emptyData = {};
+        if (!r.ok) emptyData = { message: httpFailureMessage(r.status, '') };
+        return { ok: r.ok, status: r.status, data: emptyData };
+      }
+      var data;
+      try { data = JSON.parse(raw); }
+      catch (e) {
+        return { ok: false, status: r.status, data: { message: httpFailureMessage(r.status, raw) } };
+      }
+      return { ok: r.ok, status: r.status, data: data };
+    });
+  }
+
+  // apiNetworkError is the shared catch for api()/apiForm()/apiBlob():
+  // 401 has already triggered navigation; hand control back to the caller to stop the flow. Other failures
+  // (offline, DNS, timeout) are turned into a "failure result" instead of a rejection — otherwise the
+  // button-restoration code in the caller's .then never runs and the UI stays stuck on "Saving...".
+  function apiNetworkError(e) {
+    if (e && e.authFailed) throw e;
+    return { ok: false, status: 0, data: { message: '网络异常，未能连上服务端（' + (e && e.message ? e.message : '请求被中断') + '）' } };
+  }
+
   function api(path, method, body) {
     return fetch(path, {
       method: method,
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
       body: body === undefined ? null : JSON.stringify(body)
+    }).then(apiResult).catch(apiNetworkError);
+  }
+
+  // apiForm(path, formData): like api() but for multipart FormData bodies
+  // (Excel / package imports). No Content-Type header: the browser sets the
+  // multipart boundary itself. Same {ok, status, data} shape as api().
+  function apiForm(path, formData) {
+    return fetch(path, {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + token() },
+      body: formData
+    }).then(apiResult).catch(apiNetworkError);
+  }
+
+  // apiBlob(path, body): like api() but for endpoints that answer with a file
+  // (package export). On success returns {ok: true, status, blob}; on failure
+  // the same {ok: false, status, data} shape as api().
+  function apiBlob(path, body) {
+    return fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
+      body: JSON.stringify(body)
     }).then(function (r) {
-      if (r.status === 401) {
-        var err = new Error('登录已失效');
-        err.authFailed = true;
-        logout();
-        throw err;
-      }
-      return r.text().then(function (raw) {
-        var data = {};
-        if (raw) {
-          try { data = JSON.parse(raw); }
-          catch (e) { data = { message: httpFailureMessage(r.status, raw) }; }
-        } else if (!r.ok) {
-          data = { message: httpFailureMessage(r.status, '') };
-        }
-        return { ok: r.ok, status: r.status, data: data };
-      });
-    }).catch(function (e) {
-      // 401 has already triggered navigation; hand control back to the caller to stop the flow. Other failures
-      // (offline, DNS, timeout) are turned into a "failure result" instead of a rejection — otherwise the
-      // button-restoration code in the caller's .then never runs and the UI stays stuck on "Saving...".
-      if (e && e.authFailed) throw e;
-      return { ok: false, status: 0, data: { message: '网络异常，未能连上服务端（' + (e && e.message ? e.message : '请求被中断') + '）' } };
-    });
+      // 401 goes through apiResult so the logout+throw logic lives in one place.
+      if (r.status === 401) return apiResult(r);
+      if (!r.ok) return apiResult(r);
+      return r.blob().then(function (blob) { return { ok: true, status: r.status, blob: blob }; });
+    }).catch(apiNetworkError);
+  }
+
+  // pollJobStatus(path, intervalMs, onStatus, onError): repeatedly GETs a JSON
+  // status endpoint until onStatus(status) returns false. Uses api() so 401
+  // handling (logout) and network-error handling match every other admin call;
+  // the three status pollers below used to hand-roll fetch + setTimeout each.
+  // onError is optional and runs once when a poll fails (e.g. to re-enable a
+  // button); without it a failed poll just stops silently, as before.
+  function pollJobStatus(path, intervalMs, onStatus, onError) {
+    api(path, 'GET').then(function (r) {
+      if (!r.ok) { if (onError) onError(r); return; }
+      if (onStatus(r.data)) setTimeout(function () { pollJobStatus(path, intervalMs, onStatus, onError); }, intervalMs);
+    }).catch(function (e) { if (onError) onError(e); });
   }
 
   // Password fields inside modals start as type=text (with data-secret): right after page load the DOM contains no password field,
@@ -128,8 +192,30 @@
   }
 
   window.closeModal = function (id) {
+    // An empty-cleanup delete runs in 1000-item chunks; closing (and
+    // reopening, which resets the scan state) mid-delete would silently
+    // abandon the remaining chunks. Keep the modal open until it finishes.
+    if (id === 'catManageModal' && typeof catEmptyState !== 'undefined' &&
+        catEmptyState.busy && catEmptyState.busyKind === 'delete') {
+      return;
+    }
     var m = document.getElementById(id);
     if (m) m.style.display = 'none';
+    // Leaving the link editor by any path (取消 / ×) ends a submission
+    // review edit; a stale subEditId would hijack the next plain save.
+    if (id === 'linkModal') subEditId = 0;
+    // Empty-scan cleanup stays in the modal so several kinds can be cleaned
+    // in one session; closing it reloads once so the left list catches up.
+    if (id === 'catManageModal' && catEmptyDirty) {
+      catEmptyDirty = false;
+      reloadSoon('分类已更新');
+    }
+    if (id === 'askModal' && askHandler) {
+      // Dismissed via × / 取消 — the confirm button clears the handler
+      // first, so reaching here means the user declined.
+      var cancel = askCancelHandler; askHandler = null; askCancelHandler = null;
+      if (cancel) cancel();
+    }
     hideSecrets();
   };
 
@@ -177,7 +263,8 @@
       if (catLayout) catLayout.classList.toggle('lib-folded', folded);
       if (catCol) catCol.classList.toggle('folded', folded);
     }
-    if (btn) btn.textContent = folded ? '»' : '«';
+    // The chevron icon flips via CSS on the container's folded class; the
+    // button itself never moves and its content is never rewritten.
   }
 
   // ---------- Publish management: filters / pagination ----------
@@ -191,7 +278,7 @@
   }
   window.applySearch = function (v) { withParam('q', (v || '').trim(), true); };
   window.applyFilter = function (k, v) { withParam(k, (v || '').trim(), true); };
-  window.applySrc = function (v) { window.applyFilter('src', v); };
+  window.applySrc = function (v) { window.applyFilter('importSource', v); };
   window.applySize = function (v) { withParam('size', v, true); };
   window.applyPage = function (v) { withParam('page', v, false); };
 
@@ -203,12 +290,89 @@
     for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) out.push(Number(boxes[i].value));
     return out;
   }
+  // checkedValues is the string-valued twin of checkedIds: category values are
+  // names, not numbers, so Number() must not be applied to them (D10).
+  function checkedValues(sel) {
+    var out = [], boxes = document.querySelectorAll(sel);
+    for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) out.push(boxes[i].value);
+    return out;
+  }
   function syncTriState(all, boxes) {
     if (!all) return;
     var on = 0;
     for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) on++;
     all.checked = boxes.length > 0 && on === boxes.length;
     all.indeterminate = on > 0 && on < boxes.length;
+  }
+
+  // ---------- Shared cross-page checkbox selection: makePageSel ----------
+  // 共享选择器：链接检测、投稿管理、任务中心三个 JS 渲染列表的批量勾选语义
+  // 统一成跨页保留，共用这一个工厂，不再各写一份映射。
+  //   · 选择状态存在内存映射（id -> true）里，不读当页 DOM：翻页、轮询重渲染
+  //     后勾选不丢；批量操作取 ids() 的全部 id（含其他页的）；
+  //   · 换筛选 / 换搜索词 / 换发布库（即结果集变了）时清空：旧勾选属于另一组
+  //     结果，留着会被批量操作悄悄带走。各视图在加载前把当前筛选拼成签名
+  //     传给 clearIfFilterChanged()，签名变了就清空；翻页、轮询重载时签名
+  //     不变，勾选保留；改每页条数只换分页不换结果集，同样保留；
+  //   · 手动清除：各视图的“清除勾选 / 清除选择 / 取消选择”按钮调 clear()，
+  //     并把当页复选框同步取消勾选；
+  //   · 批量执行成功后清空：本轮已消费，避免误点重跑；失败不清空；
+  //   · 超限：各视图批量执行前按自己的上限（检测每轮 500、投稿批量审核每批
+  //     100、任务批量导入 100）弹确认框，文案与检测现有写法一致，确认后只发
+  //     前 M 条（见 overLimitText / first）——投稿与任务的后端对超限是直接
+  //     400 拒绝，不截断，所以前端必须先截断再发；
+  //   · 全选框只管当页可见行（toggleAll），三态由各视图的 refresh 按当页
+  //     勾选同步（syncTriState）。
+  // 发布管理主列表（.row-check）不在此列：它翻页/筛选都走整页刷新
+  // （location.href），内存映射活不过一次跳转，仍用下面的当页 DOM 读取
+  // （checkedIds / selectedIds），语义保持“仅当页”不变。
+  // opts.idOf(box): 从复选框取 id，默认读 value；投稿列表的复选框用
+  // data-subid 存 id，建工厂时传入。
+  function makePageSel(opts) {
+    opts = opts || {};
+    var idOf = opts.idOf || function (b) { return Number(b.value); };
+    var map = {};
+    var sig = '';
+    function ids() {
+      var out = [];
+      for (var k in map) if (map[k]) out.push(Number(k));
+      out.sort(function (a, b) { return a - b; });
+      return out;
+    }
+    function set(id, on) {
+      if (on) map[id] = true;
+      else delete map[id];
+    }
+    return {
+      ids: ids,
+      count: function () { return ids().length; },
+      has: function (id) { return !!map[id]; },
+      set: set,
+      toggleOne: set,
+      toggleAll: function (boxes, on) {
+        for (var i = 0; i < boxes.length; i++) {
+          boxes[i].checked = !!on;
+          set(idOf(boxes[i]), !!on);
+        }
+      },
+      drop: function (id) { delete map[id]; },
+      clear: function () { map = {}; },
+      // 结果集签名变了就清空并返回 true；不变返回 false（翻页/轮询走这里）。
+      clearIfFilterChanged: function (newSig) {
+        if (newSig === sig) return false;
+        sig = newSig;
+        map = {};
+        return true;
+      },
+      first: function (n) { return ids().slice(0, n); },
+      // 超限确认框文案，与检测 runChecks('selected') 的现有写法一致：
+      // “已选 N 条，本轮最多检测前 500 条（按编号顺序），其余 M 条本次不检测，
+      // 需再勾选跑下一轮。继续？”
+      overLimitText: function (n, limit, unit, verb) {
+        return '已选 ' + n + ' ' + unit + '，本轮最多' + verb + '前 ' + limit + ' ' + unit +
+          '（按编号顺序），其余 ' + (n - limit) + ' ' + unit + '本次不' + verb + '，需再勾选跑下一轮。继续？';
+      }
+    };
   }
   function selectedIds() { return checkedIds('.row-check'); }
   function refreshSel() {
@@ -243,28 +407,45 @@
   window.batchHidden = function (hide) {
     var ids = needSel(); if (!ids) return;
     api('/api/admin/links/batch/hidden', 'PATCH', { ids: ids, hidden: hide }).then(function (r) {
-      if (r.ok) reloadSoon('已' + (hide ? '隐藏' : '显示') + ' ' + (r.data.affected || ids.length) + ' 条');
-      else flash(r.data.message || '操作失败', true);
+      if (r.ok) {
+        var n = (r.data.affected == null ? ids.length : r.data.affected);
+        var skipped = r.data.skippedPending || 0;
+        var skippedHidden = r.data.skippedSiteHidden || 0;
+        var missing = ids.length - n - skipped - skippedHidden;
+        var extra = '';
+        if (skipped) extra += '（其中 ' + skipped + ' 条待审核，未操作）';
+        if (skippedHidden) extra += '（其中 ' + skippedHidden + ' 条在全站隐藏库，未操作）';
+        if (missing > 0) extra += '（其余 ' + missing + ' 条不存在或已删除）';
+        reloadSoon('已' + (hide ? '隐藏' : '显示') + ' ' + n + ' 条' + extra);
+      } else flash(r.data.message || '操作失败', true);
     });
   };
   window.batchDel = function () {
     var ids = needSel(); if (!ids) return;
     ask('批量删除', '将删除选中的 ' + ids.length + ' 条链接（软删除，界面不再展示）。', 'delete', '', function () {
       api('/api/admin/links/batch', 'DELETE', { ids: ids }).then(function (r) {
-        if (r.ok) reloadSoon('已删除 ' + (r.data.affected || ids.length) + ' 条');
-        else flash(r.data.message || '删除失败', true);
+        if (r.ok) {
+          var n = (r.data.affected == null ? ids.length : r.data.affected);
+          var sh = r.data.skippedSiteHidden || 0; reloadSoon('已删除 ' + n + ' 条' + (sh ? '（其中 ' + sh + ' 条在全站隐藏库，未操作）' : '') + (n + sh < ids.length ? '（其余 ' + (ids.length - n - sh) + ' 条不存在或已删除）' : ''));
+        } else flash(r.data.message || '删除失败', true);
       });
     });
   };
+  // P3-2 (global review 2026-12-10): copy is not idempotent — a double
+  // click would duplicate every selected link. One in-flight flag covers
+  // both buttons (move is idempotent, but sharing the guard is harmless).
+  var transferBusy = false;
   window.transfer = function (isCopy) {
+    if (transferBusy) return;
     var ids = needSel(); if (!ids) return;
     var sel = document.getElementById('targetLib');
     var target = sel ? Number(sel.value) : 0;
     if (!target) { flash('请选择目标发布库', true); return; }
+    transferBusy = true;
     api('/api/admin/links/' + (isCopy ? 'copy' : 'move'), 'POST', { ids: ids, targetLibraryId: target })
       .then(function (r) {
-        if (r.ok) reloadSoon('已' + (isCopy ? '复制' : '移动') + ' ' + (r.data.affected || r.data.copied || ids.length) + ' 条');
-        else flash(r.data.message || '操作失败', true);
+        if (r.ok) { var sh2 = r.data.skippedSiteHidden || 0; var sp2 = r.data.skippedPending || 0; reloadSoon('已' + (isCopy ? '复制' : '移动') + ' ' + (r.data.affected || r.data.copied || r.data.moved || 0) + ' 条' + (sp2 ? '（其中 ' + sp2 + ' 条待审核，未操作）' : '') + (sh2 ? '（其中 ' + sh2 + ' 条在全站隐藏库，未操作）' : '')); }
+        else { transferBusy = false; flash(r.data.message || '操作失败', true); }
       });
   };
 
@@ -272,6 +453,165 @@
     api('/api/admin/links/' + id + '/hidden', 'PATCH', { hidden: hide }).then(function (r) {
       if (r.ok) location.reload(); else flash(r.data.message || '操作失败', true);
     });
+  };
+
+  // Featured channel (Phase 6 item 3 star): toggle the star in place. The
+  // button carries its own state in data-starred, so a double-click while
+  // the request is in flight is dropped (btn.disabled) and the row never
+  // needs a reload — unlike setHidden above, which still reloads.
+  window.setStar = function (id, btn) {
+    if (!btn || btn.disabled) return;
+    var starred = btn.getAttribute('data-starred') !== '1';
+    btn.disabled = true;
+    api('/api/admin/links/' + id + '/star', 'POST', { starred: starred }).then(function (r) {
+      btn.disabled = false;
+      if (r.ok) {
+        // Trust the server's answer, not the pre-request guess: if another
+        // session changed the star in between, the row must show the truth.
+        var nowStarred = (r.data && typeof r.data.isStarred === 'boolean') ? r.data.isStarred : starred;
+        btn.setAttribute('data-starred', nowStarred ? '1' : '0');
+        if (nowStarred) btn.classList.add('on'); else btn.classList.remove('on');
+        btn.textContent = nowStarred ? '★ 精选' : '☆ 精选';
+        btn.title = nowStarred ? '取消精选' : '加入精选';
+        flash(nowStarred ? '已加入精选' : '已取消精选');
+        // On the featured view, an unstar drops the row from this list at
+        // once: the view only lists starred links, so the row no longer
+        // belongs here. Keep the count badge and the pager total in sync;
+        // when the list empties, reload so the SSR empty state shows
+        // instead of a bare table.
+        if (!nowStarred) {
+          var u = null;
+          try { u = new URL(location.href); } catch (e) { /* old browser: keep the row */ }
+          if (u && u.searchParams.get('view') === 'featured') {
+            var tr = btn.closest ? btn.closest('tr') : null;
+            if (tr) {
+              tr.remove();
+              var badge = document.querySelector('.panel-title .badge');
+              if (badge) {
+                var n = parseInt(badge.textContent, 10);
+                if (!isNaN(n) && n > 0) badge.textContent = String(n - 1);
+              }
+              var totalLine = document.querySelector('.total-line');
+              if (totalLine) {
+                var m = totalLine.textContent.match(/共\s*(\d+)\s*条/);
+                if (m) {
+                  var tn = parseInt(m[1], 10);
+                  if (!isNaN(tn) && tn > 0) totalLine.textContent = totalLine.textContent.replace(m[0], '共 ' + (tn - 1) + ' 条');
+                }
+              }
+              if (!document.querySelector('.links-grid tbody tr')) location.reload();
+            }
+          }
+        }
+      } else flash(r.data.message || '操作失败', true);
+    }).catch(function () { btn.disabled = false; });
+  };
+
+  // ---------- Featured channel: add links from any library ----------
+  // Set when the dialog actually starred something, so closing it without
+  // adding anything does not throw away the scroll position with a needless
+  // reload — and when something was added, the reload drops the page
+  // parameter: a new star lands on page 1 by StarredAt order (review P3-1).
+  var featuredAdded = false;
+  window.openFeaturedAdd = function () {
+    var m = document.getElementById('featuredAddModal');
+    if (!m) return;
+    var box = document.getElementById('featuredAddResults');
+    if (box) box.innerHTML = '<div class="sub-empty">输入关键词搜索全部发布库的链接</div>';
+    var input = document.getElementById('featuredAddSearch');
+    if (input) input.value = '';
+    m.style.display = '';
+    if (input) input.focus();
+  };
+
+  // Closing the add dialog reloads the list only if a link was starred from
+  // it, so the new row is visible immediately instead of only after a
+  // manual refresh.
+  window.closeFeaturedAdd = function () {
+    closeModal('featuredAddModal');
+    if (!featuredAdded) return;
+    featuredAdded = false;
+    var u = null;
+    try { u = new URL(location.href); } catch (e) { /* old browser: plain reload */ }
+    if (u) {
+      u.searchParams.delete('page');
+      location.href = u.toString();
+    } else location.reload();
+  };
+
+  // Status text for a candidate row, mirroring the list's status column:
+  // a hidden or pending candidate will not reach the public featured tab,
+  // and the admin should see that before starring it (logic S4).
+  function featuredStatus(it) {
+    if (it.submissionState === 1) return '待审核';
+    if (it.isHidden) return '已隐藏';
+    if (it.libraryId == null) return '无发布库';
+    if (it.libraryVisible === false) return '库不可见';
+    return '可见';
+  }
+
+  // Search responses can arrive out of order when the user types fast:
+  // only the latest search may paint (review P3-4).
+  var featSearchSeq = 0;
+  window.searchFeaturedCandidates = function () {
+    var box = document.getElementById('featuredAddResults');
+    if (!box) return;
+    var input = document.getElementById('featuredAddSearch');
+    var q = input ? input.value.trim() : '';
+    if (!q) {
+      box.innerHTML = '<div class="sub-empty">输入关键词搜索全部发布库的链接</div>';
+      if (input) input.focus();
+      return;
+    }
+    var btn = document.querySelector('#featuredAddModal .search-btn');
+    var seq = ++featSearchSeq;
+    if (btn) btn.disabled = true;
+    box.innerHTML = '<div class="sub-empty">正在搜索…</div>';
+    api('/api/admin/links?q=' + encodeURIComponent(q) + '&pageSize=20', 'GET').then(function (r) {
+      if (btn) btn.disabled = false;
+      if (seq !== featSearchSeq) return;
+      if (!r.ok) { box.innerHTML = '<div class="sub-empty">搜索失败，请重试</div>'; return; }
+      var items = (r.data && r.data.items) || [];
+      var total = (r.data && r.data.total) || 0;
+      if (!items.length) { box.innerHTML = '<div class="sub-empty">没有匹配的链接</div>'; return; }
+      var html = '';
+      // The search is capped at 20 rows: say so when more matched, or the
+      // 21st link looks un-addable with no explanation (logic S3).
+      if (total > items.length) html += '<div class="sub-empty">共 ' + total + ' 条，仅显示前 ' + items.length + ' 条，细化关键词查看更多</div>';
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        var lib = it.libraryName ? ' · ' + esc(it.libraryName) : '';
+        var st = featuredStatus(it);
+        html += '<div style="display:flex;gap:12px;align-items:center;padding:10px 4px;border-bottom:1px solid #f1f5f9">' +
+          '<div style="flex:1;min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(it.title) + '</div>' +
+          '<div style="color:#64748b;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(it.url) + lib + '</div></div>' +
+          '<span style="color:#64748b;font-size:12px;white-space:nowrap">' + esc(st) + '</span>';
+        if (it.isStarred) html += '<button disabled title="已在精选频道">★ 已精选</button>';
+        else html += '<button onclick="addFeatured(' + it.id + ',this)">☆ 加入精选</button>';
+        html += '</div>';
+      }
+      box.innerHTML = html;
+    }).catch(function () {
+      if (btn) btn.disabled = false;
+      if (seq !== featSearchSeq) return;
+      box.innerHTML = '<div class="sub-empty">搜索失败，请重试</div>';
+    });
+  };
+
+  window.addFeatured = function (id, btn) {
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    api('/api/admin/links/' + id + '/star', 'POST', { starred: true }).then(function (r) {
+      if (r.ok) {
+        btn.textContent = '★ 已精选';
+        btn.title = '已在精选频道';
+        featuredAdded = true;
+        flash('已加入精选');
+      } else {
+        btn.disabled = false;
+        flash(r.data.message || '操作失败', true);
+      }
+    }).catch(function () { btn.disabled = false; flash('操作失败', true); });
   };
 
   // ---------- Submission management ----------
@@ -331,38 +671,69 @@
   });
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') {
-      // Close the top-most open dialog first (category-new, then manage-libraries), then the help popover
-      var catNew = document.getElementById('catNewModal');
-      if (catNew && catNew.style.display !== 'none') { closeModal('catNewModal'); return; }
+      // Close the top-most open dialog first (category-manage, then manage-libraries), then the help popover
+      var catManage = document.getElementById('catManageModal');
+      if (catManage && catManage.style.display !== 'none') { closeModal('catManageModal'); return; }
       var manage = document.getElementById('libOrderModal');
       if (manage && manage.style.display !== 'none') { closeLibOrder(); return; }
       closeEnrichHelp();
+      closeFilterPanel();
+      closeCatLinkFilterPanel();
     }
   });
+
+  // ---------- Filter popover (publish toolbar) ----------
+  function closeFilterPanel() {
+    var panel = document.getElementById('filterPanel');
+    var btn = document.getElementById('filterBtn');
+    if (!panel || !btn) return;
+    panel.classList.remove('open');
+    btn.setAttribute('aria-expanded', 'false');
+  }
+  window.toggleFilterPanel = function (e) {
+    if (e && e.stopPropagation) e.stopPropagation();
+    var panel = document.getElementById('filterPanel');
+    var btn = document.getElementById('filterBtn');
+    if (!panel || !btn) return;
+    var show = !panel.classList.contains('open');
+    panel.classList.toggle('open', show);
+    btn.setAttribute('aria-expanded', show ? 'true' : 'false');
+  };
+  // Show how many of the four filters are active on the button ("筛选 · 2");
+  // computed once on load from the selects' current values (a change reloads the page).
+  function updateFilterCount() {
+    var panel = document.getElementById('filterPanel');
+    var badge = document.getElementById('filterCount');
+    if (!panel || !badge) return;
+    var n = 0;
+    var sels = panel.querySelectorAll('select');
+    for (var i = 0; i < sels.length; i++) { if (sels[i].value) n++; }
+    badge.textContent = n ? ' · ' + n : '';
+    badge.hidden = !n;
+  }
+  document.addEventListener('click', function (e) {
+    var wrap = document.querySelector('.filter-wrap');
+    if (wrap && !wrap.contains(e.target)) closeFilterPanel();
+  });
+  updateFilterCount();
 
   // ---------- Batch AI enrichment ----------
   function pollEnrich() {
     var bar = document.getElementById('enrichProgress');
     var startBtn = document.getElementById('enrichStart');
     var cancelBtn = document.getElementById('enrichCancel');
-    function tick() {
-      fetch('/api/admin/ai/enrich/batch/status', { headers: { 'Authorization': 'Bearer ' + token() } })
-        .then(function (r) { return r.json(); })
-        .then(function (s) {
-          if (bar) {
-            bar.style.display = '';
-            bar.textContent = (s.selected ? '已选 ' + s.selected + ' · ' : '') +
-              s.processed + '/' + s.total + '  ✓' + s.succeeded + '  ✗' + s.failed + '  ⊘' + s.skipped +
-              (s.message ? '  ' + s.message : '');
-          }
-          if (cancelBtn) cancelBtn.style.display = s.running ? '' : 'none';
-          if (startBtn) startBtn.disabled = !!s.running;
-          if (s.running) setTimeout(tick, 1200);
-          else if (s.processed > 0) setTimeout(function () { location.reload(); }, 900);
-        })
-        .catch(function () { if (startBtn) startBtn.disabled = false; });
-    }
-    tick();
+    pollJobStatus('/api/admin/ai/enrich/batch/status', 1200, function (s) {
+      if (bar) {
+        bar.style.display = '';
+        bar.textContent = (s.selected ? '已选 ' + s.selected + ' · ' : '') +
+          s.processed + '/' + s.total + '  ✓' + s.succeeded + '  ✗' + s.failed + '  ⊘' + s.skipped +
+          (s.message ? '  ' + s.message : '');
+      }
+      if (cancelBtn) cancelBtn.style.display = s.running ? '' : 'none';
+      if (startBtn) startBtn.disabled = !!s.running;
+      if (!s.running && s.processed > 0) setTimeout(function () { location.reload(); }, 900);
+      return !!s.running;
+    }, function () { if (startBtn) startBtn.disabled = false; });
   }
   window.startEnrich = function () {
     var ids = selectedIds(); // table selection takes priority: enrich only the checked links
@@ -390,31 +761,60 @@
     api('/api/admin/ai/enrich/batch/cancel', 'POST').then(function () { pollEnrich(); });
   };
   if (document.getElementById('enrichProgress')) {
-    fetch('/api/admin/ai/enrich/batch/status', { headers: { 'Authorization': 'Bearer ' + token() } })
-      .then(function (r) { return r.json(); })
-      .then(function (s) { if (s.running) pollEnrich(); })
-      .catch(function () {});
+    api('/api/admin/ai/enrich/batch/status', 'GET').then(function (r) {
+      if (r.ok && r.data.running) pollEnrich();
+    }).catch(function () {});
   }
 
   // ---------- Generic confirmation modal ----------
   var askHandler = null;
-  function ask(title, message, kind, value, onConfirm) {
+  var askCancelHandler = null;
+  function ask(title, message, kind, value, onConfirm, onCancel) {
     document.getElementById('askTitle').textContent = title;
     document.getElementById('askMessage').textContent = message;
     document.getElementById('askRenameBox').style.display = kind === 'rename' ? '' : 'none';
+    var srcBox = document.getElementById('askSourceBox');
+    if (srcBox) srcBox.style.display = 'none';
     var input = document.getElementById('askValue');
     input.value = value || '';
     var btn = document.getElementById('askConfirm');
     btn.className = kind === 'delete' ? 'danger-solid' : 'primary';
     btn.textContent = '确认';
     askHandler = onConfirm;
+    // L2 (global logic 2026-12-10): callers that must act on a dismissal
+    // (e.g. a replace prompt whose promise has to resolve either way) pass
+    // onCancel; it runs when the modal is closed via × / 取消, not via 确认.
+    askCancelHandler = onCancel || null;
     document.getElementById('askModal').style.display = 'flex';
     if (kind === 'rename') setTimeout(function () { input.focus(); input.select(); }, 30);
   }
   window.ask = ask;
+  // 检测提交专用确认框：与 ask 共用一个 modal，但多一个检测来源下拉
+  // （服务器 / 本地浏览器，默认服务器）。确认时把选中的来源传给 onConfirm。
+  // fixedSource (e.g. 'server' for the grey-link re-check, whose verdicts
+  // only a server probe can overturn) hides the source picker and pins it.
+  window.askCheckRun = function (title, message, onConfirm, fixedSource) {
+    document.getElementById('askTitle').textContent = title;
+    document.getElementById('askMessage').textContent = message;
+    document.getElementById('askRenameBox').style.display = 'none';
+    var srcBox = document.getElementById('askSourceBox');
+    if (srcBox) srcBox.style.display = fixedSource ? 'none' : '';
+    // https 管理端下浏览器源对 http:// 目标会被混合内容拦截而系统性判
+    // 不通（审查 A P2-3 / B P3-9）：只在 https 时显示这句提示，不改探测逻辑。
+    var httpsHint = document.getElementById('askSourceHttpsHint');
+    if (httpsHint) httpsHint.style.display = location.protocol === 'https:' && !fixedSource ? '' : 'none';
+    var sel = document.getElementById('askSource');
+    if (sel) sel.value = fixedSource || 'server';
+    var btn = document.getElementById('askConfirm');
+    btn.className = 'primary';
+    btn.textContent = '确认';
+    askHandler = function () { onConfirm(fixedSource || (sel ? sel.value : 'server')); };
+    askCancelHandler = null;
+    document.getElementById('askModal').style.display = 'flex';
+  };
   var askConfirmBtn = document.getElementById('askConfirm');
   if (askConfirmBtn) askConfirmBtn.addEventListener('click', function () {
-    var fn = askHandler; askHandler = null;
+    var fn = askHandler; askHandler = null; askCancelHandler = null;
     var v = document.getElementById('askValue').value;
     closeModal('askModal');
     if (fn) fn(v);
@@ -482,10 +882,11 @@
     });
   };
   window.toggleChannel = function (id, isWeb) {
-    fetch('/api/admin/libraries', { headers: { 'Authorization': 'Bearer ' + token() } })
-      .then(function (r) { return r.json(); })
-      .then(function (list) {
-        var lib = (list || []).filter(function (x) { return String(x.id) === String(id); })[0];
+    api('/api/admin/libraries', 'GET')
+      .then(function (r) {
+        if (!r.ok) { flash(r.data.message || '加载失败', true); return; }
+        var list = Array.isArray(r.data) ? r.data : [];
+        var lib = list.filter(function (x) { return String(x.id) === String(id); })[0];
         if (!lib) { flash('发布库不存在', true); return; }
         api('/api/admin/libraries/' + id, 'PUT', {
           name: lib.name,
@@ -512,7 +913,7 @@
       channel: isWeb ? 'web' : 'client',
       visible: want
     }).then(function (r) {
-      if (r.ok) { flash((r.data && r.data.message) || '已更新全部发布库'); location.reload(); }
+      if (r.ok) { flash((r.data && r.data.message) || '已更新全部可见发布库'); location.reload(); }
       else { el.disabled = false; flash((r.data && r.data.message) || '切换失败', true); }
     }).catch(function () { el.disabled = false; flash('网络异常，请重试', true); });
   };
@@ -526,7 +927,8 @@
       name: row.getAttribute('data-name') || '',
       description: row.getAttribute('data-desc') || '',
       visibleOnWeb: row.getAttribute('data-web') === 'true',
-      visibleOnClient: row.getAttribute('data-client') === 'true'
+      visibleOnClient: row.getAttribute('data-client') === 'true',
+      isSiteHidden: row.getAttribute('data-site-hidden') === 'true'
     };
   }
   window.libManageRename = function (input) {
@@ -564,6 +966,31 @@
         row.setAttribute('data-client', String(payload.visibleOnClient));
         btn.className = 'ch-pill ' + (isWeb ? (payload.visibleOnWeb ? 'on' : 'off') : (payload.visibleOnClient ? 'on' : 'off'));
       } else {
+        flash((r.data && r.data.message) || '切换失败', true);
+      }
+    }).catch(function () { btn.disabled = false; flash('网络异常，请重试', true); });
+  };
+
+  window.libManageSiteToggle = function (btn) {
+    var row = libRow(btn);
+    if (!row) return;
+    var payload = libRowPayload(row);
+    payload.isSiteHidden = !payload.isSiteHidden;
+    if (!payload.name) { flash('发布库名称缺失，请刷新后重试', true); return; }
+    btn.disabled = true;
+    api('/api/admin/libraries/' + row.getAttribute('data-id'), 'PUT', payload).then(function (r) {
+      if (r.ok) {
+        // Whole-page refresh (sidebar/lists/counts all change), then
+        // reopen this dialog so the admin can keep managing libraries.
+        try { sessionStorage.setItem('libManageReopen', '1'); } catch (e) { }
+        var u = new URL(location.href);
+        if (payload.isSiteHidden && u.searchParams.get('lib') === row.getAttribute('data-id')) {
+          u.searchParams.delete('lib');
+          u.searchParams.delete('page');
+        }
+        location.href = u.toString();
+      } else {
+        btn.disabled = false;
         flash((r.data && r.data.message) || '切换失败', true);
       }
     }).catch(function () { btn.disabled = false; flash('网络异常，请重试', true); });
@@ -1126,7 +1553,18 @@
         '<span class="draft-net-label">网盘过期时间</span><input class="d-expire" name="draft-expire" placeholder="2026-12-31" title="网盘过期时间（导入模板第 7 列）" value="' + esc(opt.expireAt || '') + '"' + AF + '></div>' +
     '</div>';
   }
-  function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+  // escJs is for values interpolated into a single-quoted JS string inside an
+  // onclick="fn('…')" attribute. esc() alone is NOT enough there: the browser
+  // decodes &#39; back to ' before the handler is parsed as JS, so a value
+  // like a');alert(1);// would break out. Backslash-escape for JS first,
+  // then HTML-escape for the attribute (leaving ' alone so \' survives).
+  function escJs(s) {
+    return String(s == null ? '' : s)
+      .replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+      .replace(/\r/g, '\\r').replace(/\n/g, '\\n')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
   function renumberDrafts() {
     var rows = document.querySelectorAll('#linkDraftsBody .link-draft');
     for (var i = 0; i < rows.length; i++) {
@@ -1189,6 +1627,9 @@
   };
 
   window.openLinkNew = function () {
+    subEditId = 0;
+    document.getElementById('lfSaveApprove').style.display = 'none';
+    document.getElementById('lfSave').className = 'primary';
     document.getElementById('linkModalTitle').textContent = '新建链接';
     document.getElementById('linkModalBox').className = 'modal wide';
     document.getElementById('linkFormSingle').style.display = 'none';
@@ -1202,14 +1643,59 @@
     document.getElementById('linkModal').style.display = 'flex';
   };
 
-  window.openLinkEdit = function (id) {
-    fetch('/api/admin/links?page=1&pageSize=1&id=' + id, { headers: { 'Authorization': 'Bearer ' + token() } })
-      .then(function (r) { return r.json(); })
-      .then(function (paged) {
+  // copyText(text, onDone): clipboard API with a textarea fallback for older
+  // browsers / non-secure contexts, where navigator.clipboard is absent.
+  // onDone runs after a successful copy either way.
+  function copyText(text, onDone) {
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); } catch (e) {}
+      document.body.removeChild(ta);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(onDone, function () { fallback(); onDone(); });
+    } else { fallback(); onDone(); }
+  }
+
+  // URL cell: click copies the link instead of navigating (the name already jumps).
+  window.copyLink = function (btn) {
+    var url = btn && btn.getAttribute('data-url');
+    if (!url) return;
+    function done() {
+      if (window.flash) window.flash('已复制链接');
+      if (btn) {
+        btn.classList.add('copied');
+        setTimeout(function () { btn.classList.remove('copied'); }, 1200);
+      }
+    }
+    copyText(url, done);
+  };
+
+  // openLinkEdit(id, subEdit): with subEdit the editor is editing a pending
+  // submission from the review dialog — the footer gains 保存并通过 and
+  // saving goes through saveSubEdit instead of the page-reloading saveLink.
+  window.openLinkEdit = function (id, subEdit) {
+    api('/api/admin/links?page=1&pageSize=1&id=' + id, 'GET')
+      .then(function (r) {
+        // P2-1: only clear the review-edit target when this load is still
+        // the latest one — a stale request failing after a newer edit
+        // opened must not detach the editor now on screen.
+        if (!r.ok) { if (subEditId === id) subEditId = 0; flash(r.data.message || '加载失败', true); return; }
+        var paged = r.data;
         var l = (paged.items || [])[0];
-        if (!l) { flash('链接不存在', true); return; }
+        if (!l) { if (subEditId === id) subEditId = 0; flash('链接不存在', true); return; }
+        // P2-1: the save target follows the form actually loaded, not the
+        // last edit button clicked. Rapidly clicking 编辑 on two entries
+        // can return the loads out of order; without this, A's values
+        // would be PUT into B. A plain edit also clears any stale
+        // review-edit target here.
+        subEditId = subEdit ? l.id : 0;
         if (typeof resetTaskPreviewState === 'function') resetTaskPreviewState();
-        document.getElementById('linkModalTitle').textContent = '编辑链接';
+        document.getElementById('linkModalTitle').textContent = subEdit ? '编辑投稿链接' : '编辑链接';
+        document.getElementById('lfSaveApprove').style.display = subEdit ? '' : 'none';
+        document.getElementById('lfSave').className = subEdit ? '' : 'primary';
         document.getElementById('linkModalBox').className = 'modal';
         document.getElementById('linkFormDrafts').style.display = 'none';
         document.getElementById('linkFormSingle').style.display = '';
@@ -1230,7 +1716,7 @@
         toggleNetdiskRow();
         document.getElementById('linkModal').style.display = 'flex';
       })
-      .catch(function () { flash('加载链接失败，请重试', true); });
+      .catch(function () { if (subEditId === id) subEditId = 0; flash('加载链接失败，请重试', true); });
   };
 
   function splitTags(s) { return (s || '').split(/[,;，；]/).map(function (x) { return x.trim(); }).filter(Boolean); }
@@ -1239,14 +1725,36 @@
     return (s || '').split(/[\n\r,;，；]+/).map(function (x) { return x.trim(); }).filter(Boolean)
       .map(function (u) { return { url: u, title: null }; });
   }
-  window.saveLink = function () {
-    // Commit any chip whose inline editor is still open, so a partially edited entry is
-    // saved as edited instead of silently falling back to the previous value.
-    flushMultis(document.getElementById('linkModal'));
-    var id = Number(document.getElementById('lfId').value || 0);
-    var draftsMode = document.getElementById('linkFormDrafts').style.display !== 'none';
-    var lib = Number(new URL(location.href).searchParams.get('lib') || 0);
-    var payload = {
+  // Phase 3 replace prompt: creating a link whose URL already exists as an
+  // auto-hidden failed row comes back 409 auto_hidden_exists. Ask once
+  // whether to replace that row with the new content; a confirmed resend
+  // carries replaceId (the row the prompt named). A declined prompt keeps
+  // the old row untouched.
+  function postLinkWithReplace(item) {
+    return api('/api/admin/links', 'POST', item).then(function (r) {
+      if (r.ok || r.status !== 409 || !r.data || r.data.code !== 'auto_hidden_exists' || !r.data.existingId) return r;
+      // L2 (global logic 2026-12-10): the replace prompt uses the custom
+      // ask() modal like every other confirmation. The promise resolves
+      // either way — confirm retries with replaceId, dismiss returns the
+      // same "已取消" result the old confirm() path produced.
+      return new Promise(function (resolve) {
+        ask('替换自动隐藏链接', (r.data.message || '该链接已被自动隐藏') + '\n\n确定用新内容替换它吗？旧链接的检测记录将被清空，链接恢复可见。', 'confirm', '', function () {
+          var retry = {};
+          for (var k in item) retry[k] = item[k];
+          retry.replaceId = r.data.existingId;
+          api('/api/admin/links', 'POST', retry).then(resolve);
+        }, function () {
+          resolve({ ok: false, status: 409, data: { code: 'auto_hidden_exists', message: '已取消，未替换原链接' } });
+        });
+      });
+    });
+  }
+
+  // linkFormPayload reads the single-link editor form into the PUT/POST
+  // body. Shared by saveLink and the submission-review edit (saveSubEdit)
+  // so both save exactly the same fields with the same empty fallbacks.
+  function linkFormPayload() {
+    return {
       linkType: (document.getElementById('lfLinkType').value || '').trim() || '普通网址',
       groupName: (document.getElementById('lfGroup').value || '').trim() || '未分类',
       title: (document.getElementById('lfTitle').value || '').trim(),
@@ -1260,12 +1768,25 @@
       subLinks: splitSubLinks(document.getElementById('lfSubLinks').value),
       tags: splitTags(document.getElementById('lfTags').value)
     };
+  }
+
+  window.saveLink = function () {
+    // A submission-review edit saves in place (no page reload, the review
+    // dialog stays open behind the editor).
+    if (subEditId > 0) { saveSubEdit(false); return; }
+    // Commit any chip whose inline editor is still open, so a partially edited entry is
+    // saved as edited instead of silently falling back to the previous value.
+    flushMultis(document.getElementById('linkModal'));
+    var id = Number(document.getElementById('lfId').value || 0);
+    var draftsMode = document.getElementById('linkFormDrafts').style.display !== 'none';
+    var lib = Number(new URL(location.href).searchParams.get('lib') || 0);
+    var payload = linkFormPayload();
     if (id > 0 || !draftsMode) {
       if (!payload.url) { show('lfMsg', 'URL 不能为空'); return; }
       // Only creation assigns a library; if editing sent lib=0, the backend would fall back to the first library
       // in the "All" view, silently relocating the link with a single save.
       if (id === 0) payload.libraryId = lib;
-      var p = id > 0 ? api('/api/admin/links/' + id, 'PUT', payload) : api('/api/admin/links', 'POST', payload);
+      var p = id > 0 ? api('/api/admin/links/' + id, 'PUT', payload) : postLinkWithReplace(payload);
       p.then(function (r) {
         if (r.ok) { closeModal('linkModal'); reloadSoon('已保存'); }
         else show('lfMsg', r.data.message || '保存失败');
@@ -1296,7 +1817,10 @@
     var chain = Promise.resolve();
     list.forEach(function (item) {
       chain = chain.then(function () {
-        return api('/api/admin/links', 'POST', item).then(function (r) {
+        // Batch drafts go through the same replace prompt: a 409 asks
+        // once per item, and a declined prompt counts the item as failed
+        // (the old auto-hidden row stays untouched).
+        return postLinkWithReplace(item).then(function (r) {
           if (r.ok) created++; else { failed++; lastMsg = r.data.message || '保存失败'; }
         });
       });
@@ -1331,34 +1855,44 @@
     el.className = 'msg' + (isErr ? ' err' : '');
     el.style.display = '';
   }
+  // The last finished job's status sticks around (the status endpoint
+  // returns it on every modal open), so the replace offer is keyed by
+  // finishedAt: one prompt per finished job, not one per modal open.
+  var excelReplaceOfferedAt = null;
   function refreshImportStatus() {
     var box = document.getElementById('excelProgress');
     if (!box) return;
-    fetch('/api/admin/import/excel/jobs/status', { headers: { 'Authorization': 'Bearer ' + token() } })
-      .then(function (r) { return r.json(); })
-      .then(function (s) {
-        if (s.running) {
-          box.style.display = '';
-          var line = document.getElementById('excelLine');
-          if (line) line.textContent = '已扫描 ' + s.processed + ' 行 · 已入库 ' + s.imported + ' 条';
-          var bar = document.getElementById('excelBar');
-          if (bar) bar.style.width = (s.processed > 0 ? Math.min(100, Math.round(s.processed * 100 / Math.max(1, s.total || s.processed))) : 0) + '%';
-          setTimeout(refreshImportStatus, 1000);
-        } else {
-          box.style.display = 'none';
-          if (s.message) importMsg(s.message, s.failed > 0);
+    pollJobStatus('/api/admin/import/excel/jobs/status', 1000, function (s) {
+      if (s.running) {
+        box.style.display = '';
+        var line = document.getElementById('excelLine');
+        if (line) line.textContent = '已扫描 ' + s.processed + ' 行 · 已入库 ' + s.imported + ' 条';
+        var bar = document.getElementById('excelBar');
+        if (bar) bar.style.width = (s.processed > 0 ? Math.min(100, Math.round(s.processed * 100 / Math.max(1, s.total || s.processed))) : 0) + '%';
+      } else {
+        box.style.display = 'none';
+        if (s.message) importMsg(s.message, s.failed > 0);
+        // Phase 3: the finished job may carry auto-hidden rows the
+        // import skipped — offer the replace once per finished job.
+        if (s.replaceable && s.replaceable.length && s.finishedAt && s.finishedAt !== excelReplaceOfferedAt) {
+          excelReplaceOfferedAt = s.finishedAt;
+          offerReplaceImport(s.replaceable);
         }
-      })
-      .catch(function () {});
+      }
+      return !!s.running;
+    });
   }
   // Recognition runs as a background task now: submitting writes the text to the
   // server and closes the modal. The task center polls it, previews the rows with
   // the same draft editor as 新建链接, and imports into the chosen library.
   var currentTask = null;
-  var taskPollTimer = null;
+  var taskPollTimer = null, recogTaskPollTimer = null;
   // Clears the search box; when a query was active, also reloads the unfiltered list.
-  window.clearSearch = function () {
-    var input = document.getElementById('searchInput');
+  // The id is optional: the publish box is 'searchInput', the featured box
+  // is 'featuredSearchInput' — without the fallback the featured × button
+  // silently did nothing (featured-admin review P1-1 / logic S1).
+  window.clearSearch = function (id) {
+    var input = document.getElementById(id || 'searchInput') || document.getElementById('featuredSearchInput');
     if (!input) return;
     var had = input.value.trim() !== '';
     input.value = '';
@@ -1426,15 +1960,23 @@
     var ep = '/api/admin/import/excel' + (big ? '/jobs' : '') + (lib ? '?libraryId=' + lib : '');
     var btn = document.getElementById('excelBtn');
     btn.disabled = true; var t0 = btn.textContent; btn.textContent = '上传中…';
-    fetch(ep, { method: 'POST', headers: { 'Authorization': 'Bearer ' + token() }, body: fd })
-      .then(function (resp) { return resp.json().then(function (d) { return { ok: resp.ok, data: d }; }); })
+    apiForm(ep, fd)
       .then(function (r) {
         btn.disabled = false; btn.textContent = t0;
         if (!r.ok) { importMsg(r.data.message || '导入失败', true); return; }
-        if (r.data.jobId || r.data.running || r.data.background) { importMsg('已提交后台任务'); refreshImportStatus(); }
+        // An empty 200 body is not a success: the sync endpoint always
+        // answers {"imported": N, ...} and the jobs endpoint {"started": true}.
+        if (r.data.started === undefined && r.data.imported === undefined) { importMsg('导入失败：服务端返回异常', true); return; }
+        // The jobs endpoint answers {"started": true, "status": {...}}
+        // (P2-2): the old jobId/running/background check never matched it,
+        // so big uploads fell into the sync branch and reported a fake
+        // completion. A background job polls its status instead.
+        if (r.data.started) { importMsg('已提交后台任务'); refreshImportStatus(); }
         else {
           importMsg('导入完成：新增 ' + (r.data.imported || 0) + ' 条 · 跳过 ' + (r.data.skipped || 0));
-          setTimeout(function () { location.reload(); }, 1100);
+          // P2-1: a sync import may have skipped auto-hidden rows — offer
+          // the replace before the reload, or the prompt is lost with it.
+          offerReplaceImport(r.data.replaceable, function () { setTimeout(function () { location.reload(); }, 1100); });
         }
       })
       .catch(function () { btn.disabled = false; btn.textContent = t0; importMsg('上传失败', true); });
@@ -1459,14 +2001,24 @@
   }
   function taskLibSelect(id, current) {
     var libs = taskLibOptions(), html = '';
+    // Legacy NULL-library task (or target since hidden/deleted): show an
+    // explicit placeholder instead of silently displaying the first
+    // library while the import would still target none.
+    var known = libs.some(function (x) { return x.id === current; });
+    if (!known) html += '<option value="0" selected disabled>未分配，请改选</option>';
     for (var i = 0; i < libs.length; i++) {
       html += '<option value="' + libs[i].id + '"' + (libs[i].id === current ? ' selected' : '') + '>' + esc(libs[i].name) + '</option>';
     }
     return '<select class="task-lib" onchange="changeTaskLibrary(this,' + id + ')" title="导入到哪个发布库">' + html + '</select>';
   }
+  function taskHasTarget(t) {
+    return taskLibOptions().some(function (x) { return x.id === (t.libraryId || 0); });
+  }
   function taskStatus(t) {
+    if (t.status === 'importing') return { cls: 'sub', text: '导入中' };
     if (t.status === 'running') return { cls: 'sub', text: '识别中 ' + (t.doneCount || 0) + '/' + (t.itemCount || 0) };
     if (t.status === 'imported') return { cls: 'ai', text: '已导入' };
+    if (t.status === 'cancelled') return { cls: 'muted', text: '已取消' };
     if (t.status === 'failed') return { cls: 'manual', text: '失败' };
     return { cls: 'manual', text: '待导入' };
   }
@@ -1476,122 +2028,411 @@
     function p(n) { return (n < 10 ? '0' : '') + n; }
     return (d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
   }
+  function fmtTaskTime(iso) {
+    var d = new Date(iso || '');
+    if (isNaN(d.getTime())) return '';
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return (d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  // List state: page/filter/search survive the 2.5s poll (the toolbar lives
+  // outside #taskList, so re-renders never wipe what the admin typed).
+  var taskPage = 1, taskPageSize = 20, taskCounts = null, taskSearchTimer = null;
+  // "待处理" = running + ready: the same definition as the sidebar badge
+  // (webadmin.go TaskOpen: Status IN ('running','ready')).
+  function taskPendingCount(c) { c = c || {}; return (c.running || 0) + (c.ready || 0); }
+  // The sub-line under the title: useful info only, never a repeat of the
+  // 条数 column ("已导入 1 条" used to duplicate it). Nothing useful -> no line.
+  function taskSubLine(t) {
+    if (t.status === 'failed') return t.message || '识别失败';
+    if (t.status === 'imported') return t.updatedAt ? '导入于 ' + fmtTaskTime(t.updatedAt) : (t.message || '');
+    if (t.status === 'cancelled') return t.message || '已取消导入';
+    if (t.status === 'running') return (t.message && t.message !== '识别中…') ? t.message : '';
+    return t.message || '';
+  }
+  // Default import target (toolbar select): persisted per browser. It sets the
+  // default for newly dispatched tasks and, via apply-default-library, moves
+  // every task the admin never pointed elsewhere (see taskLibOverrides).
+  var TASK_DEFAULT_LIB_KEY = 'durlinks_task_default_lib';
+  var TASK_LIB_OVERRIDE_KEY = 'durlinks_task_lib_override';
+  function taskDefaultLib() {
+    var v = null;
+    try { v = window.localStorage.getItem(TASK_DEFAULT_LIB_KEY); } catch (e) {}
+    if (v) return Number(v) || 0;
+    var m = document.getElementById('taskNewModal');
+    return m ? Number(m.getAttribute('data-default-lib') || 0) : 0;
+  }
+  // Per-row overrides: task ids whose target the admin picked by hand in the
+  // row select. Those rows never follow a default change.
+  function taskLibOverrides() {
+    try { return JSON.parse(window.localStorage.getItem(TASK_LIB_OVERRIDE_KEY) || '{}') || {}; } catch (e) { return {}; }
+  }
+  function saveTaskLibOverrides(map) {
+    try { window.localStorage.setItem(TASK_LIB_OVERRIDE_KEY, JSON.stringify(map)); } catch (e) {}
+  }
+  function initTaskDefaultLib() {
+    var sel = document.getElementById('taskDefaultLib');
+    if (!sel) return;
+    var libs = taskLibOptions();
+    sel.innerHTML = libs.map(function (l) { return '<option value="' + l.id + '">' + esc(l.name) + '</option>'; }).join('');
+    var cur = taskDefaultLib();
+    if (libs.some(function (l) { return l.id === cur; })) sel.value = String(cur);
+    else if (libs.length) {
+      // Stored default was site-hidden (or deleted): fall back to the
+      // first visible library and write it back so new tasks do not
+      // keep targeting the hidden one.
+      sel.value = String(libs[0].id);
+      try { window.localStorage.setItem(TASK_DEFAULT_LIB_KEY, String(libs[0].id)); } catch (e) {}
+      var m = document.getElementById('taskNewModal');
+      if (m) m.setAttribute('data-default-lib', String(libs[0].id));
+    }
+  }
+  window.changeTaskDefaultLib = function () {
+    var sel = document.getElementById('taskDefaultLib');
+    if (!sel) return;
+    var lib = Number(sel.value || 0);
+    if (!(lib > 0)) return;
+    try { window.localStorage.setItem(TASK_DEFAULT_LIB_KEY, String(lib)); } catch (e) {}
+    var m = document.getElementById('taskNewModal');
+    if (m) m.setAttribute('data-default-lib', String(lib));
+    var name = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : '';
+    var overrides = taskLibOverrides();
+    var exclude = Object.keys(overrides).map(function (k) { return Number(k); }).filter(function (n) { return n > 0; });
+    api('/api/admin/import/tasks/apply-default-library', 'POST', { libraryId: lib, excludeIds: exclude }).then(function (r) {
+      if (!r.ok) { flash(r.data.message || '修改默认目标失败', true); loadTasks(); return; }
+      flash('默认导入目标已改为「' + name + '」，' + (r.data.updated || 0) + ' 个任务跟随更新');
+      loadTasks();
+    });
+  };
+  // One-line hint: × hides it for this browser; the empty list still shows
+  // the full instructions, so hiding it never strands a new admin.
+  window.dismissTaskHint = function () {
+    var h = document.getElementById('taskHint');
+    if (h) h.style.display = 'none';
+    try { window.localStorage.setItem('durlinks_task_hint_dismissed', '1'); } catch (e) {}
+  };
+  function initTaskHint() {
+    var dismissed = false;
+    try { dismissed = window.localStorage.getItem('durlinks_task_hint_dismissed') === '1'; } catch (e) {}
+    var h = document.getElementById('taskHint');
+    if (h && dismissed) h.style.display = 'none';
+  }
   // Row selection survives the 2.5s poll: ids are kept here and re-applied on render.
-  var taskSel = {};
-  function taskSelectedIds() { return checkedIds('#taskList .task-check'); }
+  var taskSel = makePageSel();
+  function taskSelectedIds() { return taskSel.ids(); }
   window.refreshTaskSel = function () {
+    // Count from taskSel, not from the DOM: with paging, selected rows on other
+    // pages are not in the document but still count toward the batch.
     var ids = taskSelectedIds();
     var bar = document.getElementById('taskBulkBar');
     var cnt = document.getElementById('taskSelCount');
     if (cnt) cnt.textContent = String(ids.length);
-    if (bar) bar.style.display = ids.length ? '' : 'none';
+    // The bulk bar is always visible; with nothing selected the button is disabled.
+    if (bar) bar.style.display = '';
+    var btn = document.getElementById('taskBatchBtn');
+    if (btn) btn.disabled = ids.length === 0;
     var boxes = document.querySelectorAll('#taskList .task-check:not(:disabled)');
     var all = document.getElementById('taskCheckAll');
     syncTriState(all, boxes);
     if (all) all.disabled = boxes.length === 0;
   };
   window.clearTaskSel = function () {
-    taskSel = {};
+    taskSel.clear();
     var boxes = document.querySelectorAll('#taskList .task-check');
     for (var i = 0; i < boxes.length; i++) boxes[i].checked = false;
+    var rows = document.querySelectorAll('#taskList tr.task-sel');
+    for (var j = 0; j < rows.length; j++) rows[j].classList.remove('task-sel');
     window.refreshTaskSel();
   };
   window.toggleTaskAll = function (el) {
     var boxes = document.querySelectorAll('#taskList .task-check:not(:disabled)');
+    taskSel.toggleAll(boxes, el.checked);
     for (var i = 0; i < boxes.length; i++) {
-      boxes[i].checked = el.checked;
-      taskSel[boxes[i].value] = el.checked;
+      var tr = boxes[i].closest ? boxes[i].closest('tr') : null;
+      if (tr) tr.classList.toggle('task-sel', !!el.checked);
     }
     window.refreshTaskSel();
   };
-  window.renderTasks = function (list) {
+  // One row of the recognition task list, shared by the task center and the
+  // publish toolbar's modal. selectable=false (modal) disables the checkbox:
+  // batch import lives in the task center, and a modal checkbox that looks
+  // checked but never counts toward the batch bar would be a lie.
+  function taskRowHtml(t, selectable) {
+    var st = taskStatus(t);
+    // The list endpoint only sends a short preview; the full rows come with the detail call
+    var preview = t.preview || (t.items || []).slice(0, 2).map(function (x) { return x.title || x.url || ''; }).join(' / ');
+    var importable = (t.status === 'ready' || t.status === 'failed') && taskHasTarget(t);
+    var sub = taskSubLine(t);
+    var sel = false;
+    if (selectable) {
+      sel = importable && taskSel.has(t.id);
+      // A row that stopped being importable (imported / now running) drops out
+      // of the batch selection instead of lingering as a checked disabled box.
+      if (!importable) taskSel.drop(t.id);
+    }
+    return '<tr' + (sel ? ' class="task-sel"' : '') + '>' +
+      '<td class="task-check-cell"><input type="checkbox" class="task-check" value="' + t.id + '"' +
+        (selectable && importable ? '' : ' disabled') + (sel ? ' checked' : '') +
+        ' title="' + (selectable ? (importable ? '勾选后可批量导入' : '识别中或已导入的任务不能勾选') : '批量导入请到任务中心勾选') + '"></td>' +
+      '<td class="task-when" style="white-space:nowrap">' + esc(taskWhen(t)) + '<br><span class="hint">#' + t.id + '</span></td>' +
+      '<td><div class="task-preview-title" title="' + esc(preview || '') + '">' + esc(preview || '（暂无内容）') + '</div>' +
+        (sub ? '<div class="hint task-preview-msg">' + esc(sub) + '</div>' : '') + '</td>' +
+      '<td><span class="badge ' + st.cls + '">' + esc(st.text) + '</span></td>' +
+      '<td style="white-space:nowrap">' + (t.itemCount || 0) + ' 条</td>' +
+      '<td class="task-lib-cell">' + taskLibSelect(t.id, t.libraryId || 0) + '</td>' +
+      // The row actions are direct buttons, not a "⋯" menu: the list has
+      // room for them, and a hidden menu is one extra click per operation.
+      // Every row shows the same buttons in the same order with fixed
+      // widths, so the column never shifts between imported and pending rows.
+      '<td class="row-actions">' +
+        (t.status === 'imported'
+          ? '<button class="task-state-btn" disabled title="该任务已导入">已导入</button>'
+          : t.status === 'cancelled'
+          ? '<button class="task-state-btn" disabled title="该任务已取消导入">已取消</button>'
+          : '<button class="primary task-state-btn" onclick="importTaskRow(' + t.id + ')"' + (importable ? '' : ' disabled') +
+            ' title="' + (importable ? '直接导入到所选发布库' : (taskHasTarget(t) ? '识别完成后再导入' : '未分配发布库，请先在「导入到」改选')) + '">导入</button>') +
+        '<button onclick="openTaskPreview(' + t.id + ')" title="预览并编辑识别结果">预览</button>' +
+        (t.status === 'running' ? '' : '<button onclick="retryTask(' + t.id + ')" title="重新识别该任务">重新识别</button>') +
+        (importable ? '<button onclick="cancelTask(' + t.id + ')" title="取消导入该任务，记录保留，可重新识别恢复">取消</button>' : '') +
+        '<button class="danger" onclick="deleteTask(' + t.id + ')" title="删除该任务，记录不保留">删除</button>' +
+      '</td>' +
+    '</tr>';
+  }
+  function taskGridTable(rows, selectable) {
+    return '<div class="table-scroll"><table class="grid task-grid">' +
+      '<colgroup><col style="width:30px"><col style="width:104px"><col><col style="width:104px"><col style="width:66px"><col style="width:150px"><col style="width:312px"></colgroup>' +
+      '<thead><tr><th>' + (selectable ? '<input type="checkbox" id="taskCheckAll" onchange="toggleTaskAll(this)" title="全选可导入的任务">' : '') + '</th>' +
+      '<th>创建时间</th><th>内容</th><th>状态</th><th>条数</th><th>导入到</th><th>操作</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table></div>';
+  }
+  window.renderTasks = function (d) {
     var box = document.getElementById('taskList');
     if (!box) return;
-    if (!list || !list.length) {
+    var list = (d && d.items) || [];
+    if (!d || (d.total || 0) === 0) {
       box.innerHTML = '<div class="sub-empty">还没有识别任务。点上方「下发导入任务」或到「发布管理 → 导入 → AI 接入」粘贴链接并提交即可创建。</div>';
       window.refreshTaskSel();
       return;
     }
-    var rows = list.map(function (t) {
-      var st = taskStatus(t);
-      // The list endpoint only sends a short preview; the full rows come with the detail call
-      var preview = t.preview || (t.items || []).slice(0, 2).map(function (x) { return x.title || x.url || ''; }).join(' / ');
-      var importable = t.status === 'ready' || t.status === 'failed';
-      return '<tr>' +
-        '<td class="task-check-cell"><input type="checkbox" class="task-check" value="' + t.id + '"' +
-          (importable ? '' : ' disabled') + (taskSel[t.id] ? ' checked' : '') +
-          ' title="' + (importable ? '勾选后可批量导入' : '识别中或已导入的任务不能勾选') + '"></td>' +
-        '<td style="white-space:nowrap">' + esc(taskWhen(t)) + '<br><span class="hint">#' + t.id + '</span></td>' +
-        '<td><div class="task-preview-title">' + esc(preview || '（暂无内容）') + '</div>' +
-          '<div class="hint task-preview-msg">' + esc(t.message || '') + '</div></td>' +
-        '<td><span class="badge ' + st.cls + '">' + esc(st.text) + '</span></td>' +
-        '<td style="white-space:nowrap">' + (t.itemCount || 0) + ' 条</td>' +
-        '<td>' + taskLibSelect(t.id, t.libraryId || 0) + '</td>' +
-        '<td class="row-actions">' +
-          '<button onclick="openTaskPreview(' + t.id + ')" title="预览识别结果，可修改后导入">预览</button>' +
-          '<button class="primary" onclick="importTaskRow(' + t.id + ')"' + (importable ? '' : ' disabled') +
-            ' title="' + (importable ? '直接导入到所选发布库' : (t.status === 'imported' ? '该任务已导入' : '识别完成后再导入')) + '">导入</button>' +
-          (t.status === 'running' ? '' : '<button onclick="retryTask(' + t.id + ')" title="按原文重新识别">重新识别</button>') +
-          '<button class="danger" onclick="deleteTask(' + t.id + ')" title="删除任务">×</button>' +
-        '</td>' +
-      '</tr>';
-    }).join('');
-    box.innerHTML = '<div class="table-scroll"><table class="grid task-grid">' +
-      '<colgroup><col style="width:30px"><col style="width:104px"><col><col style="width:104px"><col style="width:66px"><col style="width:150px"><col style="width:236px"></colgroup>' +
-      '<thead><tr><th><input type="checkbox" id="taskCheckAll" onchange="toggleTaskAll(this)" title="全选可导入的任务"></th>' +
-      '<th>创建时间</th><th>内容</th><th>状态</th><th>条数</th><th>导入到</th><th>操作</th></tr></thead>' +
-      '<tbody>' + rows + '</tbody></table></div>';
+    if (!list.length) {
+      box.innerHTML = '<div class="sub-empty">当前页没有任务。</div>';
+      window.refreshTaskSel();
+      return;
+    }
+    box.innerHTML = taskGridTable(list.map(function (t) { return taskRowHtml(t, true); }).join(''), true);
     window.refreshTaskSel();
   };
+  // Recognition task modal (publish toolbar button): the same list as the
+  // task center, minus batch selection. Row actions (导入 / 预览 / 重新识别 /
+  // 取消 / 删除) work the same; loadTasks() refreshes the modal while it is
+  // open, so an import from the modal shows up here without a manual refresh.
+  window.openRecogTaskModal = function () {
+    var m = document.getElementById('recogTaskModal');
+    if (!m) return;
+    m.style.display = 'flex';
+    loadRecogTasks();
+  };
+  window.loadRecogTasks = function () {
+    var box = document.getElementById('recogTaskList');
+    if (!box) return;
+    if (recogTaskPollTimer) { clearTimeout(recogTaskPollTimer); recogTaskPollTimer = null; }
+    api('/api/admin/import/tasks?page=1&pageSize=20', 'GET').then(function (r) {
+      if (!r.ok) { box.innerHTML = '<div class="sub-empty">加载失败：' + esc(r.data.message || '未知错误') + '</div>'; return; }
+      window.renderRecogTasks(r.data || {});
+    }).catch(function () { box.innerHTML = '<div class="sub-empty">加载失败：网络异常</div>'; });
+  };
+  window.renderRecogTasks = function (d) {
+    var box = document.getElementById('recogTaskList');
+    if (!box) return;
+    syncTaskBadges((d && d.counts) || {});
+    var list = (d && d.items) || [];
+    if (!d || (d.total || 0) === 0) {
+      box.innerHTML = '<div class="sub-empty">还没有识别任务。到「发布管理 → 导入 → AI 接入」粘贴链接并提交，或到任务中心点「＋ 下发导入任务」即可创建。</div>';
+      return;
+    }
+    if (!list.length) {
+      box.innerHTML = '<div class="sub-empty">当前页没有任务。</div>';
+      return;
+    }
+    box.innerHTML = taskGridTable(list.map(function (t) { return taskRowHtml(t, false); }).join(''), false) +
+      ((d.total || 0) > list.length ? '<div class="hint" style="margin-top:8px">仅显示前 ' + list.length + ' 个最新任务，全部任务请到任务中心查看。</div>' : '');
+    // The task center page polls via loadTasks(); on the publish page there
+    // is no #taskList, so the modal polls for itself while a task is still
+    // running. The timer stops itself once the modal is closed.
+    if (d.counts && (d.counts.running || 0) > 0 && !document.getElementById('taskList')) {
+      recogTaskPollTimer = setTimeout(function () {
+        var m = document.getElementById('recogTaskModal');
+        if (m && m.style.display !== 'none') loadRecogTasks();
+      }, 2500);
+    }
+  };
+  window.goTaskCenter = function () {
+    closeModal('recogTaskModal');
+    // Keep the library the admin was browsing: dropping it would reset the
+    // publish view to the default library on the way back.
+    var lib = new URLSearchParams(location.search).get('lib');
+    go('/console?view=tasks' + (lib ? '&lib=' + encodeURIComponent(lib) : ''));
+  };
+  // Both pending-task badges (sidebar 任务中心 + publish toolbar 识别任务)
+  // read the same counts: a cancel/import must move both, not just the list.
+  function syncTaskBadges(c) {
+    var pending = taskPendingCount(c || {});
+    var nav = document.getElementById('navTaskCount');
+    if (nav) {
+      nav.textContent = String(pending);
+      nav.title = pending + ' 个识别任务待处理';
+      nav.style.display = pending > 0 ? '' : 'none';
+    }
+    var btn = document.getElementById('recogTaskBtn');
+    var rec = document.getElementById('recogTaskCount');
+    if (btn && pending > 0 && !rec) {
+      rec = document.createElement('span');
+      rec.className = 'badge manual';
+      rec.id = 'recogTaskCount';
+      btn.appendChild(document.createTextNode(' '));
+      btn.appendChild(rec);
+    }
+    if (rec) {
+      rec.textContent = String(pending);
+      rec.style.display = pending > 0 ? '' : 'none';
+    }
+  }
   // Delegated: rows are re-rendered on every poll, per-row listeners would leak.
   document.addEventListener('change', function (e) {
     if (e.target && e.target.classList && e.target.classList.contains('task-check')) {
-      taskSel[e.target.value] = e.target.checked;
+      taskSel.set(e.target.value, e.target.checked);
+      var tr = e.target.closest ? e.target.closest('tr') : null;
+      if (tr) tr.classList.toggle('task-sel', !!e.target.checked);
       window.refreshTaskSel();
     }
   });
 
   // Direct import from the list: no preview round-trip (preview stays for editing).
+  // Phase 3 replace prompt for imports: some skipped rows matched
+  // auto-hidden failed links. Offer to replace them with the imported
+  // content (never merge); a declined prompt leaves the old rows
+  // untouched. `after` runs once the prompt (and any replace) is done.
+  function offerReplaceImport(replaceable, after) {
+    if (!replaceable || !replaceable.length) { if (after) after(); return; }
+    // L5: list the OLD row's title (what is being replaced), with the new
+    // title in parens when it differs — the imported title alone does not
+    // tell the admin which row is about to be overwritten. P3-6: only the
+    // first 10, then a count, so a long candidate list does not blow up
+    // the ask dialog.
+    var names = replaceable.slice(0, 10).map(function (it) {
+      var old = it.existingTitle || '';
+      var label = '· ' + (old || it.title || it.url);
+      if (old && it.title && it.title !== old) label += '（新标题：' + it.title + '）';
+      return label;
+    }).join('\n');
+    if (replaceable.length > 10) names += '\n· 等共 ' + replaceable.length + ' 条';
+    // L2 (global logic 2026-12-10): same custom ask() modal as the single
+    // replace prompt above; dismissing runs `after` so the import flow
+    // continues with the old rows untouched.
+    ask('替换自动隐藏链接', '其中 ' + replaceable.length + ' 条是已自动隐藏的失效链接：\n' + names + '\n\n确定用导入内容替换它们吗？旧链接的检测记录将被清空，链接恢复可见。', 'confirm', '', function () {
+      api('/api/admin/import/replace-hidden', 'POST', { items: replaceable }).then(function (r) {
+        if (r.ok) flash(r.data.message || '替换完成');
+        else flash(r.data.message || '替换失败', true);
+        if (after) after();
+      });
+    }, function () { if (after) after(); });
+  }
   window.importTaskRow = function (id) {
     api('/api/admin/import/tasks/' + id + '/import', 'POST', {}).then(function (r) {
       if (!r.ok) { flash(r.data.message || '导入失败', true); return; }
       flash(r.data.message || '导入完成');
-      loadTasks();
+      offerReplaceImport(r.data.replaceable, loadTasks);
     });
   };
   window.batchImportTasks = function () {
     var ids = taskSelectedIds();
     if (!ids.length) { flash('请先勾选要导入的任务', true); return; }
-    var btn = document.getElementById('taskBatchBtn');
-    var t0 = btn.textContent;
-    btn.disabled = true; btn.textContent = '导入中…';
-    api('/api/admin/import/tasks/batch-import', 'POST', { ids: ids }).then(function (r) {
-      btn.disabled = false; btn.textContent = t0;
-      if (!r.ok) { flash(r.data.message || '批量导入失败', true); return; }
-      taskSel = {};
-      flash(r.data.message || ('已导入 ' + ids.length + ' 个任务'));
-      loadTasks();
-    });
+    var doImport = function (sendIds) {
+      var btn = document.getElementById('taskBatchBtn');
+      var t0 = btn.textContent;
+      btn.disabled = true; btn.textContent = '导入中…';
+      api('/api/admin/import/tasks/batch-import', 'POST', { ids: sendIds }).then(function (r) {
+        btn.disabled = false; btn.textContent = t0;
+        if (!r.ok) { flash(r.data.message || '批量导入失败', true); return; }
+        taskSel.clear();
+        flash(r.data.message || ('已导入 ' + sendIds.length + ' 个任务'));
+        offerReplaceImport(r.data.replaceable, loadTasks);
+      });
+    };
+    // 任务批量导入每批上限 100（后端超限直接 400）：超限先确认，确认后只发前 100 个。
+    if (ids.length > 100) {
+      ask('批量导入', taskSel.overLimitText(ids.length, 100, '个', '导入'), 'confirm', '', function () { doImport(taskSel.first(100)); });
+      return;
+    }
+    doImport(ids);
   };
-  window.loadTasks = function () {
-    if (!document.getElementById('taskList')) return;
+  // Filter/search reset to page 1 (like loadChecks); paging keeps the filters.
+  // The poll only re-loads the current page.
+  // NOTE: the pager buttons call these two, not loadTasks(taskPage±1): taskPage
+  // is an IIFE-local var, and inline onclick handlers run in global scope, so
+  // they cannot see it (the checks pager has this exact latent bug: its
+  // loadChecks(checkPage±1) throws ReferenceError on click).
+  window.taskPagerPrev = function () { window.loadTasks(taskPage - 1); };
+  window.taskPagerNext = function () { window.loadTasks(taskPage + 1); };
+  window.taskSearchInput = function () {
+    if (taskSearchTimer) clearTimeout(taskSearchTimer);
+    taskSearchTimer = setTimeout(function () { window.loadTasks(1); }, 400);
+  };
+  window.loadTasks = function (page) {
+    // The publish toolbar's recognition-task modal shows the same list: keep
+    // it fresh whenever loadTasks() is called (row actions call it after
+    // import / cancel / delete), even on pages where #taskList does not exist.
+    var rm = document.getElementById('recogTaskModal');
+    if (rm && rm.style.display !== 'none') loadRecogTasks();
+    var box = document.getElementById('taskList');
+    if (!box) return;
     if (taskPollTimer) { clearTimeout(taskPollTimer); taskPollTimer = null; }
-    api('/api/admin/import/tasks', 'GET').then(function (r) {
+    if (page) taskPage = Math.max(1, page);
+    var st = (document.getElementById('taskStatusFilter') || {}).value || '';
+    var q = (document.getElementById('taskSearch') || {}).value || '';
+    // 换筛选/改搜索词即清空勾选（筛选签名变了，旧勾选属于另一组结果）；
+    // 翻页、轮询重载签名不变，勾选保留。
+    if (taskSel.clearIfFilterChanged(st + '|' + q.trim())) window.clearTaskSel();
+    api('/api/admin/import/tasks?page=' + taskPage + '&pageSize=' + taskPageSize +
+        '&status=' + encodeURIComponent(st) + '&q=' + encodeURIComponent(q.trim()), 'GET').then(function (r) {
       if (!r.ok) {
-        document.getElementById('taskList').innerHTML = '<div class="sub-empty">加载失败：' + esc(r.data.message || '未知错误') + '</div>';
+        box.innerHTML = '<div class="sub-empty">加载失败：' + esc(r.data.message || '未知错误') + '</div>';
         return;
       }
-      var list = r.data || [];
-      window.renderTasks(list);
-      var total = document.getElementById('taskTotal');
-      if (total) total.textContent = String(list.length);
-      var running = list.some(function (t) { return t.status === 'running'; });
-      if (running) taskPollTimer = setTimeout(window.loadTasks, 2500);
+      var d = r.data || {};
+      taskPage = d.page || 1;
+      taskCounts = d.counts || null;
+      window.renderTasks(d);
+      updateTaskChrome(d);
+      // Poll while anything is still running anywhere (counts are global, so
+      // a running task on another page still keeps this page fresh).
+      if (taskCounts && (taskCounts.running || 0) > 0) taskPollTimer = setTimeout(function () { window.loadTasks(); }, 2500);
     }).catch(function (e) {
-      var box = document.getElementById('taskList');
       if (box) box.innerHTML = '<div class="sub-empty">加载失败：' + esc(e.message || '网络异常') + '</div>';
     });
   };
+  // Tab badge, card title and pager all read the same response: totals and
+  // counts are global, never page-only.
+  function updateTaskChrome(d) {
+    var c = taskCounts || {};
+    var total = d.total || 0;
+    var el = document.getElementById('taskTotal');
+    if (el) el.textContent = String(total);
+    var title = document.getElementById('taskTitleStats');
+    if (title) title.textContent = '· 待处理 ' + taskPendingCount(c) + ' · 失败 ' + (c.failed || 0);
+    syncTaskBadges(c);
+    var pager = document.getElementById('taskPager');
+    if (pager) {
+      var size = d.pageSize || taskPageSize;
+      var max = Math.max(1, Math.ceil(total / size));
+      pager.style.display = total > size ? '' : 'none';
+      var info = document.getElementById('taskPageInfo');
+      if (info) info.textContent = '第 ' + (d.page || 1) + ' / ' + max + ' 页（共 ' + total + ' 条）';
+      var prev = document.getElementById('taskPrev');
+      var next = document.getElementById('taskNext');
+      if (prev) prev.disabled = (d.page || 1) <= 1;
+      if (next) next.disabled = (d.page || 1) >= max;
+    }
+  }
   // Dispatch a task straight from the task center: same API as the AI-接入 tab,
   // but the library is chosen here (defaults to the default publish library).
   window.openTaskNew = function () {
@@ -1633,6 +2474,10 @@
     var lib = Number(sel.value || 0);
     api('/api/admin/import/tasks/' + id, 'PUT', { libraryId: lib }).then(function (r) {
       if (!r.ok) { flash(r.data.message || '修改失败', true); loadTasks(); return; }
+      // A hand-picked row target sticks: later default changes skip this task.
+      var overrides = taskLibOverrides();
+      overrides[id] = lib;
+      saveTaskLibOverrides(overrides);
       flash('已改为导入「' + sel.options[sel.selectedIndex].text + '」');
       if (currentTask && currentTask.id === id) currentTask.libraryId = lib;
     }).catch(function () { flash('网络异常，请重试', true); });
@@ -1644,6 +2489,16 @@
         flash('任务已删除');
         loadTasks();
       });
+    });
+  };
+  // Cancel the import of one task: unlike 删除, the record stays — it just
+  // leaves the import queue (no row import, no batch import, no checkbox).
+  // 重新识别 is the way back. No confirm: the action is reversible.
+  window.cancelTask = function (id) {
+    api('/api/admin/import/tasks/' + id + '/cancel', 'POST').then(function (r) {
+      if (!r.ok) { flash(r.data.message || '取消失败', true); return; }
+      flash('已取消导入任务 #' + id);
+      loadTasks();
     });
   };
   window.retryTask = function (id) {
@@ -1695,8 +2550,12 @@
       if (hint) hint.textContent = t.message || '';
       var btn = document.getElementById('taskImportBtn');
       var lib = taskLibOptions().filter(function (x) { return x.id === (t.libraryId || 0); })[0];
-      btn.textContent = '导入到「' + (lib ? lib.name : '默认发布库') + '」';
-      btn.disabled = t.status === 'running';
+      // The row buttons are already disabled for these states; the preview
+      // footer must match, otherwise the click only fails later with a 409.
+      if (t.status === 'imported') { btn.textContent = '已导入'; btn.disabled = true; }
+      else if (t.status === 'cancelled') { btn.textContent = '已取消导入'; btn.disabled = true; }
+      else if (!lib) { btn.textContent = '未分配发布库，请先改选'; btn.disabled = true; }
+      else { btn.textContent = '导入到「' + lib.name + '」'; btn.disabled = t.status === 'running'; }
       document.getElementById('linkModal').style.display = 'flex';
     });
   };
@@ -1755,13 +2614,15 @@
       if (!r.ok) { show('lfMsg', r.data.message || '导入失败'); return; }
       flash(r.data.message || '导入完成');
       closeModal('linkModal');
-      loadTasks();
+      offerReplaceImport(r.data.replaceable, loadTasks);
     }).catch(function () {
       btn.disabled = false; btn.textContent = t0;
       show('lfMsg', '导入失败');
     });
   };
   if (document.getElementById('taskList')) {
+    initTaskDefaultLib();
+    initTaskHint();
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadTasks);
     else loadTasks();
   }
@@ -1792,8 +2653,8 @@
         '<td style="white-space:nowrap">' + esc(fmtCheckTime(it.createdAt)) + '</td>' +
         '<td class="backup-row-actions">' +
           '<a class="link-btn" href="/api/admin/data/backups/' + encodeURIComponent(it.name) + '" download>下载</a>' +
-          (canRestore ? '<button onclick="restoreBackup(\'' + esc(it.name) + '\')">恢复</button>' : '') +
-          '<button class="danger" onclick="deleteBackup(\'' + esc(it.name) + '\')">删除</button>' +
+          (canRestore ? '<button onclick="restoreBackup(\'' + escJs(it.name) + '\')">恢复</button>' : '') +
+          '<button class="danger" onclick="deleteBackup(\'' + escJs(it.name) + '\')">删除</button>' +
         '</td>' +
       '</tr>';
     }).join('');
@@ -1851,7 +2712,18 @@
   }
 
   // ---------- Link validity checks ----------
-  var checkPage = 1, checkPageMax = 1, checkSel = {}, checkPollTimer = null, checkHadRun = false;
+  var checkPage = 1, checkPageMax = 1, checkSel = makePageSel(), checkPollTimer = null, checkHadRun = false, checkLastFinishedId = 0;
+  var checkSearchTimer = null, checkSettingsDirty = false;
+  // 勾选语义见 makePageSel：跨页保留，换筛选/换库/改搜索词即清空，跑完一轮
+  // 后清空，另有“清除勾选”按钮可随时手动清空。
+  function clearCheckSel() {
+    checkSel.clear();
+    var boxes = document.querySelectorAll('#checkList .check-row, #checkList .check-group-all');
+    for (var i = 0; i < boxes.length; i++) boxes[i].checked = false;
+    refreshCheckSel();
+  }
+  window.clearCheckSel = clearCheckSel;
+  var checkCountsTotal = 0, checkCountsFailed = 0, checkCountsGrey = 0, checkScheduleHintText = '';
   function checkBadge(status, label) {
     var cls = status ? 'check-' + status : 'check-none';
     return '<span class="badge ' + cls + '">' + esc(label || '未检测') + '</span>';
@@ -1872,12 +2744,40 @@
     var checks = document.getElementById('taskPaneChecks');
     if (tasks) tasks.style.display = pane === 'tasks' ? '' : 'none';
     if (checks) checks.style.display = pane === 'checks' ? '' : 'none';
-    if (pane === 'checks' && !checks.getAttribute('data-loaded')) {
-      checks.setAttribute('data-loaded', '1');
-      loadCheckSettings();
-      loadChecks(1);
-      pollCheckStatus();
+    if (pane === 'checks') {
+      loadCheckTasks();
+      if (!checks.getAttribute('data-loaded')) {
+        checks.setAttribute('data-loaded', '1');
+        loadCheckSettings();
+        loadChecks(1);
+        pollCheckStatus();
+      } else {
+        // 每次切回都重拉：计数（含灰链条数与按钮禁用态）只在 renderChecks
+        // 更新，定时检测/别的页签造成的变化否则会一直过期。
+        loadChecks(checkPage);
+      }
     }
+  };
+
+  function updateCheckScheduleHint() {
+    var hint = document.getElementById('checkScheduleHint');
+    if (!hint) return;
+    hint.textContent = checkSettingsDirty ? '有未保存的更改' : checkScheduleHintText;
+  }
+  // 定时检测关闭时，周期与两个复选框无意义，置灰禁用；任一改动只标记未保存，不自动保存。
+  function syncCheckSettingsUI() {
+    var enabled = (document.getElementById('checkEnabled') || {}).value === '1';
+    var iv = document.getElementById('checkInterval');
+    var nt = document.getElementById('checkNotify');
+    var ai = document.getElementById('checkAiAuto');
+    if (iv) iv.disabled = !enabled;
+    if (nt) nt.disabled = !enabled;
+    if (ai) ai.disabled = !enabled;
+  }
+  window.checkSettingsChanged = function () {
+    checkSettingsDirty = true;
+    syncCheckSettingsUI();
+    updateCheckScheduleHint();
   };
 
   window.loadCheckSettings = function () {
@@ -1885,6 +2785,7 @@
     api('/api/admin/checks/settings', 'GET').then(function (r) {
       if (!r.ok) { flash(r.data.message || '读取检测设置失败', true); return; }
       var s = r.data || {};
+      checkSettingsDirty = false;
       document.getElementById('checkEnabled').value = s.enabled ? '1' : '0';
       var sel = document.getElementById('checkInterval');
       var want = String(s.intervalHours || 24);
@@ -1903,7 +2804,9 @@
       if (s.lastRunAt) parts.push('上次运行 ' + fmtCheckTime(s.lastRunAt) + '（' + (s.lastRunStatus || '') + '）');
       if (s.enabled && s.nextRunAt) parts.push('下次约 ' + fmtCheckTime(s.nextRunAt));
       if (!s.enabled) parts.push('定时检测未开启');
-      hint.textContent = parts.join(' · ');
+      checkScheduleHintText = parts.join(' · ');
+      updateCheckScheduleHint();
+      syncCheckSettingsUI();
     }).catch(function () { flash('读取检测设置失败', true); });
   };
 
@@ -1919,26 +2822,34 @@
     }).then(function (r) {
       btn.disabled = false; btn.textContent = t0;
       if (!r.ok) { flash(r.data.message || '保存失败', true); return; }
+      checkSettingsDirty = false;
       flash('检测设置已保存');
       loadCheckSettings();
     }).catch(function () { btn.disabled = false; btn.textContent = t0; flash('保存失败', true); });
   };
 
-  function checkSelectedIds() { return checkedIds('#checkList .check-row'); }
+  // 勾选以 checkSel 持久映射为准：翻页后复选框仍勾着，批量操作也必须包含跨页勾选的行，
+  // 不能只读当前页 DOM（旧的 checkSelectedIds 就是这么丢勾选的）。
+  function checkSelectedIds() {
+    return checkSel.ids();
+  }
   function refreshCheckSel() {
     var groups = document.querySelectorAll('#checkList .check-group');
     for (var g = 0; g < groups.length; g++) {
       syncTriState(groups[g].querySelector('.check-group-all'), groups[g].querySelectorAll('.check-row'));
     }
+    var selBtn = document.getElementById('checkRunSelBtn');
+    if (selBtn) {
+      var n = checkSelectedIds().length;
+      selBtn.textContent = n ? '检测选中（' + n + '）' : '检测选中';
+    }
+    var clearBtn = document.getElementById('checkClearSelBtn');
+    if (clearBtn) clearBtn.disabled = !checkSelectedIds().length;
   }
   window.toggleCheckGroup = function (el) {
     var group = el.closest('.check-group');
     if (!group) return;
-    var boxes = group.querySelectorAll('.check-row');
-    for (var i = 0; i < boxes.length; i++) {
-      boxes[i].checked = el.checked;
-      checkSel[boxes[i].value] = el.checked;
-    }
+    checkSel.toggleAll(group.querySelectorAll('.check-row'), el.checked);
     refreshCheckSel();
   };
 
@@ -1949,13 +2860,36 @@
     var st = (document.getElementById('checkFilter') || {}).value || '';
     var q = (document.getElementById('checkSearch') || {}).value || '';
     var lib = (document.getElementById('checkLibrary') || {}).value || '';
-    var grouped = lib ? '0' : '1';
+    // 换筛选/换库/改搜索词即清空勾选（见 makePageSel 语义注释）：旧勾选属于
+    // 另一组筛选结果；翻页不走这里，签名不变所以勾选保留。
+    var sig = st + '|' + q.trim() + '|' + lib;
+    if (checkSel.clearIfFilterChanged(sig)) clearCheckSel();
+    // 有搜索词或状态筛选时强制平铺分页：分组预览每组只展示前 20 条，会漏掉匹配行，也没有分页。
+    // P3-12: 状态筛选同样强制平铺，与搜索/选库一致。
+    var grouped = (lib || q.trim() || st) ? '0' : '1';
     api('/api/admin/checks?status=' + encodeURIComponent(st) + '&q=' + encodeURIComponent(q.trim()) +
         '&libraryId=' + encodeURIComponent(lib) + '&grouped=' + grouped +
-        '&page=' + checkPage + '&size=50', 'GET').then(function (r) {
+        '&page=' + checkPage + '&pageSize=50', 'GET').then(function (r) {
       if (!r.ok) { list.innerHTML = '<div class="sub-empty">加载失败：' + esc(r.data.message || '未知错误') + '</div>'; return; }
       renderChecks(r.data || {});
     }).catch(function () { list.innerHTML = '<div class="sub-empty">加载失败：网络异常</div>'; });
+  };
+  // NOTE: same trap as the tasks pager (see taskPagerPrev/Next): checkPage is an
+  // IIFE-local var, so the template's inline onclick handlers cannot read it.
+  // The pager buttons call these two globals, not loadChecks(checkPage±1),
+  // which threw ReferenceError on click.
+  window.checkPagerPrev = function () { window.loadChecks(checkPage - 1); };
+  window.checkPagerNext = function () { window.loadChecks(checkPage + 1); };
+  // 搜索防抖输入即搜（识别任务 Tab 同款 400ms），保留回车立即搜。
+  window.checkSearchInput = function () {
+    if (checkSearchTimer) clearTimeout(checkSearchTimer);
+    checkSearchTimer = setTimeout(function () { window.loadChecks(1); }, 400);
+  };
+  // 统计 chip 点选即筛选（点“共 N 条”清筛选），回到第 1 页。
+  window.checkFilterChip = function (st) {
+    var sel = document.getElementById('checkFilter');
+    if (sel) sel.value = st;
+    loadChecks(1);
   };
   window.checkLibraryView = function (id) {
     var sel = document.getElementById('checkLibrary');
@@ -1969,11 +2903,38 @@
     var items = d.items || [], groups = d.groups || [], counts = d.counts || {};
     var total = d.total || 0, size = d.pageSize || 50, grouped = !!d.grouped;
     checkPageMax = Math.max(1, Math.ceil(total / size));
+    checkCountsTotal = counts.total || 0;
+    checkCountsFailed = counts.failed || 0;
+    checkCountsGrey = counts.autohidden || 0;
+    var greyBtn = document.getElementById('checkRunGreyBtn');
+    if (greyBtn) {
+      greyBtn.textContent = '重检灰链（' + checkCountsGrey + '）';
+      greyBtn.disabled = checkCountsGrey === 0;
+    }
+    // 统计 chip：全局计数 + 占比，点选即筛选；不支持仅在 >0 时出现。
     var summary = document.getElementById('checkSummary');
     if (summary) {
-      summary.textContent = '共 ' + (counts.total || 0) + ' 条 · 有效 ' + (counts.ok || 0) +
-        ' · 异常 ' + (counts.failed || 0) + ' · 未检测 ' + (counts.unchecked || 0) +
-        (counts.unsupported ? ' · 不支持 ' + counts.unsupported : '');
+      var tot = checkCountsTotal;
+      var cur = (document.getElementById('checkFilter') || {}).value || '';
+      var chip = function (st, label, n) {
+        var pct = tot > 0 ? '（' + (n * 100 / tot).toFixed(1) + '%）' : '';
+        return '<button type="button" class="check-stat' + (cur === st ? ' on' : '') +
+          '" onclick="checkFilterChip(\'' + st + '\')">' + label + ' ' + n + pct + '</button>';
+      };
+      // chip 是全局计数（点选即筛选），分页器是筛选后总数：筛选态下补一句
+      // “当前筛选 N 条”，避免两组数并存被当成统计 bug。
+      var fLib = (document.getElementById('checkLibrary') || {}).value || '';
+      var fQ = (document.getElementById('checkSearch') || {}).value || '';
+      var filteredNote = (cur || fLib || fQ.trim())
+        ? '<span class="hint">当前筛选 ' + total + ' 条</span>' : '';
+      summary.innerHTML =
+        '<button type="button" class="check-stat' + (cur === '' ? ' on' : '') +
+          '" onclick="checkFilterChip(\'\')">共 ' + tot + ' 条</button>' +
+        chip('ok', '有效', counts.ok || 0) +
+        chip('failed', '异常', counts.failed || 0) +
+        chip('unchecked', '未检测', counts.unchecked || 0) +
+        ((counts.unsupported || 0) ? chip('unsupported', '不支持', counts.unsupported) : '') +
+        filteredNote;
     }
     var pager = document.getElementById('checkPager');
     if (pager) {
@@ -1991,26 +2952,28 @@
     var html = groups.map(function (group) {
       var groupItems = group.items || [];
       var groupTotal = group.total || groupItems.length;
-      var groupFailed = group.failed || 0, groupUnchecked = group.unchecked || 0;
+      var groupFailed = group.failed || 0, groupUnchecked = group.unchecked || 0, groupUnsupported = group.unsupported || 0;
       var rows = groupItems.map(function (it) {
-        var ai = it.ai ? '<div class="check-ai" title="' + esc(it.ai) + '">' + esc(it.ai) + '</div>' : '';
-        var err = it.error ? '<div class="check-ai">' + esc(it.error) + '</div>' : '';
+        var ai = it.ai ? '<div class="check-ai" title="' + esc(it.ai) + '">AI：' + esc(it.ai) + '</div>' : '';
+        var err = it.error ? '<div class="check-err">' + esc(it.error) + '</div>' : '';
         var latency = it.latencyMs ? (it.latencyMs + ' ms') : '';
         var httpCode = it.http ? String(it.http) : '';
         var canAnalyze = it.status && it.status !== 'ok' && it.status !== 'unsupported' && it.status !== '';
         return '<tr>' +
           '<td class="task-check-cell"><input type="checkbox" class="check-row" value="' + it.id + '"' +
-            (checkSel[it.id] ? ' checked' : '') + '></td>' +
+            (checkSel.has(it.id) ? ' checked' : '') + '></td>' +
           '<td><div class="task-preview-title">' + esc(it.title || '（无标题）') + '</div>' +
             '<a class="check-url" href="' + esc(it.url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(it.url) + '">' + esc(it.url) + '</a>' +
             ai + err + '</td>' +
-          '<td>' + checkBadge(it.status, it.statusLabel) + '</td>' +
+          '<td>' + checkBadge(it.status, it.statusLabel) +
+            (it.source === 'browser' ? ' <span class="badge check-src-browser" title="最近一次由浏览器检测（看不到 HTTP 状态码）">浏览器</span>' : '') + '</td>' +
           '<td style="white-space:nowrap">' + (httpCode ? 'HTTP ' + httpCode : '') + (latency ? '<br>' + latency : '') + '</td>' +
           '<td style="white-space:nowrap">' + esc(fmtCheckTime(it.checkedAt) || '—') + '</td>' +
           '<td class="row-actions">' +
             '<button onclick="runCheckOne(' + it.id + ')" title="只检测这一条">检测</button>' +
             '<button onclick="analyzeCheckOne(' + it.id + ')"' + (canAnalyze ? '' : ' disabled') +
-              ' title="' + (canAnalyze ? '让 AI 分析异常原因并给出建议' : '仅异常行可分析') + '">AI</button>' +
+              (it.ai ? ' class="ai-done"' : '') +
+              ' title="' + (it.ai ? '已有 AI 分析，点击重新分析' : (canAnalyze ? '让 AI 分析异常原因并给出建议' : '仅异常行可分析')) + '">AI</button>' +
           '</td>' +
         '</tr>';
       }).join('');
@@ -2020,7 +2983,7 @@
         '<div class="check-group-head">' +
           '<div class="check-group-title"><label><input type="checkbox" class="check-group-all" onchange="toggleCheckGroup(this)">' +
             '<strong>' + esc(group.libraryName || '未分配发布库') + '</strong></label>' +
-            '<span class="check-group-stats">共 ' + groupTotal + ' 条 · 异常 ' + groupFailed + ' · 未检测 ' + groupUnchecked + '</span>' +
+            '<span class="check-group-stats">共 ' + groupTotal + ' 条 · 异常 ' + groupFailed + ' · 未检测 ' + groupUnchecked + (groupUnsupported ? ' · 不支持 ' + groupUnsupported : '') + '</span>' +
           '</div>' + more +
         '</div>' +
         '<div class="table-scroll"><table class="grid check-grid">' +
@@ -2036,11 +2999,23 @@
 
   document.addEventListener('change', function (e) {
     if (e.target && e.target.classList && e.target.classList.contains('check-row')) {
-      checkSel[e.target.value] = e.target.checked;
+      checkSel.set(e.target.value, e.target.checked);
       refreshCheckSel();
     }
   });
 
+  // 检测提交现在进队列，不再 409：运行中也可以继续提交新任务（排队等待），
+  // 所以运行态只禁用 AI 分析按钮（结果在检测中会变），三个提交按钮保持可用。
+  function setCheckAnalyzeBtn(disabled) {
+    var b = document.getElementById('checkAnalyzeBtn');
+    if (b) b.disabled = disabled;
+  }
+  function fmtCheckElapsed(startedAt) {
+    if (!startedAt) return '';
+    var s = Math.max(0, Math.floor((Date.now() - new Date(startedAt).getTime()) / 1000));
+    if (s < 60) return s + ' 秒';
+    return Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒';
+  }
   function startCheckPolling() {
     checkHadRun = true;
     if (checkPollTimer) { clearTimeout(checkPollTimer); checkPollTimer = null; }
@@ -2049,43 +3024,281 @@
   window.pollCheckStatus = function () {
     if (!document.getElementById('checkProgress')) return;
     api('/api/admin/checks/status', 'GET').then(function (r) {
-      if (!r.ok) return;
+      // 轮询不要因一次失败就彻底停掉：空闲时放慢到 10s 一次，服务器恢复
+      // 后能自己续上；页面已切走时下一次调用会在入口处直接返回。
+      if (!r.ok) { checkPollTimer = setTimeout(pollCheckStatus, 10000); return; }
       var s = r.data || {};
       var box = document.getElementById('checkProgress');
+      var queue = s.queue || [];
       if (s.running) {
         // A job may have been started from 发布管理 or another tab. Observe it here
         // too, so the list reloads when it finishes instead of keeping a stale page.
         checkHadRun = true;
+        setCheckAnalyzeBtn(true);
         box.style.display = '';
         var pct = s.total > 0 ? Math.min(100, Math.round(s.done * 100 / s.total)) : 0;
         document.getElementById('checkBar').style.width = pct + '%';
+        // 已用时间与速度来自状态接口已有的 startedAt；跑满 5 秒后才给预计剩余，避免早期抖动。
+        var extra = '';
+        if (s.startedAt) {
+          var elapsed = Math.max(0, (Date.now() - new Date(s.startedAt).getTime()) / 1000);
+          var rate = elapsed > 0 ? (s.done || 0) / elapsed : 0;
+          extra = ' · 已用 ' + fmtCheckElapsed(s.startedAt);
+          if (rate > 0 && s.total > (s.done || 0) && elapsed >= 5) {
+            var remain = Math.round((s.total - (s.done || 0)) / rate);
+            extra += ' · 约 ' + rate.toFixed(1) + ' 条/秒 · 预计剩余约 ' +
+              (remain < 60 ? remain + ' 秒' : Math.ceil(remain / 60) + ' 分');
+          }
+        }
         document.getElementById('checkProgressText').textContent =
-          '检测中 ' + (s.done || 0) + '/' + (s.total || 0) + ' · 有效 ' + (s.ok || 0) + ' · 异常 ' + (s.failed || 0);
+          '检测中 ' + (s.done || 0) + '/' + (s.total || 0) + ' · 有效 ' + (s.ok || 0) + ' · 异常 ' + (s.failed || 0) + extra;
+        if (!syncCheckTaskRows(queue)) loadCheckTasks();
         checkPollTimer = setTimeout(pollCheckStatus, 1500);
         return;
       }
       box.style.display = 'none';
-      if (s.finishedAt && checkHadRun) {
+      setCheckAnalyzeBtn(false);
+      if (!syncCheckTaskRows(queue)) loadCheckTasks();
+      // 同一个终态任务只报一次（taskId 是最近终态任务的 id）：恢复已暂停任务
+      // 等操作会重启轮询，不能把之前已报过的完成又闪一遍。
+      if (s.finishedAt && checkHadRun && s.taskId && s.taskId !== checkLastFinishedId) {
+        checkLastFinishedId = s.taskId;
         checkHadRun = false;
         flash(s.message || '检测完成');
+        clearCheckSel();
         loadChecks(checkPage);
         loadCheckSettings();
+        loadCheckTasks(); // 在轮询间隔内开始并跑完的任务不在活动队列里，
+        // 不重拉任务列表它永远看不到（syncCheckTaskRows 只同步活动行）。
       }
-    }).catch(function () {});
+      // 排队中 / 已暂停的任务仍在队列里：保持 1.5s 轮询节奏；队列空了也
+      // 不要彻底停轮询——定时任务、别的页签或 API 随时可能提交新任务，
+      // 停了就看不到它们。空闲时放慢到 10s 一次，有任务时恢复 1.5s。
+      checkPollTimer = setTimeout(pollCheckStatus, queue.length ? 1500 : 10000);
+    }).catch(function () { checkPollTimer = setTimeout(pollCheckStatus, 10000); });
   };
+
+  // ---------- 检测任务列表 ----------
+  // 列表来自 GET /api/admin/checks/tasks（第 1 页 20 条，含终态任务）；
+  // 活动行的进度由 pollCheckStatus 的 queue 字段就地同步（同一 1.5s 节奏，
+  // 不另起轮询），行集合变化时才整表重拉。
+  function checkTaskScopeLabel(scope) {
+    if (scope === 'selected') return '选中链接';
+    if (scope === 'failed') return '异常链接';
+    if (scope === 'autohidden') return '灰链';
+    return '全部链接';
+  }
+  function checkTaskSourceLabel(source) {
+    return source === 'browser' ? '本地浏览器' : '服务器';
+  }
+  // 任务状态中英文映射（JS 版）。Go 版在 check_tasks.go:460
+  // （checkTaskStatusLabel），两处需同步改：新增/改名状态时两边一起改。
+  function checkTaskStatusLabel(status) {
+    if (status === 'queued') return '排队中';
+    if (status === 'running') return '运行中';
+    if (status === 'paused') return '已暂停';
+    if (status === 'done') return '已完成';
+    if (status === 'stopped') return '已停止';
+    if (status === 'cancelled') return '已取消';
+    if (status === 'failed') return '失败';
+    return status || '';
+  }
+  function checkTaskActions(t) {
+    if (t.status === 'running') {
+      return '<button onclick="checkTaskPause(' + t.id + ')">暂停</button>' +
+        '<button onclick="checkTaskStop(' + t.id + ')">停止</button>';
+    }
+    if (t.status === 'paused') {
+      return '<button onclick="checkTaskResume(' + t.id + ')">继续</button>' +
+        '<button onclick="checkTaskStop(' + t.id + ')">停止</button>';
+    }
+    if (t.status === 'queued') {
+      return '<button onclick="checkTaskCancel(' + t.id + ')">取消</button>';
+    }
+    return '';
+  }
+  function checkTaskRowHtml(t) {
+    var pct = t.total > 0 ? Math.min(100, Math.round(t.done * 100 / t.total)) : 0;
+    var pos = (t.status === 'queued' || t.status === 'paused') && (t.queuePosition || 0) > 0
+      ? '排队第 ' + t.queuePosition + ' 位' : '';
+    return '<div class="check-task-row" id="checkTaskRow-' + t.id + '" data-task-id="' + t.id + '" data-status="' + esc(t.status || '') + '">' +
+      '<div class="check-task-meta">' +
+        '<span class="check-task-id">#' + t.id + '</span>' +
+        '<span class="badge check-task-' + esc(t.status || '') + ' check-task-status">' + esc(checkTaskStatusLabel(t.status)) + '</span>' +
+        '<span>' + esc(checkTaskScopeLabel(t.scope)) + ' · ' + esc(checkTaskSourceLabel(t.source)) + '</span>' +
+        '<span class="check-task-pos">' + esc(pos) + '</span>' +
+        '<span>' + esc(fmtCheckTime(t.createdAt) || '') + '</span>' +
+      '</div>' +
+      '<div class="check-task-prog">' +
+        '<div class="check-bar"><i class="check-task-bar" style="width:' + pct + '%"></i></div>' +
+        '<span class="check-task-counts">' + (t.done || 0) + '/' + (t.total || 0) + ' · 有效 ' + (t.ok || 0) + ' · 异常 ' + (t.failed || 0) + '</span>' +
+      '</div>' +
+      '<div class="check-task-actions">' + checkTaskActions(t) + '</div>' +
+      (t.message ? '<div class="check-task-msg">' + esc(t.message) + '</div>' : '') +
+    '</div>';
+  }
+  // 就地更新活动行（进度/状态/按钮），不整表重渲染，避免 1.5s 一刷打断
+  // 正在点的按钮。集合不一致时返回 false，调用方再整表拉一次：队列里
+  // 有表里没有的行（别处提交的新任务），或表里的活动行已不在队列（已
+  // 终态）——整表重拉同时刷新表头计数（共 N 个任务），只插行会让它滞后。
+  function syncCheckTaskRows(queue) {
+    var list = document.getElementById('checkTaskList');
+    if (!list) return true;
+    queue = queue || [];
+    var seen = {};
+    for (var i = 0; i < queue.length; i++) {
+      var t = queue[i];
+      seen[t.id] = true;
+      var row = document.getElementById('checkTaskRow-' + t.id);
+      if (!row) {
+        // 队列里有、DOM 里没有的行（别的页签/API 新提交的任务）：不要只插
+        // 行——表头计数（共 N 个任务）只在整表渲染时刷新，插行会让它滞后；
+        // 返回 false 让调用方整表重拉，一次请求同时补行和计数。
+        return false;
+      }
+      updateCheckTaskRow(row, t);
+    }
+    var rows = list.querySelectorAll('.check-task-row');
+    for (var j = 0; j < rows.length; j++) {
+      var id = Number(rows[j].getAttribute('data-task-id'));
+      var st = rows[j].getAttribute('data-status');
+      if ((st === 'queued' || st === 'running' || st === 'paused') && !seen[id]) return false;
+    }
+    return true;
+  }
+  function updateCheckTaskRow(row, t) {
+    var oldStatus = row.getAttribute('data-status');
+    row.setAttribute('data-status', t.status || '');
+    var badge = row.querySelector('.check-task-status');
+    if (badge) {
+      badge.textContent = checkTaskStatusLabel(t.status);
+      badge.className = 'badge check-task-' + (t.status || '') + ' check-task-status';
+    }
+    var bar = row.querySelector('.check-task-bar');
+    if (bar) bar.style.width = (t.total > 0 ? Math.min(100, Math.round(t.done * 100 / t.total)) : 0) + '%';
+    var counts = row.querySelector('.check-task-counts');
+    if (counts) counts.textContent = (t.done || 0) + '/' + (t.total || 0) + ' · 有效 ' + (t.ok || 0) + ' · 异常 ' + (t.failed || 0);
+    var pos = row.querySelector('.check-task-pos');
+    if (pos) {
+      pos.textContent = (t.status === 'queued' || t.status === 'paused') && (t.queuePosition || 0) > 0
+        ? '排队第 ' + t.queuePosition + ' 位' : '';
+    }
+    var msg = row.querySelector('.check-task-msg');
+    if (msg) {
+      if (t.message) msg.textContent = t.message;
+      else msg.remove();
+    } else if (t.message) {
+      var div = document.createElement('div');
+      div.className = 'check-task-msg';
+      div.textContent = t.message;
+      row.appendChild(div);
+    }
+    if (oldStatus !== t.status) {
+      var acts = row.querySelector('.check-task-actions');
+      if (acts) acts.innerHTML = checkTaskActions(t);
+    }
+  }
+  function renderCheckTasks(d) {
+    var list = document.getElementById('checkTaskList');
+    if (!list) return;
+    var items = d.items || [], counts = d.counts || {};
+    var countsEl = document.getElementById('checkTaskCounts');
+    if (countsEl) {
+      countsEl.textContent = '共 ' + (d.total || 0) + ' 个任务' +
+        ' · 排队中 ' + (counts.queued || 0) +
+        ' · 运行中 ' + (counts.running || 0) +
+        ' · 已暂停 ' + (counts.paused || 0) +
+        ' · 已完成 ' + (counts.done || 0);
+    }
+    if (!items.length) {
+      list.innerHTML = '<div class="sub-empty">暂无检测任务</div>';
+      return;
+    }
+    list.innerHTML = items.map(checkTaskRowHtml).join('');
+    if ((d.total || 0) > items.length) {
+      list.innerHTML += '<div class="check-task-more hint">仅显示前 ' + items.length + ' 个（活动任务优先、最新在前）</div>';
+    }
+  }
+  // 检测任务列表放在弹窗里：卡片右上角“任务列表”按钮打开，× / 关闭按钮
+  // 合上。收起时轮询照常跑；提交新检测后自动打开弹窗，让新任务可见。
+  window.openCheckTaskModal = function () {
+    var m = document.getElementById('checkTaskModal');
+    if (!m) return;
+    m.style.display = 'flex';
+    loadCheckTasks();
+  };
+  window.loadCheckTasks = function () {
+    var list = document.getElementById('checkTaskList');
+    if (!list) return;
+    api('/api/admin/checks/tasks?page=1&pageSize=20', 'GET').then(function (r) {
+      if (!r.ok) { list.innerHTML = '<div class="sub-empty">加载失败：' + esc(r.data.message || '未知错误') + '</div>'; return; }
+      renderCheckTasks(r.data || {});
+    }).catch(function () { list.innerHTML = '<div class="sub-empty">加载失败：网络异常</div>'; });
+  };
+  // 任务控制：非法转态后端会 400，把原因提示出来而不是静默失败。
+  // 轮询在队列非空时本就保持运行，不用在这里重启（恢复已暂停任务时队列
+  // 非空，下一轮 tick 就会同步新状态）。
+  function checkTaskControl(id, action, okText) {
+    api('/api/admin/checks/tasks/' + id + '/' + action, 'POST').then(function (r) {
+      if (!r.ok) { flash(r.data.message || '操作失败', true); return; }
+      flash(okText);
+      loadCheckTasks();
+    });
+  }
+  window.checkTaskPause = function (id) { checkTaskControl(id, 'pause', '任务已暂停'); };
+  window.checkTaskResume = function (id) { checkTaskControl(id, 'resume', '任务已继续'); };
+  window.checkTaskStop = function (id) { checkTaskControl(id, 'stop', '任务已停止'); };
+  window.checkTaskCancel = function (id) { checkTaskControl(id, 'cancel', '任务已取消'); };
 
   window.runChecks = function (scope) {
     var body = { scope: scope };
+    // 提交进队列：后端始终 200 返回任务（含排队位置），不再 409。排队中的
+    // 任务也在任务列表里可见；提交后立即拉一次列表并开始轮询。
+    var start = function (source) {
+      body.source = source || 'server';
+      api('/api/admin/checks/run', 'POST', body).then(function (r) {
+        if (!r.ok) { flash(r.data.message || '启动检测失败', true); return; }
+        var t = r.data || {};
+        if (t.deduplicated) {
+          flash('已有相同检测任务在进行中（已检测 ' + (t.done || 0) + '/' + (t.total || 0) + ' 条），未重复创建');
+        } else if (t.status === 'queued' && (t.queuePosition || 0) > 1) {
+          flash('已提交检测任务，排队第 ' + t.queuePosition + ' 位，共 ' + (t.total || 0) + ' 条');
+        } else {
+          flash('已开始检测 ' + (t.total || 0) + ' 条');
+        }
+        loadCheckTasks();
+        openCheckTaskModal(); // 新任务进队列后自动打开弹窗，否则看不到它
+        startCheckPolling();
+      });
+    };
     if (scope === 'selected') {
       var ids = checkSelectedIds();
       if (!ids.length) { flash('请先勾选要检测的链接', true); return; }
+      if (ids.length > 500) {
+        // 后端对超限是显式 400：确认后只发前 500 条（与 1A 选择器的
+        // first(n) 做法一致），其余的需再勾选跑下一轮。
+        body.ids = checkSel.first(500);
+        askCheckRun('检测选中', checkSel.overLimitText(ids.length, 500, '条', '检测'), start);
+        return;
+      }
       body.ids = ids;
+      askCheckRun('检测选中', '将检测选中的 ' + ids.length + ' 条链接。继续？', start);
+      return;
     }
-    api('/api/admin/checks/run', 'POST', body).then(function (r) {
-      if (!r.ok) { flash(r.data.message || '启动检测失败', true); return; }
-      flash('已开始检测 ' + (r.data.total || 0) + ' 条');
-      startCheckPolling();
-    });
+    if (scope === 'all') {
+      askCheckRun('检测全部', '共 ' + checkCountsTotal + ' 条链接。任务会多轮连续跑，直到全部跑完或手动停止（每轮最多 500 条，优先最久未检测）；如已有相同任务在运行，将直接定位到该任务，不会重复创建。继续？', start);
+      return;
+    }
+    if (scope === 'failed') {
+      askCheckRun('重检失败项', '当前异常 ' + checkCountsFailed + ' 条。任务会重检全部异常链接（每轮最多 500 条，优先最早检测的异常），多轮连续跑直到跑完或手动停止；如已有相同任务在运行，将直接定位到该任务，不会重复创建。继续？', start);
+      return;
+    }
+    if (scope === 'autohidden') {
+      // 服务端复核固定：灰链是服务端判定的，浏览器结论覆盖不了、恢复不了。
+      askCheckRun('重检灰链', '当前自动隐藏的灰链 ' + checkCountsGrey + ' 条（全部发布库）。任务会用服务器逐条重检（每轮最多 500 条，隐藏最久的优先），探活的自动恢复可见，仍失败的继续隐藏；手动隐藏的链接不在内。如已有相同任务在运行，将直接定位到该任务，不会重复创建。继续？', start, 'server');
+      return;
+    }
+    start();
   };
   window.runChecksSelected = function () { window.runChecks('selected'); };
   function resetStandaloneCheck(btn) {
@@ -2093,20 +3306,30 @@
     btn.disabled = false;
     btn.textContent = btn.getAttribute('data-label') || '检测';
   }
-  function pollStandaloneCheck(btn) {
+  function pollStandaloneCheck(btn, taskId) {
     api('/api/admin/checks/status', 'GET').then(function (r) {
       if (!r.ok) { resetStandaloneCheck(btn); flash('读取检测状态失败，请到任务中心查看', true); return; }
       var s = r.data || {};
-      if (s.running) { setTimeout(function () { pollStandaloneCheck(btn); }, 1200); return; }
+      // 只等自己的任务：自己的 id 仍在队列里（queued），或当前正在跑的
+      // 就是自己的任务（s.taskId === taskId && s.running）；别的任务在跑
+      // 不应拖住这颗按钮（审查 B P2-2）。
+      var queued = false;
+      var q = s.queue || [];
+      for (var i = 0; i < q.length; i++) if (q[i].id === taskId) queued = true;
+      if (queued || (s.taskId === taskId && s.running)) { setTimeout(function () { pollStandaloneCheck(btn, taskId); }, 1200); return; }
       resetStandaloneCheck(btn);
-      if (btn) reloadSoon(s.message || '检测完成', 700);
-      else flash(s.message || '检测完成');
+      // 退出时只闪固定文案，不用最近终态任务的 message，避免闪到别的
+      // 任务的完成文案（审查 A P3-10）。
+      if (btn) reloadSoon('检测完成', 700);
+      else flash('检测完成');
     }).catch(function () {
       resetStandaloneCheck(btn);
       flash('检测已在后台执行，请稍后到任务中心查看结果');
     });
   }
   window.runCheckOne = function (id, btn) {
+    // 单条检测也走队列：已有任务在运行时不再挡住（旧的 checkRunning 守卫
+    // 会直接拒绝），而是正常提交进队列，等前面的跑完。
     if (btn) {
       btn.setAttribute('data-label', btn.textContent || '检测');
       btn.disabled = true;
@@ -2118,16 +3341,24 @@
         flash(r.data.message || '启动检测失败', true);
         return;
       }
-      if (document.getElementById('checkProgress')) { startCheckPolling(); return; }
+      if (document.getElementById('checkProgress')) { loadCheckTasks(); startCheckPolling(); return; }
       flash('已开始检测这条链接');
-      pollStandaloneCheck(btn);
+      pollStandaloneCheck(btn, r.data && r.data.id);
     }).catch(function () {
       resetStandaloneCheck(btn);
       flash('启动检测失败', true);
     });
   };
+  // 顶部进度条的按钮实际是“停止正在跑的任务”（后端 handleCancelChecks
+  // 是旧页面的兼容别名，调 stopCheckTask），按钮文案已改为“停止”；
+  // 失败时按 r.ok 分支提示原因，不再静默（审查 A P3-6）。
   window.cancelChecks = function () {
-    api('/api/admin/checks/cancel', 'POST').then(function () { pollCheckStatus(); });
+    flash('正在停止…');
+    api('/api/admin/checks/cancel', 'POST').then(function (r) {
+      if (!r.ok) { flash(r.data.message || '停止失败', true); return; }
+      flash('已停止检测');
+      pollCheckStatus();
+    }).catch(function () { flash('停止失败：网络异常', true); });
   };
   window.analyzeCheckOne = function (id) {
     api('/api/admin/checks/analyze', 'POST', { ids: [id] }).then(function (r) {
@@ -2140,6 +3371,9 @@
     var ids = checkSelectedIds();
     var body = ids.length ? { ids: ids } : {};
     var btnText = ids.length ? ('对选中的 ' + ids.length + ' 条做 AI 分析？') : '未勾选任何行，将对当前的异常链接做 AI 分析（最多 20 条），继续？';
+    if (ids.length > 20) {
+      btnText = '已选 ' + ids.length + ' 条，AI 分析每轮最多分析前 20 条（按编号顺序），其余 ' + (ids.length - 20) + ' 条本次不分析。继续？';
+    }
     ask('AI 分析异常', btnText, 'confirm', '', function () {
       api('/api/admin/checks/analyze', 'POST', body).then(function (r) {
         if (!r.ok) { flash(r.data.message || 'AI 分析失败', true); return; }
@@ -2148,6 +3382,213 @@
       });
     });
   };
+
+  // ---------- 浏览器源检测 worker（part 2） ----------
+  // 浏览器源任务不在服务端跑：本页签认领队首的 browser 任务后，用 fetch
+  // （no-cors）逐条探测，再把结果 POST 回服务器。只在链接检测页（任务中心
+  // 的“链接检测”面板）打开时工作；页面关掉即停（停发心跳，租约 60s 后服务
+  // 端自动暂停该任务，下次打开页面、任务被继续后重新认领，从 PendingIds
+  // 断点跑，不重检已检过的条目）。
+  //
+  // 认领者标识：每个页签唯一，随机生成、只存内存——刷新即换。刷新后旧租约
+  // 尚未过期时新页签认领会得 409（等租约过期、任务自动暂停后才能认领）；
+  // 旧页签的心跳因 claimedBy 不匹配而 403 停工，不会和新页签抢跑。
+  //
+  // 数字（与服务端 check_browser.go 的租约/批次配套）：
+  //   并发上限 4 · 单条超时 15s · 失败重试上限 1 次（共 2 次尝试）·
+  //   心跳 20s（< 60s 租约）· 队首发现轮询 5s · 上报攒批 10 条或 2s。
+  // 非 http(s) 链接（magnet/ed2k 等）不发 fetch，直接按 unsupported 上报，
+  // 不计入失败。no-cors 看不到 HTTP 状态码：能拿到响应即“可达”，拿不到
+  // 即“不通/超时”——4xx/5xx 也算可达，与服务端探针的口径不同，这是浏览器
+  // 探测的固有限制。另：管理端若走 https，http 目标会被浏览器以混合内容
+  // 拦截而判“不通”，属浏览器安全策略，非目标真的不通。
+  var browserCheckTabId = 'browser-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  var BROWSER_CHECK_CONCURRENCY = 4;
+  var BROWSER_CHECK_TIMEOUT_MS = 15000;
+  var BROWSER_CHECK_MAX_RETRIES = 1;
+  var BROWSER_CHECK_HEARTBEAT_MS = 20000;
+  var BROWSER_CHECK_DISCOVER_MS = 5000;
+  var BROWSER_CHECK_FLUSH_MAX = 10;
+  var BROWSER_CHECK_FLUSH_MS = 2000;
+  var browserCheckActive = null; // {taskId, queue, inFlight, results, heartbeatTimer, flushTimer}
+
+  function browserCheckPaneVisible() {
+    var pane = document.getElementById('taskPaneChecks');
+    return !!pane && pane.style.display !== 'none';
+  }
+  // 队首 = 队列里最靠前的 browser 任务。paused 的任务只在认领已被服务端
+  // 自动暂停清空（claimedBy 为空）时才由页面自动认领；管理员手动暂停的
+  // 任务仍挂着旧 claimedBy，页面不动，等用户点了「继续」变回 queued 后
+  // 再认领——否则刷新页面会把一次有意的暂停悄悄顶掉。
+  function browserCheckDiscover() {
+    if (browserCheckActive || !browserCheckPaneVisible()) return;
+    api('/api/admin/checks/status', 'GET').then(function (r) {
+      if (!r.ok || browserCheckActive || !browserCheckPaneVisible()) return;
+      var queue = (r.data || {}).queue || [];
+      for (var i = 0; i < queue.length; i++) {
+        var t = queue[i];
+        if (t.source !== 'browser') continue;
+        if (t.status === 'queued' || (t.status === 'paused' && !t.claimedBy)) {
+          browserCheckClaim(t.id);
+          return;
+        }
+      }
+    }).catch(function () {});
+  }
+  function browserCheckClaim(taskId) {
+    if (browserCheckActive) return;
+    api('/api/admin/checks/tasks/' + taskId + '/claim', 'POST', { claimedBy: browserCheckTabId }).then(function (r) {
+      if (!r.ok || browserCheckActive) return; // 409 = 已被别的页签认领，等下一轮发现
+      var d = r.data || {};
+      browserCheckActive = {
+        taskId: taskId, queue: (d.targets || []).slice(), inFlight: 0, results: [],
+        heartbeatTimer: null, flushTimer: null, flushInFlight: false
+      };
+      browserCheckActive.heartbeatTimer = setInterval(browserCheckHeartbeat, BROWSER_CHECK_HEARTBEAT_MS);
+      startCheckPolling(); // 复用已有的进度条/轮询，任务进度在列表里可见
+      browserCheckPump();
+    }).catch(function () {});
+  }
+  function browserCheckHeartbeat() {
+    var cur = browserCheckActive;
+    if (!cur) return;
+    api('/api/admin/checks/tasks/' + cur.taskId + '/heartbeat', 'POST', { claimedBy: browserCheckTabId }).then(function (r) {
+      // 400/403/409 = 任务已暂停、停止、过期或被别的页签接手：停工，
+      // 未上报的结果仍在服务端 PendingIds 里，重新认领后会重检。
+      if (!r.ok) browserCheckStop();
+    }).catch(function () {});
+  }
+  function browserCheckStop() {
+    var cur = browserCheckActive;
+    browserCheckActive = null;
+    if (!cur) return;
+    if (cur.heartbeatTimer) clearInterval(cur.heartbeatTimer);
+    if (cur.flushTimer) clearTimeout(cur.flushTimer);
+  }
+  function browserCheckPump() {
+    var cur = browserCheckActive;
+    if (!cur) return;
+    while (cur.inFlight < BROWSER_CHECK_CONCURRENCY && cur.queue.length) {
+      var target = cur.queue.shift();
+      cur.inFlight++;
+      browserCheckProbe(cur, target, 0);
+    }
+    // 队列空了且没有在途探测时，若上报缓冲还有残留，立刻刷掉。
+    if (!cur.queue.length && !cur.inFlight && cur.results.length) browserCheckFlush();
+  }
+  function browserCheckProbe(cur, target, attempt) {
+    var url = target.url || '';
+    var t0 = Date.now();
+    // 无 scheme 的 URL 不用 location.href 做 base：否则会被解析到管理端
+    // 自身并判“可达”（审查 A P3-7），直接按 unsupported 上报。
+    if (!/^https?:\/\//i.test(url)) {
+      browserCheckFinishOne(cur, { linkId: target.id, result: 'unsupported', latencyMs: 0 });
+      return;
+    }
+    var scheme = '';
+    try { scheme = (new URL(url).protocol || '').toLowerCase(); } catch (e) { scheme = ''; }
+    if (scheme !== 'http:' && scheme !== 'https:') {
+      browserCheckFinishOne(cur, { linkId: target.id, result: 'unsupported', latencyMs: 0 });
+      return;
+    }
+    var ctrl = ('AbortController' in window) ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, BROWSER_CHECK_TIMEOUT_MS);
+    var opts = { method: 'GET', mode: 'no-cors', redirect: 'follow', credentials: 'omit', cache: 'no-store' };
+    if (ctrl) opts.signal = ctrl.signal;
+    fetch(url, opts).then(function () {
+      clearTimeout(timer);
+      browserCheckFinishOne(cur, { linkId: target.id, result: 'ok', latencyMs: Date.now() - t0 });
+    }).catch(function (e) {
+      clearTimeout(timer);
+      var timedOut = (e && e.name === 'AbortError') || (Date.now() - t0 >= BROWSER_CHECK_TIMEOUT_MS);
+      if (attempt < BROWSER_CHECK_MAX_RETRIES) {
+        setTimeout(function () {
+          if (browserCheckActive === cur) browserCheckProbe(cur, target, attempt + 1);
+          else browserCheckFinishOne(cur, { linkId: target.id, result: timedOut ? 'timeout' : 'unreachable', latencyMs: Date.now() - t0 });
+        }, 500);
+        return;
+      }
+      browserCheckFinishOne(cur, { linkId: target.id, result: timedOut ? 'timeout' : 'unreachable', latencyMs: Date.now() - t0 });
+    });
+  }
+  function browserCheckFinishOne(cur, result) {
+    if (browserCheckActive !== cur) return;
+    cur.inFlight--;
+    cur.results.push(result);
+    if (cur.results.length >= BROWSER_CHECK_FLUSH_MAX) browserCheckFlush();
+    else if (!cur.flushTimer) {
+      cur.flushTimer = setTimeout(function () {
+        if (browserCheckActive === cur) { cur.flushTimer = null; browserCheckFlush(); }
+      }, BROWSER_CHECK_FLUSH_MS);
+    }
+    browserCheckPump();
+  }
+  function browserCheckFlush() {
+    var cur = browserCheckActive;
+    // 上报串行化（审查 A P1-1）：在途时只攒批不发，避免两份上报在服务端
+    // 读-改-写 PendingIds 时互相覆盖；响应回来后由 browserCheckPump
+    // 顺带触发下一批。
+    if (!cur || !cur.results.length || cur.flushInFlight) return;
+    cur.flushInFlight = true;
+    var batch = cur.results.splice(0, cur.results.length);
+    api('/api/admin/checks/tasks/' + cur.taskId + '/results', 'POST', { claimedBy: browserCheckTabId, results: batch }).then(function (r) {
+      cur.flushInFlight = false;
+      if (!r.ok) {
+        if (r.status === 0) {
+          // 网络失败：api() 把 fetch 异常转成 {ok:false, status:0} 的成功
+          // 决议、从不 reject，所以重试必须走这里而不是 .catch。把这批
+          // 结果放回缓冲头，2 秒后重发；只重武装 flushTimer，不调
+          // browserCheckPump()——网络持续不通时 pump 会热循环重试。
+          // 400/403/409 以外的非 0 状态沿用停工（见下），对应 id 仍在
+          // 服务端 PendingIds 里，重新认领后会重检。
+          if (browserCheckActive === cur) {
+            cur.results = batch.concat(cur.results);
+            if (!cur.flushTimer) {
+              cur.flushTimer = setTimeout(function () {
+                if (browserCheckActive === cur) { cur.flushTimer = null; browserCheckFlush(); }
+              }, BROWSER_CHECK_FLUSH_MS);
+            }
+          }
+          return;
+        }
+        // 400/403/409 = 任务已停/过期/易主：停工；这批结果丢了也不丢数——
+        // 对应 id 仍在服务端 PendingIds 里，重新认领后会重检。
+        browserCheckStop();
+        return;
+      }
+      if (browserCheckActive !== cur) return;
+      var d = r.data || {};
+      if (d.done) {
+        browserCheckStop();
+        flash((d.task && d.task.message) || '浏览器检测完成');
+        loadChecks(checkPage);
+        if (window.loadCheckTasks) loadCheckTasks();
+        return;
+      }
+      if (d.nextTargets && d.nextTargets.length) {
+        cur.queue = cur.queue.concat(d.nextTargets);
+      }
+      // 上报响应丢失的自愈（审查 B P1-3）：本地已无事可做（队列空、无在途
+      // 探测、无待上报结果）但任务未完成，说明服务端那批 nextTargets 没
+      // 收到——停工后重新认领，从服务端 PendingIds 取回下一批。
+      if (!(d.nextTargets || []).length && !cur.queue.length && !cur.inFlight && !cur.results.length) {
+        browserCheckStop();
+        browserCheckClaim(cur.taskId);
+        return;
+      }
+      browserCheckPump();
+    }).catch(function () {
+      cur.flushInFlight = false;
+      // api() 只在 401（已触发登出跳转）时 reject；网络失败走上面 .then
+      // 的 status===0 分支，这里不再重试。
+    });
+  }
+  // 每 5s 看一次队首，只在检测面板可见时认领。页面关掉即停：pagehide 时
+  // 清掉心跳定时器，租约过期后服务端自动暂停任务；刷新后新页签用新 id
+  // 重新发现、认领。
+  setInterval(browserCheckDiscover, BROWSER_CHECK_DISCOVER_MS);
+  browserCheckDiscover();
+  window.addEventListener('pagehide', browserCheckStop);
 
   // ---------- Dedupe ----------
   var dedupeState = null;
@@ -2192,17 +3633,53 @@
   };
 
   // ---------- Category management ----------
-  // Clicking an option row filters the right link panel by that item; in-row checkboxes and buttons don't trigger navigation
+  // Clicking an option row toggles its checkbox and filters the right link panel
+  // by that item; clicking it again unchecks it and the panel follows the first
+  // still-checked item, or shows all links when nothing is checked. In-row
+  // checkboxes and buttons don't trigger navigation.
+  // The left option list is its own scroll container and picking a term
+  // reloads the page (SSR filter), which used to reset its scrollTop to 0 —
+  // the just-clicked group ended up below the fold and had to be hunted down
+  // again. Save the scroll offset before navigating and restore it on load.
+  function saveCatListScroll() {
+    var list = document.querySelector('.category-items');
+    if (!list) return;
+    try {
+      sessionStorage.setItem('catListScroll', JSON.stringify({
+        kind: new URL(location.href).searchParams.get('kind') || 'group',
+        top: list.scrollTop
+      }));
+    } catch (err) { }
+  }
   window.catPick = function (e, el) {
     if (!el) return;
     if (e && e.target && e.target.closest && e.target.closest('button, input, a')) return;
-    var href = el.getAttribute('data-href');
-    if (href) location.href = href;
+    saveCatListScroll();
+    var box = el.querySelector('.cat-check');
+    if (box) {
+      box.checked = !box.checked;
+      if (box.checked) el.classList.add('selected');
+      else el.classList.remove('selected');
+      refreshCatSel();
+      if (box.checked) {
+        var href = el.getAttribute('data-href');
+        if (href) { location.href = href; return; }
+      }
+    }
+    var boxes = document.querySelectorAll('.cat-check');
+    for (var i = 0; i < boxes.length; i++) {
+      if (!boxes[i].checked) continue;
+      var item = boxes[i].closest('.category-item');
+      var href2 = item && item.getAttribute('data-href');
+      if (href2) { location.href = href2; return; }
+    }
+    var u = new URL(location.href);
+    u.searchParams.delete('term');
+    u.searchParams.set('lp', '0');
+    location.href = u.toString();
   };
   function catSelected() {
-    var out = [], boxes = document.querySelectorAll('.cat-check');
-    for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) out.push(boxes[i].value);
-    return out;
+    return checkedValues('.cat-check');
   }
   function refreshCatSel() {
     var n = catSelected().length;
@@ -2214,11 +3691,16 @@
       document.getElementById('catSelCount').textContent = String(n);
     }
     var all = document.getElementById('catCheckAll');
+    // Header clear-selection button: enabled when something is checked or a
+    // term filter is active, so it can always reset the panel to all links.
+    var clearBtn = document.getElementById('catClearSel');
+    if (clearBtn) {
+      var hasTerm = false;
+      try { hasTerm = !!new URL(location.href).searchParams.get('term'); } catch (err) { hasTerm = false; }
+      clearBtn.disabled = !(n > 0 || hasTerm);
+    }
     if (!all) return;
-    var boxes = document.querySelectorAll('.cat-check'), on = 0;
-    for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) on++;
-    all.checked = boxes.length > 0 && on === boxes.length;
-    all.indeterminate = on > 0 && on < boxes.length;
+    syncTriState(all, document.querySelectorAll('.cat-check'));
   }
   var catAll = document.getElementById('catCheckAll');
   if (catAll) catAll.addEventListener('change', function () {
@@ -2229,6 +3711,53 @@
     }
     refreshCatSel();
   });
+  // The viewed term stays checked after the reload that follows a text click,
+  // so the checkbox, the row highlight and the link panel always agree.
+  // The list scroll offset saved by catPick is restored here; when there is
+  // none (direct link with ?term= deep in the list), the selected row is
+  // scrolled into view instead so it is never below the fold.
+  (function () {
+    var list = document.querySelector('.category-items');
+    if (!list) return;
+    var params = null;
+    try { params = new URL(location.href).searchParams; } catch (err) { params = null; }
+    var term = params && params.get('term');
+    var selected = null;
+    if (term) {
+      var boxes = document.querySelectorAll('.cat-check');
+      for (var i = 0; i < boxes.length; i++) {
+        if (boxes[i].value === term) {
+          boxes[i].checked = true;
+          selected = boxes[i].closest('.category-item');
+          break;
+        }
+      }
+      refreshCatSel();
+    }
+    var restored = false;
+    try {
+      var saved = JSON.parse(sessionStorage.getItem('catListScroll') || 'null');
+      var kind = (params && params.get('kind')) || 'group';
+      if (saved && saved.kind === kind && typeof saved.top === 'number') {
+        list.scrollTop = saved.top;
+        restored = true;
+      }
+    } catch (err) { }
+    if (selected) {
+      // A selected row past the first 200 is rendered hidden; expand first
+      // (expandCat is defined below this IIFE, so unhide inline here).
+      if (selected.classList.contains('cat-extra') && selected.style.display === 'none') {
+        var extras = document.querySelectorAll('.category-item.cat-extra');
+        for (var j = 0; j < extras.length; j++) extras[j].style.display = '';
+        var more = document.getElementById('catMore');
+        if (more) more.style.display = 'none';
+      }
+      var top = selected.offsetTop - list.offsetTop;
+      if (!restored || top < list.scrollTop || top + selected.offsetHeight > list.scrollTop + list.clientHeight) {
+        list.scrollTop = Math.max(0, top - (list.clientHeight - selected.offsetHeight) / 2);
+      }
+    }
+  })();
   document.addEventListener('change', function (e) {
     if (e.target && e.target.classList && e.target.classList.contains('cat-check')) {
       var item = e.target.closest('.category-item');
@@ -2258,21 +3787,207 @@
     var el = document.getElementById('catShown');
     if (el) el.textContent = String(shown);
   };
+  // Both clear buttons (batch-bar 清空选择 and header 清除选择) mean the
+  // same thing: uncheck everything AND drop the ?term= filter so the right
+  // panel shows all links again. The batch-bar button used to only uncheck
+  // the boxes, leaving term in the URL — the panel stayed filtered and a
+  // refresh re-checked the term row, so the click looked dead.
   window.catClear = function () {
+    saveCatListScroll();
     var boxes = document.querySelectorAll('.cat-check');
     for (var i = 0; i < boxes.length; i++) { boxes[i].checked = false; var it = boxes[i].closest('.category-item'); if (it) it.classList.remove('selected'); }
     refreshCatSel();
+    var u = new URL(location.href);
+    if (u.searchParams.get('term')) {
+      u.searchParams.delete('term');
+      u.searchParams.set('lp', '0');
+      location.href = u.toString();
+    }
   };
+  window.catClearSel = function () { catClear(); };
   function catKind() { return new URL(location.href).searchParams.get('kind') || 'group'; }
-  window.openCatNew = function () {
-    var modal = document.getElementById('catNewModal');
+  // ---------- Manage categories modal (tabs: create / rename / delete / merge / empty scan) ----------
+  var catDictCache = null; // GET /api/admin/categories result, cached per page load
+  var catManageActiveTab = 'create';
+  // Empty-scan state: results are bound to the kind they were scanned for;
+  // seq invalidates in-flight responses after a kind switch or reset.
+  function newCatEmptyState(seq) {
+    return { kind: '', label: '', total: 0, empty: [], selected: [], scanned: false, busy: false, busyKind: '', notice: '', seq: seq };
+  }
+  var catEmptyState = newCatEmptyState(0);
+  var catEmptyDirty = false; // an empty cleanup deleted items; reload on modal close
+  function catManageKind() {
+    var sel = document.getElementById('catManageKind');
+    return (sel && sel.value) || catKind();
+  }
+  function catDictFor(kind) {
+    if (!catDictCache) return [];
+    if (kind === 'platform') return catDictCache.platforms || [];
+    if (kind === 'tag') return catDictCache.tags || [];
+    if (kind === 'type') return catDictCache.linkTypes || [];
+    return catDictCache.groups || [];
+  }
+  function fillCatManageSelects() {
+    var kind = catManageKind();
+    var names = catDictFor(kind);
+    var ids = ['catRenameFrom', 'catDeleteName', 'catMergeTo'];
+    for (var i = 0; i < ids.length; i++) {
+      var sel = document.getElementById(ids[i]);
+      if (!sel) continue;
+      var prev = sel.value;
+      sel.innerHTML = '';
+      for (var j = 0; j < names.length; j++) {
+        var o = document.createElement('option');
+        o.value = names[j];
+        o.textContent = names[j];
+        sel.appendChild(o);
+      }
+      if (prev && names.indexOf(prev) >= 0) sel.value = prev;
+    }
+    // Tag tools live inside the manage dialog and only show for the tag kind.
+    var tagTools = document.getElementById('catTagTools');
+    if (tagTools) tagTools.style.display = kind === 'tag' ? '' : 'none';
+    refreshCatMergeSources();
+  }
+  // Merge tab: the keeper comes first, then a list of source rows. A source can
+  // never be the keeper or repeat another row; options are rebuilt whenever the
+  // keeper, the kind or any row changes.
+  function catMergeSourceRows() {
+    var wrap = document.getElementById('catMergeSources');
+    if (!wrap) return [];
+    return Array.prototype.slice.call(wrap.querySelectorAll('select.cat-merge-src'));
+  }
+  function catMergeFirstFree(used) {
+    var names = catDictFor(catManageKind());
+    for (var i = 0; i < names.length; i++) {
+      if (used.indexOf(names[i]) < 0) return names[i];
+    }
+    return '';
+  }
+  function refreshCatMergeSources() {
+    var wrap = document.getElementById('catMergeSources');
+    if (!wrap) return;
+    var to = (document.getElementById('catMergeTo') || {}).value || '';
+    var rows = catMergeSourceRows();
+    if (!rows.length) {
+      catMergeAddSource();
+      return;
+    }
+    var used = [to];
+    for (var i = 0; i < rows.length; i++) {
+      var sel = rows[i];
+      var cur = sel.value;
+      sel.innerHTML = '';
+      var names = catDictFor(catManageKind());
+      for (var j = 0; j < names.length; j++) {
+        if (names[j] === to || (names[j] !== cur && used.indexOf(names[j]) >= 0)) continue;
+        var o = document.createElement('option');
+        o.value = names[j];
+        o.textContent = names[j];
+        sel.appendChild(o);
+      }
+      if (cur && cur !== to) {
+        var keep = false;
+        for (var k = 0; k < sel.options.length; k++) {
+          if (sel.options[k].value === cur) { keep = true; break; }
+        }
+        if (keep) sel.value = cur;
+        else if (sel.options.length) sel.selectedIndex = 0;
+      } else if (sel.options.length) {
+        sel.selectedIndex = 0;
+      }
+      if (sel.value) used.push(sel.value);
+    }
+    var addBtn = document.getElementById('catMergeAddSrc');
+    if (addBtn) addBtn.disabled = !catMergeFirstFree(used);
+    var xBtns = wrap.querySelectorAll('.cat-merge-src-x');
+    for (var k = 0; k < xBtns.length; k++) xBtns[k].disabled = rows.length <= 1;
+  }
+  window.catMergeAddSource = function () {
+    var wrap = document.getElementById('catMergeSources');
+    if (!wrap) return;
+    var used = [(document.getElementById('catMergeTo') || {}).value || ''];
+    var rows = catMergeSourceRows();
+    for (var i = 0; i < rows.length; i++) if (rows[i].value) used.push(rows[i].value);
+    var next = catMergeFirstFree(used);
+    if (!next) return;
+    var row = document.createElement('div');
+    row.className = 'cat-merge-src-row';
+    var sel = document.createElement('select');
+    sel.className = 'cat-merge-src';
+    sel.addEventListener('change', refreshCatMergeSources);
+    row.appendChild(sel);
+    var x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'cat-merge-src-x';
+    x.textContent = '×';
+    x.title = '移除这组源';
+    x.setAttribute('onclick', 'catMergeRemoveSource(this)');
+    row.appendChild(x);
+    wrap.appendChild(row);
+    refreshCatMergeSources();
+  };
+  window.catMergeRemoveSource = function (btn) {
+    var row = btn.closest('.cat-merge-src-row');
+    if (row) row.remove();
+    refreshCatMergeSources();
+  };
+  window.catMergeToChanged = function () { refreshCatMergeSources(); };
+  function loadCatDict(cb) {
+    if (catDictCache) { fillCatManageSelects(); if (cb) cb(); return; }
+    api('/api/admin/categories', 'GET').then(function (r) {
+      if (r.ok && r.data) catDictCache = r.data;
+      fillCatManageSelects();
+      if (cb) cb();
+    });
+  }
+  window.catManageKindChanged = function () {
+    if (catEmptyState.busy) {
+      var sel = document.getElementById('catManageKind');
+      if (sel && catEmptyState.kind) sel.value = catEmptyState.kind;
+      return;
+    }
+    fillCatManageSelects();
+    resetCatEmpty();
+    if (catManageActiveTab === 'empty') catEmptyScan();
+  };
+  window.catManageTab = function (tab) {
+    // While a cleanup delete runs, stay on the empty tab: other tabs'
+    // actions reload the page on success and would cut off later chunks.
+    if (catEmptyState.busy && catEmptyState.busyKind === 'delete' && tab !== 'empty') return;
+    catManageActiveTab = tab;
+    var tabs = document.querySelectorAll('.cat-manage-tab');
+    for (var i = 0; i < tabs.length; i++) {
+      tabs[i].className = 'cat-manage-tab' + (tabs[i].getAttribute('data-tab') === tab ? ' on' : '');
+    }
+    var panes = { create: 'catTabCreate', rename: 'catTabRename', delete: 'catTabDelete', merge: 'catTabMerge', empty: 'catTabEmpty' };
+    for (var k in panes) {
+      var el = document.getElementById(panes[k]);
+      if (el) el.style.display = k === tab ? '' : 'none';
+    }
+    // Entering the empty tab scans the current kind (read-only); coming back
+    // to an already-scanned kind keeps the results and selection.
+    if (tab === 'empty' && !catEmptyState.busy &&
+        (!catEmptyState.scanned || catEmptyState.kind !== catManageKind())) {
+      catEmptyScan();
+    }
+  };
+  window.openCatManage = function () {
+    var modal = document.getElementById('catManageModal');
     if (!modal) return;
-    var sel = document.getElementById('catNewKind');
+    if (catEmptyState.busy && catEmptyState.busyKind === 'delete') {
+      modal.style.display = 'flex';
+      return;
+    }
+    var sel = document.getElementById('catManageKind');
     if (sel) sel.value = catKind();
     var input = document.getElementById('catNew');
     if (input) input.value = '';
-    var msg = document.getElementById('catNewMsg');
+    var msg = document.getElementById('catManageMsg');
     if (msg) msg.style.display = 'none';
+    resetCatEmpty();
+    loadCatDict();
+    catManageTab('create');
     modal.style.display = 'flex';
     setTimeout(function () { if (input) input.focus(); }, 30);
   };
@@ -2293,63 +4008,315 @@
   window.catAdd = function () {
     var el = document.getElementById('catNew');
     var name = (el.value || '').trim();
-    if (!name) { show('catNewMsg', '请输入名称'); return; }
-    var sel = document.getElementById('catNewKind');
-    var kind = sel && sel.value ? sel.value : catKind();
-    api('/api/admin/categories/' + kind, 'POST', { name: name }).then(function (r) {
-      if (!r.ok) { show('catNewMsg', r.data.message || '创建失败'); return; }
-      closeModal('catNewModal');
+    if (!name) { show('catManageMsg', '请输入名称'); return; }
+    api('/api/admin/categories/' + catManageKind(), 'POST', { name: name }).then(function (r) {
+      if (!r.ok) { show('catManageMsg', r.data.message || '创建失败'); return; }
+      closeModal('catManageModal');
       reloadSoon('已创建');
     });
   };
-  window.catRename = function (btn) {
-    var name = btn.closest('.category-item').getAttribute('data-name');
-    ask('重命名', '将「' + name + '」重命名，已使用该选项的链接会同步更新。', 'rename', name, function (nn) {
-      nn = (nn || '').trim();
-      if (!nn || nn === name) return;
-      api('/api/admin/categories/' + catKind(), 'PUT', { oldName: name, newName: nn }).then(function (r) {
-        if (r.ok) reloadSoon('已重命名');
-        else show('catMsg', r.data.message || '重命名失败');
-      });
+  window.catManageRename = function () {
+    var from = (document.getElementById('catRenameFrom') || {}).value || '';
+    var to = ((document.getElementById('catRenameTo') || {}).value || '').trim();
+    if (!from) { show('catManageMsg', '请先选择要重命名的项'); return; }
+    if (!to) { show('catManageMsg', '请输入新名称'); return; }
+    if (to === from) { show('catManageMsg', '新名称与原名称相同'); return; }
+    api('/api/admin/categories/' + catManageKind(), 'PUT', { oldName: from, newName: to }).then(function (r) {
+      if (r.ok) { closeModal('catManageModal'); reloadSoon('已重命名'); }
+      else show('catManageMsg', r.data.message || '重命名失败');
     });
   };
-  window.catDel = function (btn) {
-    var name = btn.closest('.category-item').getAttribute('data-name');
-    var kind = catKind();
+  window.catManageDelete = function () {
+    var name = (document.getElementById('catDeleteName') || {}).value || '';
+    if (!name) { show('catManageMsg', '请先选择要删除的项'); return; }
+    var kind = catManageKind();
     function del(force) {
       var url = '/api/admin/categories/' + kind + '?name=' + encodeURIComponent(name) + (force ? '&force=1' : '');
       api(url, 'DELETE').then(function (r) {
-        if (r.ok) { reloadSoon(force ? '已删除标签并解除关联' : '已删除'); return; }
+        if (r.ok) { closeModal('catManageModal'); reloadSoon(force ? '已删除标签并解除关联' : '已删除'); return; }
         // Tag still in use: server replies 409 + inUse; after a second confirmation, delete again with force
         if (r.status === 409 && r.data && r.data.inUse) {
-          ask('标签仍在使用',
-            '「' + name + '」仍被 ' + r.data.inUse + ' 条链接使用。' +
-            '继续删除会把这些链接上的该标签一并移除，且不可撤销。确定继续？',
-            'delete', '', function () { del(true); });
+          ask('标签仍在使用', '「' + name + '」仍被 ' + r.data.inUse + ' 条链接使用。继续删除会解除已发布链接上的该标签关联，且不可撤销；待审核投稿中的标签快照不受影响，通过后会重新生成该标签。确定继续？', 'delete', '', function () { del(true); });
           return;
         }
-        show('catMsg', r.data.message || '删除失败');
+        show('catManageMsg', r.data.message || '删除失败');
       });
     }
-    // Deleting group / platform / link type only removes dropdown candidates; link values are untouched. Tags affect associations, so the warning must be explicit
     var tip = kind === 'tag'
       ? '确定删除标签「' + name + '」？若仍被链接使用会再确认一次。'
       : '确定删除「' + name + '」？仍被链接使用的选项会被拒绝删除。';
     ask('删除选项', tip, 'delete', '', function () { del(false); });
   };
+  window.catMerge = function () {
+    var to = (document.getElementById('catMergeTo') || {}).value || '';
+    var sources = [];
+    var rows = catMergeSourceRows();
+    for (var i = 0; i < rows.length; i++) {
+      var v = rows[i].value || '';
+      if (v && sources.indexOf(v) < 0) sources.push(v);
+    }
+    if (!to || !sources.length) { show('catManageMsg', '请先选择保留项和至少一组源'); return; }
+    if (sources.indexOf(to) >= 0) { show('catManageMsg', '被合并项和保留项不能相同'); return; }
+    ask('合并选项', '将「' + sources.join('」「') + '」的链接关联全部迁移到「' + to + '」，然后删除这些源项。确定继续？', 'confirm', '', function () {
+      api('/api/admin/categories/' + catManageKind() + '/merge', 'POST', { to: to, sources: sources }).then(function (r) {
+        if (r.ok) { closeModal('catManageModal'); reloadSoon('已合并 ' + sources.length + ' 项：' + (r.data.moved || 0) + ' 条链接已迁移到 ' + to); }
+        else show('catManageMsg', r.data.message || '合并失败');
+      });
+    });
+  };
+  window.catMergeCase = function () {
+    ask('合并大小写重复项', '把当前分类下仅大小写不同的重复项自动合并，保留首字母大写者，关联链接一并迁移。确定继续？', 'confirm', '', function () {
+      api('/api/admin/categories/' + catManageKind() + '/merge-case-duplicates', 'POST', {}).then(function (r) {
+        if (r.ok) {
+          var g = r.data.mergedGroups || 0, m = r.data.moved || 0;
+          closeModal('catManageModal');
+          reloadSoon(g ? '已合并 ' + g + ' 组大小写重复项，迁移 ' + m + ' 条链接' : '没有大小写重复项');
+        }
+        else show('catManageMsg', r.data.message || '合并失败');
+      });
+    });
+  };
+  // ---------- Empty-item scan (0 undeleted links reference the item) ----------
+  function catEmptyKindLabel(kind) {
+    var sel = document.getElementById('catManageKind');
+    if (sel) {
+      for (var i = 0; i < sel.options.length; i++) {
+        if (sel.options[i].value === kind) return sel.options[i].textContent.trim();
+      }
+    }
+    return { group: '分组', platform: '平台', tag: '标签', type: '链接形式' }[kind] || '分组';
+  }
+  function resetCatEmpty() {
+    catEmptyState = newCatEmptyState(catEmptyState.seq + 1);
+    renderCatEmpty();
+  }
+  function clearCatEmptyBusy() {
+    catEmptyState.busy = false;
+    catEmptyState.busyKind = '';
+  }
+  function markCatEmptyDeleted() {
+    catEmptyDirty = true;
+    catDictCache = null;
+    loadCatDict();
+  }
+  function updateCatEmptySummary() {
+    var st = catEmptyState;
+    var summary = document.getElementById('catEmptySummary');
+    if (summary) {
+      if (st.busy && st.busyKind === 'scan') {
+        summary.textContent = '正在检测' + st.label + '空项…';
+      } else if (st.busy && st.busyKind === 'delete') {
+        summary.textContent = '正在删除空' + st.label + '…';
+      } else if (st.scanned) {
+        summary.textContent = (st.notice ? st.notice + ' ' : '') +
+          st.label + '共 ' + st.total + ' 项，空项 ' + st.empty.length + ' 项，已选 ' + st.selected.length + ' 项。' +
+          (st.empty.length ? '勾选后可批量删除，也可一键删除全部空项。' : '没有空项。') +
+          (st.empty.length > 1000 ? '列表仅显示前 1000 项，全选与删除全部仍覆盖全部空项。' : '');
+      } else {
+        summary.textContent = st.notice || '尚未检测。切换上方分类后，检测对应分类的空项。';
+      }
+    }
+    var scanBtn = document.getElementById('catEmptyScanBtn');
+    if (scanBtn) {
+      scanBtn.disabled = st.busy;
+      scanBtn.textContent = st.busy && st.busyKind === 'scan' ? '检测中…' : (st.scanned ? '重新检测' : '开始检测');
+    }
+    var allSelected = st.empty.length > 0 && st.selected.length === st.empty.length;
+    var selectAllBtn = document.getElementById('catEmptySelectAllBtn');
+    if (selectAllBtn) {
+      selectAllBtn.disabled = st.busy || !st.empty.length;
+      selectAllBtn.textContent = allSelected ? '取消全选' : '全选';
+    }
+    var delSelBtn = document.getElementById('catEmptyDeleteSelectedBtn');
+    if (delSelBtn) {
+      delSelBtn.disabled = st.busy || !st.selected.length;
+      delSelBtn.textContent = st.selected.length ? '删除选中（' + st.selected.length + '）' : '删除选中';
+    }
+    var delAllBtn = document.getElementById('catEmptyDeleteAllBtn');
+    if (delAllBtn) {
+      delAllBtn.disabled = st.busy || !st.empty.length;
+      delAllBtn.textContent = st.empty.length ? '删除全部空项（' + st.empty.length + '）' : '删除全部空项';
+    }
+    // The kind selector is locked while a scan/delete is in flight so a
+    // response can never land on the wrong kind.
+    var kindSel = document.getElementById('catManageKind');
+    if (kindSel) kindSel.disabled = st.busy;
+  }
+  function renderCatEmpty() {
+    var st = catEmptyState;
+    var list = document.getElementById('catEmptyList');
+    if (list) {
+      list.innerHTML = '';
+      list.style.display = st.scanned && st.empty.length ? '' : 'none';
+      var selectedSet = Object.create(null);
+      for (var j = 0; j < st.selected.length; j++) selectedSet[st.selected[j]] = true;
+      var frag = document.createDocumentFragment();
+      var renderCount = Math.min(st.empty.length, 1000);
+      for (var i = 0; i < renderCount; i++) {
+        (function (name) {
+          var row = document.createElement('label');
+          row.className = 'cat-empty-item';
+          row.title = name;
+          var box = document.createElement('input');
+          box.type = 'checkbox';
+          box.className = 'cat-empty-check';
+          box.value = name;
+          box.checked = !!selectedSet[name];
+          box.disabled = st.busy;
+          box.addEventListener('change', function () {
+            var at = catEmptyState.selected.indexOf(name);
+            if (box.checked && at < 0) catEmptyState.selected.push(name);
+            if (!box.checked && at >= 0) catEmptyState.selected.splice(at, 1);
+            updateCatEmptySummary();
+          });
+          var text = document.createElement('span');
+          text.textContent = name;
+          row.appendChild(box);
+          row.appendChild(text);
+          frag.appendChild(row);
+        })(st.empty[i]);
+      }
+      list.appendChild(frag);
+    }
+    updateCatEmptySummary();
+  }
+  function catEmptyScan(keepNotice) {
+    var st = catEmptyState;
+    if (st.busy) return;
+    var kind = catManageKind();
+    var seq = ++st.seq;
+    st.kind = kind;
+    st.label = catEmptyKindLabel(kind);
+    st.total = 0;
+    st.empty = [];
+    st.selected = [];
+    st.scanned = false;
+    st.busy = true;
+    st.busyKind = 'scan';
+    if (!keepNotice) st.notice = '';
+    var msg = document.getElementById('catManageMsg');
+    if (msg) msg.style.display = 'none';
+    renderCatEmpty();
+    api('/api/admin/categories/' + kind + '/empty', 'GET').then(function (r) {
+      if (seq !== catEmptyState.seq || kind !== catManageKind()) return;
+      clearCatEmptyBusy();
+      if (!r.ok) {
+        catEmptyState.notice = (catEmptyState.notice ? catEmptyState.notice + ' ' : '') + '检测失败，请重试。';
+        show('catManageMsg', (r.data && r.data.message) || '空检测失败');
+        renderCatEmpty();
+        return;
+      }
+      catEmptyState.label = r.data.label || catEmptyState.label;
+      catEmptyState.total = r.data.total || 0;
+      catEmptyState.empty = r.data.empty || [];
+      catEmptyState.selected = [];
+      catEmptyState.scanned = true;
+      renderCatEmpty();
+    }).catch(function () {
+      if (seq !== catEmptyState.seq) return;
+      clearCatEmptyBusy();
+      renderCatEmpty();
+    });
+  }
+  window.catEmptyScan = function () { catEmptyScan(false); };
+  window.catEmptySelectAll = function () {
+    var st = catEmptyState;
+    if (st.busy || !st.empty.length) return;
+    st.selected = st.selected.length === st.empty.length ? [] : st.empty.slice();
+    var all = st.selected.length > 0;
+    var boxes = document.querySelectorAll('.cat-empty-check');
+    for (var i = 0; i < boxes.length; i++) boxes[i].checked = all;
+    updateCatEmptySummary();
+  };
+  // Chunked category batch-delete shared by the empty-scan cleanup and
+  // the left-list batch delete: the server caps one request at 1000 names.
+  // Resolves {deleted, skipped}; rejects with an Error carrying the
+  // already-deleted/skipped names so callers can report partial progress.
+  function postCategoryBatchDelete(kind, names) {
+    var deleted = [];
+    var skipped = [];
+    var at = 0;
+    function fail(message) {
+      var e = new Error(message);
+      e.deleted = deleted;
+      e.skipped = skipped;
+      throw e;
+    }
+    function next() {
+      if (at >= names.length) return Promise.resolve({ deleted: deleted, skipped: skipped });
+      var chunk = names.slice(at, at + 1000);
+      at += chunk.length;
+      return api('/api/admin/categories/' + kind + '/batch-delete', 'POST', { names: chunk }).then(function (r) {
+        if (!r.ok) fail((r.data && r.data.message) || '删除失败');
+        deleted = deleted.concat(r.data.deleted || []);
+        skipped = skipped.concat(r.data.skipped || []);
+        return next();
+      }).catch(function (e) {
+        if (e && e.deleted) throw e;
+        fail('网络异常，未能连上服务端');
+      });
+    }
+    return next();
+  }
+  function deleteCatEmpty(names) {
+    var st = catEmptyState;
+    if (st.busy || !st.scanned || st.kind !== catManageKind()) return;
+    // Only names from the current scan can be deleted from here.
+    var emptySet = Object.create(null);
+    for (var i = 0; i < st.empty.length; i++) emptySet[st.empty[i]] = true;
+    names = names.filter(function (name) { return !!emptySet[name]; });
+    if (!names.length) return;
+    var kind = st.kind;
+    var label = st.label;
+    var preview = names.slice(0, 6).join('、') + (names.length > 6 ? ' 等 ' + names.length + ' 项' : '');
+    ask('删除空' + label,
+      '将删除 ' + names.length + ' 个空' + label + '：' + preview +
+      '。删除前服务器会再次核对，仍被未删除链接引用的项会被跳过。此操作不可撤销。确定继续？',
+      'delete', '', function () {
+        if (catEmptyState.busy || catEmptyState.kind !== kind || kind !== catManageKind()) return;
+        var seq = ++catEmptyState.seq;
+        catEmptyState.busy = true;
+        catEmptyState.busyKind = 'delete';
+        catEmptyState.notice = '';
+        renderCatEmpty();
+        postCategoryBatchDelete(kind, names).then(function (res) {
+          if (seq !== catEmptyState.seq) return;
+          clearCatEmptyBusy();
+          if (res.deleted.length) markCatEmptyDeleted();
+          catEmptyState.notice = '已删除 ' + res.deleted.length + ' 项' +
+            (res.skipped.length ? '，跳过 ' + res.skipped.length + ' 项（已变为在用或不存在）' : '') + '。';
+          // Rescan so skipped-but-now-used items leave the list and the
+          // totals reflect the dictionary as it stands.
+          catEmptyScan(true);
+        }).catch(function (e) {
+          if (seq !== catEmptyState.seq) return;
+          clearCatEmptyBusy();
+          var deletedCount = (e.deleted || []).length;
+          if (deletedCount) markCatEmptyDeleted();
+          catEmptyState.scanned = false;
+          catEmptyState.empty = [];
+          catEmptyState.selected = [];
+          catEmptyState.notice = '已删除 ' + deletedCount + ' 项后失败：' + e.message + '。请重新检测。';
+          show('catManageMsg', e.message);
+          renderCatEmpty();
+        });
+      });
+  }
+  window.catEmptyDeleteSelected = function () { deleteCatEmpty(catEmptyState.selected.slice()); };
+  window.catEmptyDeleteAll = function () { deleteCatEmpty(catEmptyState.empty.slice()); };
   window.catBatchDelete = function () {
     var names = catSelected();
     if (!names.length) return;
-    ask('批量删除分类', '将删除选中的 ' + names.length + ' 项。仍被链接使用的会被跳过。', 'delete', '', function () {
-      api('/api/admin/categories/' + catKind() + '/batch-delete', 'POST', { names: names }).then(function (r) {
-        // The server returns name arrays (deleted / skipped), not counts:
-        // joining the array directly would render as "Deleted music,movies items"
-        if (r.ok) {
-          var skipped = (r.data.skipped || []).length;
-          reloadSoon('已删除 ' + ((r.data.deleted || []).length) + ' 项' +
-            (skipped ? '，跳过 ' + skipped + ' 项（仍在用或已不存在）' : ''));
+    ask('批量删除分类', '将删除选中的 ' + names.length + ' 项。仍被未删除链接使用的会被跳过。', 'delete', '', function () {
+      postCategoryBatchDelete(catKind(), names).then(function (res) {
+        reloadSoon('已删除 ' + res.deleted.length + ' 项' +
+          (res.skipped.length ? '，跳过 ' + res.skipped.length + ' 项（仍在用或已不存在）' : ''));
+      }).catch(function (e) {
+        if ((e.deleted || []).length) {
+          reloadSoon('已删除 ' + e.deleted.length + ' 项后失败：' + e.message);
+        } else {
+          show('catMsg', e.message || '批量删除失败');
         }
-        else show('catMsg', r.data.message || '批量删除失败');
       });
     });
   };
@@ -2363,19 +4330,359 @@
   };
   refreshCatSel();
 
+  // ---------- Right link panel: search + filter ----------
+  // Search narrows the current term/filter result server-side (keyword over
+  // name/URL, paginated); the filter popover mirrors the publish toolbar's
+  // (toggle, close on outside click / Esc, badge shows the active count).
+  window.applyCatLinkSearch = function () {
+    var q = ((document.getElementById('catLinkQ') || {}).value || '').trim();
+    var p = new URLSearchParams(location.search);
+    if (q) p.set('q', q); else p.delete('q');
+    p.set('lp', '1');
+    location.href = location.pathname + '?' + p.toString();
+  };
+  function catLinkFilterVal(id) {
+    var el = document.getElementById(id);
+    return el ? el.value : '';
+  }
+  window.applyCatLinkFilter = function () {
+    var p = new URLSearchParams(location.search);
+    function setParam(k, v) { if (v) p.set(k, v); else p.delete(k); }
+    setParam('group', catLinkFilterVal('catFGroup'));
+    setParam('tag', catLinkFilterVal('catFTag'));
+    setParam('platform', catLinkFilterVal('catFPlatform'));
+    setParam('linkType', catLinkFilterVal('catFType'));
+    setParam('importSource', catLinkFilterVal('catFSrc'));
+    setParam('checkStatus', catLinkFilterVal('catFCheck'));
+    p.set('lp', '1');
+    location.href = location.pathname + '?' + p.toString();
+  };
+  function closeCatLinkFilterPanel() {
+    var panel = document.getElementById('catLinkFilterPanel');
+    var btn = document.getElementById('catLinkFilterBtn');
+    if (!panel || !btn) return;
+    panel.classList.remove('open');
+    btn.setAttribute('aria-expanded', 'false');
+  }
+  window.toggleCatLinkFilterPanel = function (e) {
+    if (e && e.stopPropagation) e.stopPropagation();
+    var panel = document.getElementById('catLinkFilterPanel');
+    var btn = document.getElementById('catLinkFilterBtn');
+    if (!panel || !btn) return;
+    var show = !panel.classList.contains('open');
+    panel.classList.toggle('open', show);
+    btn.setAttribute('aria-expanded', show ? 'true' : 'false');
+  };
+  function updateCatLinkFilterCount() {
+    var panel = document.getElementById('catLinkFilterPanel');
+    var badge = document.getElementById('catLinkFilterCount');
+    if (!panel || !badge) return;
+    var n = 0;
+    var sels = panel.querySelectorAll('select');
+    for (var i = 0; i < sels.length; i++) { if (sels[i].value) n++; }
+    badge.textContent = n ? ' · ' + n : '';
+    badge.hidden = !n;
+  }
+  document.addEventListener('click', function (e) {
+    var wrap = document.querySelector('.catlinks-filter-wrap');
+    if (wrap && !wrap.contains(e.target)) closeCatLinkFilterPanel();
+  });
+  updateCatLinkFilterCount();
+
   // ---------- Users ----------
+  // The table carries the current login (data-me) and the account-page URL
+  // (data-account-url) so re-rendered rows can mark the self row and link
+  // "enable MFA" without a global.
+  var userTable = document.querySelector('.users-panel table.grid');
+  var meUser = userTable ? (userTable.getAttribute('data-me') || '') : '';
+  var accountUrl = userTable ? (userTable.getAttribute('data-account-url') || '') : '';
+  function userCreatedLabel(iso) {
+    // ISO "2026-11-21T08:30:00.000Z" -> "2026-11-21 08:30" (UTC, same as the
+    // server-side datetime template func).
+    if (!iso || iso.length < 16) return iso || '';
+    return iso.slice(0, 10) + ' ' + iso.slice(11, 16);
+  }
+  function userRow(u) {
+    var tr = document.createElement('tr');
+    tr.setAttribute('data-username', u.username || '');
+    var tdName = document.createElement('td');
+    tdName.textContent = u.username || '';
+    if (u.username === meUser) {
+      var me = document.createElement('span');
+      me.className = 'badge check-ok';
+      me.textContent = '当前登录';
+      tdName.appendChild(document.createTextNode(' '));
+      tdName.appendChild(me);
+    }
+    tr.appendChild(tdName);
+    var tdRole = document.createElement('td');
+    if (u.username === meUser) {
+      var role = document.createElement('span');
+      role.className = 'badge ' + (u.role === 'SuperAdmin' ? 'ai' : 'manual');
+      role.textContent = u.role || '';
+      tdRole.appendChild(role);
+    } else {
+      // Phase 4-5 item 10: a super admin changes another account's role here;
+      // the select reverts on cancel or failure (changeUserRole owns that).
+      var sel = document.createElement('select');
+      sel.className = 'role-sel';
+      sel.setAttribute('data-role', u.role || 'Admin');
+      [['SuperAdmin', 'SuperAdmin'], ['Admin', 'Admin']].forEach(function (opt) {
+        var o = document.createElement('option');
+        o.value = opt[0];
+        o.textContent = opt[1];
+        if (u.role === opt[0]) o.selected = true;
+        sel.appendChild(o);
+      });
+      sel.addEventListener('change', function () { changeUserRole(u.id, u.username, sel); });
+      tdRole.appendChild(sel);
+    }
+    tr.appendChild(tdRole);
+    var tdStatus = document.createElement('td');
+    if (u.disabled) {
+      var dis = document.createElement('span');
+      dis.className = 'badge manual';
+      dis.textContent = '已禁用';
+      tdStatus.appendChild(dis);
+    } else {
+      tdStatus.textContent = '正常';
+    }
+    tr.appendChild(tdStatus);
+    var tdMfa = document.createElement('td');
+    var mfa = document.createElement('span');
+    if (u.mfaEnabled) {
+      mfa.className = 'badge ai';
+      mfa.textContent = '已开启';
+    } else {
+      mfa.className = 'badge check-none';
+      mfa.textContent = '未开启';
+    }
+    tdMfa.appendChild(mfa);
+    if (!u.mfaEnabled && u.username === meUser && accountUrl) {
+      var go = document.createElement('a');
+      go.href = accountUrl;
+      go.textContent = '去开启';
+      tdMfa.appendChild(document.createTextNode(' '));
+      tdMfa.appendChild(go);
+    }
+    tr.appendChild(tdMfa);
+    var tdCreated = document.createElement('td');
+    tdCreated.textContent = userCreatedLabel(u.createdAt);
+    tr.appendChild(tdCreated);
+    var tdOps = document.createElement('td');
+    if (u.username === meUser) {
+      var self = document.createElement('span');
+      self.className = 'hint';
+      self.textContent = '当前账号';
+      tdOps.appendChild(self);
+    } else {
+      var ops = document.createElement('span');
+      ops.className = 'row-actions';
+      var reset = document.createElement('button');
+      reset.textContent = '重置密码';
+      reset.addEventListener('click', function () { openResetPwd(u.id, u.username); });
+      var del = document.createElement('button');
+      del.className = 'danger';
+      del.textContent = '删除';
+      del.addEventListener('click', function () { delUser(u.id, u.username); });
+      ops.appendChild(reset);
+      ops.appendChild(del);
+      var disBtn = document.createElement('button');
+      disBtn.textContent = u.disabled ? '启用' : '禁用';
+      disBtn.addEventListener('click', function () { setUserDisabled(u.id, u.username, !u.disabled); });
+      ops.appendChild(disBtn);
+      // Phase 4-5 item 12: emergency MFA reset for an Admin who lost their
+      // authenticator; SuperAdmin targets are refused server-side, so no
+      // button is rendered for them.
+      if (u.mfaEnabled && u.role !== 'SuperAdmin') {
+        var mfaOff = document.createElement('button');
+        mfaOff.textContent = '关闭 MFA';
+        mfaOff.addEventListener('click', function () { disableUserMfa(u.id, u.username); });
+        ops.appendChild(mfaOff);
+      }
+      tdOps.appendChild(ops);
+    }
+    tr.appendChild(tdOps);
+    return tr;
+  }
+  function renderUsers(list) {
+    var body = document.getElementById('userRows');
+    if (!body) return;
+    body.innerHTML = '';
+    var count = document.getElementById('userCount');
+    if (count) count.textContent = '共 ' + list.length + ' 位管理员';
+    if (!list.length) {
+      var tr = document.createElement('tr');
+      var td = document.createElement('td');
+      td.colSpan = 6;
+      td.className = 'hint';
+      td.textContent = '暂无管理员账号';
+      tr.appendChild(td);
+      body.appendChild(tr);
+    } else {
+      list.forEach(function (u) { body.appendChild(userRow(u)); });
+    }
+    filterUsers();
+  }
+  function loadUsers() {
+    api('/api/auth/users', 'GET').then(function (r) {
+      if (r.ok) renderUsers(Array.isArray(r.data) ? r.data : []);
+      else flash(r.data.message || '刷新用户列表失败', true);
+    });
+  }
+  window.filterUsers = function () {
+    var body = document.getElementById('userRows');
+    var input = document.getElementById('userSearch');
+    if (!body || !input) return;
+    var q = (input.value || '').trim().toLowerCase();
+    var visible = 0;
+    var rows = body.querySelectorAll('tr[data-username]');
+    for (var i = 0; i < rows.length; i++) {
+      var hit = !q || (rows[i].getAttribute('data-username') || '').toLowerCase().indexOf(q) >= 0;
+      rows[i].style.display = hit ? '' : 'none';
+      if (hit) visible++;
+    }
+    var empty = document.getElementById('userNoMatch');
+    if (!visible && rows.length) {
+      if (!empty) {
+        empty = document.createElement('tr');
+        empty.id = 'userNoMatch';
+        var td = document.createElement('td');
+        td.colSpan = 6;
+        td.className = 'hint';
+        td.textContent = '没有匹配的用户';
+        empty.appendChild(td);
+        body.appendChild(empty);
+      }
+      empty.style.display = '';
+    } else if (empty) {
+      empty.style.display = 'none';
+    }
+  };
   window.createUser = function () {
     var u = (document.getElementById('newUser').value || '').trim();
     var p = (document.getElementById('newPwd').value || '');
     if (!u || !p) { flash('用户名与密码都要填', true); return; }
+    // Same rule as the server (trimmed length in runes >= 8): catch a short
+    // password here instead of failing the round trip.
+    if (Array.from(p.trim()).length < 8) { flash('密码至少 8 位', true); return; }
     api('/api/auth/users', 'POST', { username: u, password: p }).then(function (r) {
-      if (r.ok) reloadSoon('已创建');
-      else flash(r.data.message || '创建失败', true);
+      if (r.ok) {
+        document.getElementById('newUser').value = '';
+        document.getElementById('newPwd').value = '';
+        flash('已创建 ' + u);
+        loadUsers();
+      } else flash(r.data.message || '创建失败', true);
+    });
+  };
+  var resetUserId = 0;
+  window.openResetPwd = function (id, username) {
+    resetUserId = id;
+    document.getElementById('userPwdTitle').textContent = '重置密码 · ' + username;
+    document.getElementById('userPwdName').textContent = username;
+    document.getElementById('userPwdNew').value = '';
+    var msg = document.getElementById('userPwdMsg');
+    msg.style.display = 'none';
+    document.getElementById('userPwdModal').style.display = '';
+    document.getElementById('userPwdNew').focus();
+  };
+  window.doResetUserPwd = function () {
+    var p = (document.getElementById('userPwdNew').value || '');
+    if (Array.from(p.trim()).length < 8) { show('userPwdMsg', '密码至少 8 位'); return; }
+    if (userOpBusy) return;
+    userOpBusy = true;
+    api('/api/auth/users/' + resetUserId + '/reset-password', 'POST', { password: p }).then(function (r) {
+      userOpBusy = false;
+      if (r.ok) {
+        closeModal('userPwdModal');
+        flash(r.data.message || '密码已重置');
+        loadUsers();
+      } else show('userPwdMsg', r.data.message || '重置失败');
+    }).catch(function () { userOpBusy = false; });
+  };
+  // D3: delete confirmations use the custom ask() modal like every other
+  // irreversible action; the native confirm() is not used here (no
+  // modal-stacking reason to keep it). D5: this call also moves to subApi.
+  window.delUser = function (id, username) {
+    if (userOpBusy) return;
+    ask('删除管理员', '确定删除管理员 ' + username + ' 吗？该账号将立即无法登录，此操作不可恢复。', 'delete', '', function () {
+      userOpBusy = true;
+      subApi('/api/auth/users/' + id, 'DELETE')
+        .then(function (d) { userOpBusy = false; flash(d.message || '已删除'); loadUsers(); })
+        .catch(function (e) { userOpBusy = false; flash(e.message || '删除失败', true); });
+    });
+  };
+  // Phase 4-5 item 10: role change. The select reverts to its previous value
+  // when the dialog is dismissed or the request fails, so the row never
+  // shows a role the server refused (e.g. demoting the last SuperAdmin).
+  // userOpBusy is the in-flight guard for the five user-admin ops (role,
+  // disable/enable, MFA-off, delete, reset password): a second click while
+  // a request is running is dropped instead of firing a duplicate POST
+  // (the server would 400/404 it, but the flash would confuse).
+  var userOpBusy = false;
+  window.changeUserRole = function (id, username, sel) {
+    var role = sel.value;
+    var prev = sel.getAttribute('data-role') || 'Admin';
+    if (role === prev) return;
+    if (userOpBusy) { sel.value = prev; return; }
+    var verb = role === 'SuperAdmin' ? '提升为超级管理员' : '降级为普通管理员';
+    ask('更改角色', '确定把 ' + username + verb + ' 吗？该账号需重新登录，新角色立即生效。', 'confirm', '', function () {
+      userOpBusy = true;
+      api('/api/auth/users/' + id + '/role', 'POST', { role: role }).then(function (r) {
+        userOpBusy = false;
+        if (r.ok) { flash(r.data.message || '角色已更改'); loadUsers(); }
+        else { flash(r.data.message || '更改失败', true); sel.value = prev; }
+      }).catch(function () { userOpBusy = false; });
+    }, function () { sel.value = prev; });
+  };
+  // Phase 4-5 item 11: suspend / resume. Disabling cuts the account off
+  // immediately; enabling is restorative and needs no confirmation.
+  window.setUserDisabled = function (id, username, disabled) {
+    if (userOpBusy) return;
+    if (!disabled) {
+      userOpBusy = true;
+      api('/api/auth/users/' + id + '/disabled', 'POST', { disabled: false }).then(function (r) {
+        userOpBusy = false;
+        if (r.ok) { flash(r.data.message || '已启用'); loadUsers(); }
+        else flash(r.data.message || '启用失败', true);
+      }).catch(function () { userOpBusy = false; });
+      return;
+    }
+    ask('禁用账号', '确定禁用 ' + username + ' 吗？该账号将立即无法登录，所有已登录会话立即失效。', 'delete', '', function () {
+      userOpBusy = true;
+      api('/api/auth/users/' + id + '/disabled', 'POST', { disabled: true }).then(function (r) {
+        userOpBusy = false;
+        if (r.ok) { flash(r.data.message || '已禁用'); loadUsers(); }
+        else flash(r.data.message || '禁用失败', true);
+      }).catch(function () { userOpBusy = false; });
+    });
+  };
+  // Phase 4-5 item 12: emergency MFA reset for an Admin who lost their
+  // authenticator. The account must re-enroll from its own account settings.
+  window.disableUserMfa = function (id, username) {
+    if (userOpBusy) return;
+    ask('关闭 MFA', '确定关闭 ' + username + ' 的 MFA 吗？关闭后该账号登录时不再要求动态码，需重新登录，并由本人在「系统设置」中重新绑定。', 'delete', '', function () {
+      userOpBusy = true;
+      api('/api/auth/users/' + id + '/mfa-disable', 'POST', {}).then(function (r) {
+        userOpBusy = false;
+        if (r.ok) { flash(r.data.message || 'MFA 已关闭'); loadUsers(); }
+        else flash(r.data.message || '关闭失败', true);
+      }).catch(function () { userOpBusy = false; });
     });
   };
 
   // ---------- LLM ----------
-  var pfModels = [], pfActive = '';
+  var pfModels = [], pfActive = '', pfHasKey = false;
+  // API Key is masked by default (revealSecrets flips the input to password on
+  // open); the toggle lets the admin verify what they just typed, and only
+  // affects this one input. closeModal clears the value via hideSecrets.
+  window.togglePfKey = function () {
+    var input = document.getElementById('pfKey');
+    var btn = document.getElementById('pfKeyToggle');
+    if (!input || !btn) return;
+    if (input.type === 'password') { input.type = 'text'; btn.textContent = '隐藏'; }
+    else { input.type = 'password'; btn.textContent = '显示'; }
+  };
   function renderChips() {
     var box = document.getElementById('pfModelChips');
     if (!box) return;
@@ -2434,6 +4741,8 @@
     document.getElementById('pfName').value = isEdit ? (btn.getAttribute('data-name') || '') : '';
     document.getElementById('pfKey').value = '';
     document.getElementById('pfKey').placeholder = isEdit && btn.getAttribute('data-haskey') === '1' ? '********' : 'sk-...';
+    pfHasKey = isEdit && btn.getAttribute('data-haskey') === '1';
+    document.getElementById('pfKeyToggle').textContent = '显示';
     document.getElementById('pfProtocol').value = isEdit ? (btn.getAttribute('data-protocol') || 'openai') : 'openai';
     document.getElementById('pfEndpoint').value = isEdit ? (btn.getAttribute('data-endpoint') || '') : '';
     document.getElementById('pfKeyHint').style.display = isEdit && btn.getAttribute('data-haskey') === '1' ? '' : 'none';
@@ -2448,6 +4757,7 @@
     var retryOn = isEdit ? (btn.getAttribute('data-retryon') || '').split(',').filter(Boolean) : [];
     var boxes = document.querySelectorAll('.pf-retry');
     for (var i = 0; i < boxes.length; i++) boxes[i].checked = retryOn.indexOf(boxes[i].value) >= 0;
+    if (!isEdit) setRetryDefaults();
     document.getElementById('pfDefault').checked = !!(isEdit && btn.getAttribute('data-default') === '1');
     document.getElementById('pfPreset').value = '';
     pfFetched = [];
@@ -2520,6 +4830,22 @@
       isDefault: document.getElementById('pfDefault').checked
     };
     if (!payload.name) { show('pfMsg', '名称不能为空'); return; }
+    // An incomplete config is still a valid draft, but saving one (especially
+    // as default) silently breaks recognition/refill, so name what's missing
+    // and confirm instead of failing only after the save.
+    var missing = [];
+    if (!payload.apiEndpoint) missing.push('接口地址');
+    if (!payload.apiKey && !pfHasKey) missing.push('API Key');
+    if (!payload.models.length) missing.push('模型');
+    if (missing.length) {
+      ask('保存未完成配置', '当前配置缺少：' + missing.join('、') + '。保存后将标记为「未完成」' +
+        (payload.isDefault ? '，且作为默认提供商时链接识别与批量补料将无法使用。' : '，识别与补料暂不可用。') + '仍要保存吗？',
+        '', '', function () { doSaveProvider(payload); });
+      return;
+    }
+    doSaveProvider(payload);
+  };
+  function doSaveProvider(payload) {
     var btn = document.getElementById('pfSaveBtn');
     btn.disabled = true; btn.textContent = '保存中…';
     api('/api/admin/llm/configs', 'POST', payload).then(function (r) {
@@ -2527,7 +4853,7 @@
       if (r.ok) { closeModal('providerModal'); reloadSoon('已保存'); }
       else show('pfMsg', r.data.message || '保存失败');
     }).catch(function () { btn.disabled = false; btn.textContent = '保存'; });
-  };
+  }
   window.fetchModels = function () {
     var btn = document.getElementById('pfFetchBtn');
     btn.disabled = true; var t0 = btn.textContent; btn.textContent = '获取中…';
@@ -2564,16 +4890,31 @@
       el.style.display = '';
       el.textContent = (ok ? '✓ ' : '✗ ') + ((r.data && r.data.message) || '') +
         (ok && r.data.latencyMs ? ' · ' + r.data.latencyMs + ' ms' : '');
-    }).catch(function () { btn.disabled = false; btn.textContent = t0; });
-  };
-  window.testProvider = function (id) {
-    api('/api/admin/llm/test', 'POST', { id: id }).then(function (r) {
-      var el = document.getElementById('llmMsg');
-      var ok = r.ok && r.data && r.data.ok;
-      el.className = 'msg' + (ok ? '' : ' err');
+    }).catch(function () {
+      btn.disabled = false; btn.textContent = t0;
+      var el = document.getElementById('pfTestMsg');
+      el.className = 'msg err';
       el.style.display = '';
-      el.textContent = (ok ? '✓ ' : '✗ ') + ((r.data && r.data.message) || '') +
+      el.textContent = '✗ 检测失败：网络异常，请重试';
+    });
+  };
+  // Card-level test: result goes to the tested card's own status line (not the
+  // shared #llmMsg at the panel bottom), and the button is disabled while the
+  // probe runs so double clicks can't fire duplicate probes.
+  window.testProvider = function (id, btn) {
+    var el = document.getElementById('providerTest-' + id);
+    if (btn) { btn.disabled = true; btn.textContent = '检测中…'; }
+    if (el) { el.className = 'msg provider-test'; el.style.display = ''; el.textContent = '检测中…'; }
+    api('/api/admin/llm/test', 'POST', { id: id }).then(function (r) {
+      if (btn) { btn.disabled = false; btn.textContent = '检测'; }
+      if (!el) return;
+      var ok = r.ok && r.data && r.data.ok;
+      el.className = 'msg provider-test' + (ok ? '' : ' err');
+      el.textContent = (ok ? '✓ 检测成功' : '✗ 检测失败') + '：' + ((r.data && r.data.message) || '') +
         (ok && r.data.latencyMs ? ' · ' + r.data.latencyMs + ' ms' : '');
+    }).catch(function () {
+      if (btn) { btn.disabled = false; btn.textContent = '检测'; }
+      if (el) { el.className = 'msg provider-test err'; el.textContent = '✗ 检测失败：网络异常，请重试'; }
     });
   };
   window.setDefaultProvider = function (id) {
@@ -2586,8 +4927,23 @@
       if (r.ok) reloadSoon('已切换为 ' + model); else flash(r.data.message || '切换失败', true);
     });
   };
-  window.delProvider = function (id) {
-    ask('删除提供商', '确定删除这个提供商配置？已配置的密钥会一并删除。', 'delete', '', function () {
+  window.delProvider = function (btn) {
+    var id = Number(btn.getAttribute('data-id'));
+    var name = btn.getAttribute('data-name') || '';
+    var isDefault = btn.getAttribute('data-default') === '1';
+    var total = Number(btn.getAttribute('data-total') || '1');
+    // Deleting the default silently promotes another provider (backend), and
+    // deleting the only provider leaves recognition/refill with no default —
+    // name the consequence in the confirm instead of a generic prompt.
+    var msg;
+    if (isDefault && total > 1) {
+      msg = '确定删除默认提供商「' + name + '」吗？删除后，另一提供商将自动成为默认提供商；已配置的密钥会一并删除。';
+    } else if (isDefault) {
+      msg = '确定删除默认提供商「' + name + '」吗？这是唯一的提供商，删除后将没有默认提供商，链接识别与批量补料将无法使用，直到配置新的提供商；已配置的密钥会一并删除。';
+    } else {
+      msg = '确定删除提供商「' + name + '」吗？已配置的密钥会一并删除。';
+    }
+    ask('删除提供商', msg, 'delete', '', function () {
       api('/api/admin/llm/configs/' + id, 'DELETE').then(function (r) {
         if (r.ok) reloadSoon('已删除'); else flash(r.data.message || '删除失败', true);
       });
@@ -2596,13 +4952,41 @@
 
   // ---------- Account ----------
   var mfaSecretText = '';
+  var mfaSetupBusy = false;
+  function showMfaSetup(r) {
+    mfaSecretText = r.data.secret;
+    document.getElementById('mfaSecret').textContent = mfaSecretText;
+    var qr = document.getElementById('mfaQrUri');
+    if (qr) qr.textContent = r.data.qrUri || '';
+    var img = document.getElementById('mfaQrImg');
+    if (img) {
+      if (r.data.qrImage) { img.src = r.data.qrImage; img.style.display = ''; }
+      else img.style.display = 'none';
+    }
+    document.getElementById('mfaSetup').style.display = '';
+    document.getElementById('mfaEnableBtn').style.display = 'none';
+  }
   window.mfaStart = function () {
+    if (mfaSetupBusy) return;
+    mfaSetupBusy = true;
     api('/api/auth/mfa/setup', 'POST').then(function (r) {
+      mfaSetupBusy = false;
       if (!r.ok || !r.data.secret) { show('mfaMsg', (r.data && r.data.message) || '获取密钥失败'); return; }
-      mfaSecretText = r.data.secret;
-      document.getElementById('mfaSecret').textContent = mfaSecretText;
-      document.getElementById('mfaSetup').style.display = '';
-      document.getElementById('mfaEnableBtn').style.display = 'none';
+      showMfaSetup(r);
+    });
+  };
+  // Regenerate the pending secret (e.g. the authenticator entry was lost).
+  // The old secret and QR code become invalid immediately, so confirm first.
+  window.mfaRegenerate = function () {
+    ask('重新生成密钥', '重新生成后，之前显示的密钥和二维码立即作废，已录入验证器 App 的旧条目将无法使用。确定重新生成吗？', 'delete', '', function () {
+      if (mfaSetupBusy) return;
+      mfaSetupBusy = true;
+      api('/api/auth/mfa/setup', 'POST', { regenerate: true }).then(function (r) {
+        mfaSetupBusy = false;
+        if (!r.ok || !r.data.secret) { show('mfaMsg', (r.data && r.data.message) || '重新生成失败'); return; }
+        showMfaSetup(r);
+        flash('已重新生成，请用新二维码或新密钥重新添加');
+      });
     });
   };
   window.mfaCancel = function () {
@@ -2611,8 +4995,22 @@
   };
   window.copySecret = function () {
     if (!mfaSecretText) return;
-    if (navigator.clipboard) navigator.clipboard.writeText(mfaSecretText).then(function () { flash('已复制密钥'); });
-    else flash('请手动选中复制', true);
+    copyText(mfaSecretText, function () { flash('已复制密钥'); });
+  };
+  window.copyQrUri = function () {
+    var el = document.getElementById('mfaQrUri');
+    if (!el || !el.textContent) return;
+    copyText(el.textContent, function () { flash('已复制绑定链接'); });
+  };
+  // Show/hide toggle for a page-level password field (notify secrets). Unlike
+  // the modal data-secret inputs, these are not touched by hideSecrets() /
+  // revealSecrets(), so opening or closing a modal never wipes them.
+  window.toggleSecret = function (inputId, btnId) {
+    var input = document.getElementById(inputId);
+    var btn = document.getElementById(btnId);
+    if (!input || !btn) return;
+    if (input.type === 'password') { input.type = 'text'; btn.textContent = '隐藏'; }
+    else { input.type = 'password'; btn.textContent = '显示'; }
   };
   window.mfaConfirm = function () {
     var code = (document.getElementById('mfaCode').value || '').trim();
@@ -2637,23 +5035,61 @@
     if (!pwd) { show('exportMsg', '请输入当前密码'); return; }
     var btn = document.getElementById('exportPkgBtn');
     btn.disabled = true; var t0 = btn.textContent; btn.textContent = '正在打包…';
-    fetch('/api/admin/export/package', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token() },
-      body: JSON.stringify({ password: pwd })
-    }).then(function (resp) {
+    apiBlob('/api/admin/export/package', { password: pwd }).then(function (r) {
       btn.disabled = false; btn.textContent = t0;
-      if (!resp.ok) {
-        return resp.json().catch(function () { return {}; }).then(function (d) { show('exportMsg', d.message || '导出失败'); });
-      }
-      return resp.blob().then(function (blob) {
-        var a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = 'durlinks-demo-export.zip';
-        document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
-      });
+      if (!r.ok) { show('exportMsg', r.data.message || '导出失败'); return; }
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(r.blob);
+      var d = new Date();
+      var ymd = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+      a.download = 'durlinks-demo-export-' + ymd + '.zip';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+      document.getElementById('exportPwd').value = '';
+      flash('导出包已生成，开始下载');
     }).catch(function () { btn.disabled = false; btn.textContent = t0; });
+  };
+  window.importPackage = function () {
+    var fileInput = document.getElementById('importPkgFile');
+    var file = fileInput && fileInput.files ? fileInput.files[0] : null;
+    if (!file) { show('importMsg', '请先选择备份包文件（.zip）'); return; }
+    var pwd = document.getElementById('importPkgPwd').value || '';
+    if (!pwd) { show('importMsg', '请输入当前密码'); return; }
+    var lib = document.getElementById('importPkgLib');
+    var fd = new FormData();
+    fd.append('file', file);
+    fd.append('password', pwd);
+    if (lib && lib.value) fd.append('libraryId', lib.value);
+    var btn = document.getElementById('importPkgBtn');
+    btn.disabled = true; var t0 = btn.textContent; btn.textContent = '正在恢复…';
+    apiForm('/api/admin/import/package', fd).then(function (r) {
+      btn.disabled = false; btn.textContent = t0;
+      show('importMsg', r.data.message || (r.ok ? '导入完成' : '导入失败'));
+      if (r.ok) {
+        fileInput.value = '';
+        document.getElementById('importPkgPwd').value = '';
+        flash(r.data.message || '导入完成');
+      }
+    }).catch(function () { btn.disabled = false; btn.textContent = t0; show('importMsg', '导入失败，请重试'); });
+  };
+  // Live password feedback while typing: length, match and same-as-current.
+  // The save-time checks in changePwd stay as the authority; this only surfaces
+  // problems earlier, in the hint line under the confirm box.
+  window.pwdLiveCheck = function () {
+    var o = document.getElementById('oldPwd').value || '';
+    var n1 = document.getElementById('newPwd1').value || '';
+    var n2 = document.getElementById('newPwd2').value || '';
+    var hint = document.getElementById('pwdHint');
+    if (!hint) return;
+    var msg = '';
+    // Same rule as the server and as create/reset (trimmed length in runes):
+    // n1.length counts UTF-16 code units, so 4 CJK chars would wrongly pass.
+    if (n1 && Array.from(n1.trim()).length < 8) msg = '新密码至少 8 位';
+    else if (n1 && o && n1 === o) msg = '新密码不能与当前密码相同';
+    else if (n1 && n2 && n1 !== n2) msg = '两次新密码不一致';
+    else if (n1 && Array.from(n1.trim()).length >= 8 && n2 && n1 === n2) msg = '✓ 两次输入一致，可以保存';
+    hint.style.display = msg ? '' : 'none';
+    hint.textContent = msg;
   };
   window.changePwd = function () {
     var o = document.getElementById('oldPwd').value || '';
@@ -2661,7 +5097,8 @@
     var n2 = document.getElementById('newPwd2').value || '';
     if (!o || !n1) { show('pwdMsg', '请填写完整'); return; }
     if (n1 !== n2) { show('pwdMsg', '两次新密码不一致'); return; }
-    if (n1.length < 8) { show('pwdMsg', '新密码至少 8 位'); return; }
+    if (Array.from(n1.trim()).length < 8) { show('pwdMsg', '新密码至少 8 位'); return; }
+    if (n1 === o) { show('pwdMsg', '新密码不能与当前密码相同'); return; }
     var btn = document.getElementById('pwdBtn');
     btn.disabled = true; btn.textContent = '保存中…';
     api('/api/auth/password', 'POST', { currentPassword: o, newPassword: n1 }).then(function (r) {
@@ -2700,7 +5137,9 @@
     }
     function applyWidths(list) {
       for (var j = 0; j < cols.length; j++) {
-        if (list[j] > 0) cols[j].style.width = list[j] + 'px';
+        /* Ops column must fit its five buttons (~189px + cell padding);
+           clamp it so a narrow saved width can't push the last button out. */
+        if (list[j] > 0) cols[j].style.width = (j === cols.length - 1 ? Math.max(list[j], 205) : list[j]) + 'px';
       }
     }
 
@@ -2729,7 +5168,7 @@
     });
     document.addEventListener('mousemove', function (e) {
       if (!drag) return;
-      var min = drag.idx === 0 ? 28 : (drag.idx === cols.length - 1 ? 90 : 48);
+      var min = drag.idx === 0 ? 28 : (drag.idx === cols.length - 1 ? 205 : 48);
       drag.widths[drag.idx] = Math.max(min, drag.startWidth + e.clientX - drag.startX);
       applyWidths(drag.widths);
     });
@@ -2850,6 +5289,17 @@
 
   // ---------- Submissions: view by submission ID (batch) / IP allow-deny lists / submission ranking ----------
   var subState = 0, subPage = 1, subSize = 20, subCurrent = 0, subCurrentStatus = 0;
+  var subQuery = '', subSelected = makePageSel({ idOf: function (b) { return Number(b.getAttribute('data-subid')); } }), subSearchTimer = null;
+  var subRecogBatchRunning = false, subRecogBatchRun = 0, subAutoRecognize = false;
+  // subRecogMap holds the recognition results currently displayed in the
+  // batch modal, keyed by link id (1C): when the reviewer checks "采用 AI
+  // 识别结果" and approves, exactly these values are sent to the backend.
+  var subRecogMap = {};
+  // subEditId is the pending submission link currently open in the shared
+  // link editor (0 = not a review edit). Declared here with the other
+  // submission state; closeModal and the editor functions read it through
+  // the same closure.
+  var subEditId = 0;
 
   function subApi(path, method, body) {
     return api(path, method, body).then(function (r) {
@@ -2864,12 +5314,68 @@
     return '<span class="sub-state ' + cls + '">' + text + '</span>';
   }
 
+  // Item badges must not reuse stateBadge: an item's SubmissionState uses
+  // 1=pending / 2=approved / 3=rejected, while a batch status uses 0=pending /
+  // 1=approved / 2=rejected / 3=partial. Reusing stateBadge showed every
+  // pending item as "已通过" in the detail dialog.
+  function itemStateBadge(s) {
+    var cls = s === 2 ? 'ok' : s === 3 ? 'no' : 'wait';
+    var text = s === 2 ? '已通过' : s === 3 ? '已拒绝' : '待审核';
+    return '<span class="sub-state ' + cls + '">' + text + '</span>';
+  }
+
+  function subEmptyText() {
+    if (subQuery) return '没有匹配「' + subQuery + '」的投稿，换个关键词试试。';
+    switch (subState) {
+      case 1: return '还没有已通过的投稿。';
+      case 2: return '还没有已拒绝的投稿。';
+      case 3: return '还没有部分通过的投稿。部分通过指同一投稿内部分条目通过、部分拒绝。';
+      default: return '没有待审核的投稿，新投稿提交后会显示在这里。';
+    }
+  }
+
+  function subUpdateBatchBar() {
+    var n = subSelected.count();
+    var c = document.getElementById('subSelCount');
+    if (c) c.textContent = String(n);
+    var ap = document.getElementById('subBatchApproveBtn');
+    if (ap) ap.disabled = n === 0;
+    var rj = document.getElementById('subBatchRejectBtn');
+    if (rj) rj.disabled = n === 0;
+    var cl = document.getElementById('subClearSelBtn');
+    if (cl) cl.disabled = n === 0;
+    var rc = document.getElementById('subBatchRecognizeBtn');
+    if (rc) rc.disabled = n === 0 || subRecogBatchRunning;
+    // 全选框三态按当页勾选同步（跨页勾选不影响当页全选框）。
+    syncTriState(document.getElementById('subCheckAll'), document.querySelectorAll('#subBatchList input[data-subid]'));
+  }
+
+  window.subToggleOne = function (cb) {
+    var id = Number(cb.getAttribute('data-subid'));
+    subSelected.set(id, cb.checked);
+    subUpdateBatchBar();
+  };
+
+  window.subToggleAll = function (checked) {
+    subSelected.toggleAll(document.querySelectorAll('#subBatchList input[data-subid]'), checked);
+    subUpdateBatchBar();
+  };
+
+  window.subClearSel = function () {
+    subSelected.clear();
+    var boxes = document.querySelectorAll('#subBatchList input[data-subid]');
+    for (var i = 0; i < boxes.length; i++) boxes[i].checked = false;
+    var all = document.getElementById('subCheckAll');
+    if (all) all.checked = false;
+    subUpdateBatchBar();
+  };
+
   window.loadBatches = function () {
     var list = document.getElementById('subBatchList');
     var line = document.getElementById('subTotalLine');
     if (!list) return;
     list.innerHTML = '<div class="sub-empty">正在加载…</div>';
-    subApi('/api/admin/submissions/batches?state=' + subState + '&page=' + subPage + '&size=' + subSize, 'GET')
+    subApi('/api/admin/submissions/batches?state=' + subState + '&page=' + subPage + '&size=' + subSize + '&q=' + encodeURIComponent(subQuery), 'GET')
       .then(function (d) {
         var items = d.items || [], total = d.total || 0;
         if (line) line.textContent = '共 ' + total + ' 次投稿 · 第 ' + d.page + ' 页';
@@ -2881,34 +5387,50 @@
             if (el) el.textContent = String(d.counts[k] || 0);
           }
         }
+        var badge = document.getElementById('subIpRuleCount');
+        if (badge) badge.textContent = (d.ipRules > 0) ? String(d.ipRules) : '';
+        // 跨页保留：只有换 Tab（状态）或改搜索词才清空勾选（筛选签名变了）；
+        // 翻页、改每页条数签名不变，勾选保留（见 makePageSel）。
+        if (subSelected.clearIfFilterChanged(subState + '|' + subQuery)) subClearSel();
+        subUpdateBatchBar();
+        var bar = document.getElementById('subBatchBar');
+        if (bar) bar.style.display = subState === 0 ? '' : 'none';
         if (!items.length) {
-          list.innerHTML = '<div class="sub-empty">还没有投稿。</div>';
+          list.innerHTML = '<div class="sub-empty">' + esc(subEmptyText()) + '</div>';
           var pg0 = document.getElementById('subBatchPager');
           if (pg0) pg0.style.display = 'none';
           return;
         }
+        var selectable = subState === 0;
         var html = '<div class="table-scroll"><table class="grid sub-batch"><colgroup>' +
-          '<col style="width:9%"><col style="width:11%"><col style="width:13%"><col style="width:7%">' +
-          '<col style="width:26%"><col style="width:11%"><col style="width:9%"><col style="width:14%"></colgroup>' +
-          '<thead><tr><th>投稿ID</th><th>提交时间</th><th>提交 IP</th><th>条数</th><th>内容</th>' +
+          (selectable
+            ? '<col style="width:4%"><col style="width:9%"><col style="width:11%"><col style="width:12%"><col style="width:7%">'
+            : '<col style="width:9%"><col style="width:11%"><col style="width:13%"><col style="width:7%">') +
+          '<col style="width:25%"><col style="width:10%"><col style="width:8%"><col style="width:14%"></colgroup>' +
+          '<thead><tr>' + (selectable ? '<th class="sel"><input type="checkbox" id="subCheckAll" onchange="subToggleAll(this.checked)" aria-label="全选本页"></th>' : '') +
+          '<th>投稿ID</th><th>提交时间</th><th>提交 IP</th><th>条数</th><th>内容</th>' +
           '<th>发布库</th><th>状态</th><th>操作</th></tr></thead><tbody>';
         for (var i = 0; i < items.length; i++) {
           var b = items[i];
           html += '<tr>' +
+            (selectable ? '<td class="sel"><input type="checkbox" data-subid="' + b.id + '"' + (subSelected.has(b.id) ? ' checked' : '') + ' onchange="subToggleOne(this)" aria-label="选择投稿 ' + esc(b.code) + '"></td>' : '') +
             '<td class="nowrap"><b>' + esc(b.code) + '</b></td>' +
-            '<td class="nowrap">' + esc(b.createdAt) + '</td>' +
-            '<td class="nowrap">' + esc(b.ip) + '</td>' +
+            '<td class="nowrap" title="' + esc(b.createdFull || b.createdAt) + '">' + esc(b.createdAt) + '</td>' +
+            '<td class="nowrap"><a href="javascript:void(0)" class="sub-ip-link" title="填入 IP 规则表单" onclick="subGotoIp(\'' + escJs(b.ip) + '\')">' + esc(b.ip) + '</a></td>' +
             '<td>' + b.itemCount + '</td>' +
-            '<td><div class="sub-title">' + esc(b.preview || '') + '</div></td>' +
+            '<td><div class="sub-title" title="' + esc(b.preview || '') + '" onclick="openBatch(' + b.id + ')">' + esc(b.preview || '') +
+            (b.itemCount > 1 ? ' <span class="sub-more">共 ' + b.itemCount + ' 条</span>' : '') + '</div></td>' +
             '<td>' + esc(b.libraryName || '') + '</td>' +
             '<td>' + stateBadge(b.status) + '</td>' +
-            '<td class="row-actions"><button onclick="openBatch(' + b.id + ')">查看</button>' +
+            '<td class="row-actions"><button onclick="openBatchAndRecognize(' + b.id + ')">AI 识别</button>' +
+            '<button onclick="openBatch(' + b.id + ')">查看</button>' +
             (b.status === 0 ? '<button onclick="decideBatchId(' + b.id + ',1)">通过</button>' +
               '<button class="danger" onclick="decideBatchId(' + b.id + ',0)">拒绝</button>' : '') +
             '</td></tr>';
         }
         html += '</tbody></table></div>';
         list.innerHTML = html;
+        subUpdateBatchBar();
         renderBatchPager(total, d.page);
       })
       .catch(function (e) {
@@ -2935,8 +5457,48 @@
     loadBatches();
   };
 
+  // Row-level entry: open the detail dialog and auto-run the same in-dialog
+  // recognition (recognizeSubBatch), instead of a second results view.
+  window.openBatchAndRecognize = function (id) {
+    subAutoRecognize = true;
+    openBatch(id);
+  };
+
+  // batchItemInnerHTML builds one review row's head + field grid (without
+  // the outer .batch-item div and the recognition area), shared by the
+  // initial render and the in-place refresh after a manual edit.
+  function batchItemInnerHTML(it, idx) {
+    // Per-item review (item 4): pending items get their own edit / approve /
+    // reject buttons; decided items show only the state badge.
+    var itemPending = it.state !== 2 && it.state !== 3;
+    return '<div class="batch-item-head"><b>' + (idx + 1) + '. ' + esc(it.title) + '</b>' +
+      '<span class="batch-item-right">' + itemStateBadge(it.state) +
+      (itemPending ? '<span class="batch-item-actions"><button onclick="editSubItem(' + it.id + ')">编辑</button>' +
+      '<button onclick="decideItem(' + it.id + ',1)">通过</button>' +
+      '<button class="danger" onclick="decideItem(' + it.id + ',0)">拒绝</button></span>' : '') +
+      '</span></div>' +
+      '<div class="batch-item-grid">' +
+      '<div><label>链接形式</label><div>' + esc(it.linkType) + '</div></div>' +
+      '<div><label>分组</label><div>' + esc(it.groupName) + '</div></div>' +
+      '<div><label>平台</label><div>' + esc(it.platform || '—') + '</div></div>' +
+      '<div><label>版本</label><div>' + esc(it.version || '—') + '</div></div>' +
+      '<div class="span2"><label>URL</label><div><a href="' + esc(it.url) + '" target="_blank" rel="noopener noreferrer">' + esc(it.url) + '</a></div></div>' +
+      '<div class="span2"><label>备注</label><div>' + esc(it.remark || '—') + '</div></div>' +
+      '<div class="span2"><label>标签</label><div>' + (it.tags && it.tags.length ? it.tags.map(function (t) { return '<span class="sub-tag">#' + esc(t) + '</span>'; }).join(' ') : '—') + '</div></div>' +
+      '<div class="span2"><label>附属链接</label><div>' + (it.subLinks && it.subLinks.length ? it.subLinks.map(function (u) { return '<div><a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + esc(u) + '</a></div>'; }).join('') : '—') + '</div></div>' +
+      '</div>';
+  }
+
   window.openBatch = function (id) {
     subCurrent = id;
+    // A new batch starts with no recognition results: clear the stash and
+    // the adopt checkbox (unchecked + disabled) so nothing stale can leak
+    // into this batch's approval.
+    subRecogMap = {};
+    var adoptLabel0 = document.getElementById('subAdoptAiLabel');
+    var adoptBox0 = document.getElementById('subAdoptAi');
+    if (adoptLabel0) adoptLabel0.style.display = 'none';
+    if (adoptBox0) { adoptBox0.checked = false; adoptBox0.disabled = true; }
     var body = document.getElementById('subBatchBody');
     var title = document.getElementById('subBatchTitle');
     var modal = document.getElementById('subBatchModal');
@@ -2954,41 +5516,297 @@
           '<span>提交 IP <b>' + esc(b.ip) + '</b></span>' +
           '<span>条数 <b>' + b.itemCount + '</b></span>' +
           '<span>发布库 <b>' + esc(b.libraryName || '') + '</b></span>' +
-          '<span>' + stateBadge(b.status) + '</span></div>';
+          '<span id="subBatchStateBadge">' + stateBadge(b.status) + '</span></div>' +
+          '<div class="batch-recog-bar"><button class="primary" id="subRecogBtn" onclick="recognizeSubBatch()">AI 识别</button>' +
+          '<span id="subRecogStatus" class="hint"></span></div>';
         for (var i = 0; i < items.length; i++) {
           var it = items[i];
-          html += '<div class="batch-item">' +
-            '<div class="batch-item-head"><b>' + (i + 1) + '. ' + esc(it.title) + '</b>' + stateBadge(it.state) + '</div>' +
-            '<div class="batch-item-grid">' +
-            '<div><label>链接形式</label><div>' + esc(it.linkType) + '</div></div>' +
-            '<div><label>分组</label><div>' + esc(it.groupName) + '</div></div>' +
-            '<div><label>平台</label><div>' + esc(it.platform || '—') + '</div></div>' +
-            '<div><label>版本</label><div>' + esc(it.version || '—') + '</div></div>' +
-            '<div class="span2"><label>URL</label><div><a href="' + esc(it.url) + '" target="_blank" rel="noopener noreferrer">' + esc(it.url) + '</a></div></div>' +
-            '<div class="span2"><label>备注</label><div>' + esc(it.remark || '—') + '</div></div>' +
-            '<div class="span2"><label>标签</label><div>' + (it.tags && it.tags.length ? it.tags.map(function (t) { return '<span class="sub-tag">#' + esc(t) + '</span>'; }).join(' ') : '—') + '</div></div>' +
-            '<div class="span2"><label>附属链接</label><div>' + (it.subLinks && it.subLinks.length ? it.subLinks.map(function (u) { return '<div><a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + esc(u) + '</a></div>'; }).join('') : '—') + '</div></div>' +
-            '</div></div>';
+          html += '<div class="batch-item" data-linkid="' + it.id + '">' +
+            batchItemInnerHTML(it, i) +
+            '<div class="batch-recog" id="sub-recog-' + it.id + '"></div></div>';
         }
         body.innerHTML = html;
+        if (subAutoRecognize) { subAutoRecognize = false; recognizeSubBatch(); }
         var canAct = b.status === 0;
         document.getElementById('subBatchApprove').style.display = canAct ? '' : 'none';
         document.getElementById('subBatchReject').style.display = canAct ? '' : 'none';
+        // A recognition run left over from a previous batch (or a dialog
+        // closed mid-recognition) may have left the decide buttons disabled;
+        // a fresh batch always starts with them enabled.
+        document.getElementById('subBatchApprove').disabled = false;
+        document.getElementById('subBatchReject').disabled = false;
+        // The adopt checkbox makes sense while entries are still pending
+        // (batch pending or partially approved, status 3 — S1); it stays
+        // disabled until recognition yields at least one result.
+        var adoptLabel = document.getElementById('subAdoptAiLabel');
+        if (adoptLabel) adoptLabel.style.display = (canAct || b.status === 3) ? '' : 'none';
       })
       .catch(function (e) {
+        subAutoRecognize = false;
         body.innerHTML = '<div class="sub-empty">' + esc(e.message) + '</div>';
       });
   };
 
-  function decideBatchReq(id, approve) {
-    return subApi('/api/admin/submissions/batches/' + id + (approve ? '/approve' : '/reject'), 'POST')
+  // recognizeSubBatch runs the task-center recognizer over this batch's URLs
+  // and shows each result under its row. Recognition itself never writes to
+  // the links or the batch; but with 1C, checking "采用 AI 识别结果" makes
+  // the next approval write the displayed titles/tags to the library.
+  window.recognizeSubBatch = function () {
+    var bid = subCurrent;
+    var btn = document.getElementById('subRecogBtn');
+    var status = document.getElementById('subRecogStatus');
+    if (!bid || !btn || btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = '识别中…';
+    if (status) { status.textContent = '正在识别…'; status.classList.remove('err'); }
+    // M2/P2-1: a fresh recognition round starts from an empty stash — a link
+    // that had info last round but none this round must not keep its old
+    // result. The adopt checkbox goes back to unchecked + disabled, and the
+    // decide buttons stay disabled until this round finishes, so an approval
+    // can never race a half-applied recognition result.
+    subRecogMap = {};
+    var adoptBox0 = document.getElementById('subAdoptAi');
+    if (adoptBox0) {
+      adoptBox0.checked = false;
+      adoptBox0.disabled = true;
+      adoptBox0.title = '先点 AI 识别，识别出结果后可勾选';
+    }
+    var adoptLabel0 = document.getElementById('subAdoptAiLabel');
+    if (adoptLabel0) adoptLabel0.title = '先点 AI 识别，识别出结果后可勾选';
+    setDecideDisabled(true);
+    subApi('/api/admin/submissions/batches/' + bid + '/recognize', 'POST')
       .then(function (d) {
-        flash(approve ? '已通过 ' + (d.affected || 0) + ' 条' : '已拒绝 ' + (d.affected || 0) + ' 条');
-        closeModal('subBatchModal');
-        loadBatches();
+        // The dialog may have been closed or switched to another batch while
+        // the request was in flight; never touch a stale dialog.
+        if (subCurrent !== bid || !subModalOpen()) return;
+        var items = (d && d.items) || [];
+        var ok = 0;
+        items.forEach(function (r) {
+          // Stash what is displayed (1C): only results with info can be adopted.
+          if (r.hasInfo) subRecogMap[r.linkId] = r;
+          var box = document.getElementById('sub-recog-' + r.linkId);
+          if (!box) return;
+          if (r.hasInfo) {
+            ok++;
+            var h = '<label>AI 识别结果</label>';
+            if (r.title) h += '<div class="recog-title">' + esc(r.title) + '</div>';
+            if (r.summary) h += '<div class="recog-row">' + esc(r.summary) + '</div>';
+            var meta = [];
+            if (r.linkType) meta.push('形式：' + esc(r.linkType));
+            if (r.groupName) meta.push('分组：' + esc(r.groupName));
+            if (r.platform) meta.push('平台：' + esc(r.platform));
+            if (meta.length) h += '<div class="recog-row">' + meta.join(' · ') + '</div>';
+            if (r.tags && r.tags.length) h += '<div class="recog-row">' + r.tags.map(function (t) { return '<span class="sub-tag">#' + esc(t) + '</span>'; }).join(' ') + '</div>';
+            box.innerHTML = h;
+          } else {
+            box.innerHTML = '<span class="hint">未识别出信息' + (r.reason ? '（' + esc(r.reason) + '）' : '') + '</span>';
+          }
+        });
+        btn.disabled = false;
+        btn.textContent = 'AI 识别';
+        if (status) status.textContent = '识别完成：' + ok + ' 条有结果，' + (items.length - ok) + ' 条未识别出信息';
+        setDecideDisabled(false);
+        // Enable the adopt checkbox only when at least one displayed result
+        // actually has something to adopt (a non-empty title or tags); a
+        // summary/platform-only result enables nothing (P3-2).
+        var adoptBox = document.getElementById('subAdoptAi');
+        var adoptable = Object.keys(subRecogMap).some(function (k) {
+          var r = subRecogMap[k];
+          return !!r && ((r.title || '').trim() !== '' || (r.tags || []).length > 0);
+        });
+        if (adoptBox && adoptable) {
+          adoptBox.disabled = false;
+          adoptBox.title = '通过时用 AI 识别的标题和标签入库（未识别出的条目保持原文案）';
+          var adoptLabel = document.getElementById('subAdoptAiLabel');
+          if (adoptLabel) adoptLabel.title = '通过时用 AI 识别的标题和标签入库（未识别出的条目保持原文案）';
+        }
       })
-      .catch(function (e) { flash(e.message, true); });
+      .catch(function (e) {
+        if (subCurrent !== bid || !subModalOpen()) return;
+        btn.disabled = false;
+        btn.textContent = 'AI 识别';
+        setDecideDisabled(false);
+        if (status) { status.textContent = '识别失败：' + e.message; status.classList.add('err'); }
+      });
+  };
+
+  // recognizeSelected runs the single-batch recognize endpoint over every
+  // selected batch (4 concurrent) and shows live per-batch progress in a
+  // summary dialog. Display only, like the in-dialog recognition: nothing
+  // is written, approve/reject are untouched. One batch failing (network /
+  // 500 / 404) only marks that row failed and never stops the others.
+  function subBatchCode(id) {
+    var box = document.querySelector('input[data-subid="' + id + '"]');
+    if (box && box.closest) {
+      var tr = box.closest('tr');
+      if (tr) {
+        var b = tr.querySelector('td b');
+        if (b) return b.textContent;
+      }
+    }
+    return '#' + id;
   }
+
+  window.recognizeSelected = function () {
+    var ids = subSelected.ids();
+    if (!ids.length || subRecogBatchRunning) return;
+    subRecogBatchRunning = true;
+    subUpdateBatchBar();
+    var run = ++subRecogBatchRun;
+    var modal = document.getElementById('subRecogBatchModal');
+    var body = document.getElementById('subRecogBatchBody');
+    var summary = document.getElementById('subRecogBatchSummary');
+    if (!modal || !body) { subRecogBatchRunning = false; subUpdateBatchBar(); return; }
+    if (summary) summary.textContent = '';
+    var html = '';
+    ids.forEach(function (id) {
+      html += '<div class="sub-recog-batch-row" id="sub-recog-batch-' + id + '">' +
+        '<b>' + esc(subBatchCode(id)) + '</b>' +
+        '<span class="sub-recog-batch-status">识别中…</span>' +
+        '<button onclick="closeModal(\'subRecogBatchModal\');openBatch(' + id + ')">查看</button></div>';
+    });
+    body.innerHTML = html;
+    modal.style.display = 'flex';
+    var done = 0, okItems = 0, noInfo = 0, failed = 0;
+    function rowOpen() { return run === subRecogBatchRun && modal.style.display !== 'none'; }
+    function finishOne() {
+      done++;
+      if (done >= ids.length) {
+        subRecogBatchRunning = false;
+        subUpdateBatchBar();
+        if (rowOpen() && summary) {
+          summary.textContent = '完成：共 ' + ids.length + ' 批，' + okItems + ' 条有识别结果，' + noInfo + ' 条未识别出信息' +
+            (failed ? '，' + failed + ' 批识别失败' : '');
+        }
+      }
+    }
+    function recogOne(id) {
+      return subApi('/api/admin/submissions/batches/' + id + '/recognize', 'POST')
+        .then(function (d) {
+          var items = (d && d.items) || [], ok = 0;
+          items.forEach(function (r) { if (r.hasInfo) ok++; });
+          okItems += ok;
+          noInfo += items.length - ok;
+          if (rowOpen()) {
+            var st = document.querySelector('#sub-recog-batch-' + id + ' .sub-recog-batch-status');
+            if (st) st.textContent = '已识别 ' + ok + ' / 共 ' + items.length + ' 条';
+          }
+        })
+        .catch(function (e) {
+          failed++;
+          if (rowOpen()) {
+            var st = document.querySelector('#sub-recog-batch-' + id + ' .sub-recog-batch-status');
+            if (st) { st.textContent = '识别失败：' + e.message; st.classList.add('fail'); }
+          }
+        })
+        .then(finishOne);
+    }
+    // 4 workers over the id queue.
+    var next = 0;
+    function worker() {
+      if (next >= ids.length) return Promise.resolve();
+      var id = ids[next++];
+      return recogOne(id).then(worker);
+    }
+    var workers = [];
+    for (var i = 0; i < Math.min(4, ids.length); i++) workers.push(worker());
+  };
+
+  function subModalOpen() {
+    var m = document.getElementById('subBatchModal');
+    return !!m && m.style.display !== 'none';
+  }
+
+  // setDecideDisabled toggles the modal's approve/reject buttons: disabled
+  // while recognition runs (P2-1) or a decision request is in flight (L5).
+  // L3: the per-item buttons follow the same rule — no decisions while
+  // recognition is running.
+  function setDecideDisabled(disabled) {
+    ['subBatchApprove', 'subBatchReject'].forEach(function (id) {
+      var b = document.getElementById(id);
+      if (b) b.disabled = disabled;
+    });
+    document.querySelectorAll('.batch-item-actions button').forEach(function (b) { b.disabled = disabled; });
+  }
+
+  // Builds the 1C adopt body from the displayed recognition results: only
+  // entries with a title or tags, and only when the adopt checkbox is
+  // checked and enabled. Shared by the batch approve and the per-item
+  // approve (narrow single-adopt logic L1).
+  function adoptPayload(linkIds) {
+    var adoptBox = document.getElementById('subAdoptAi');
+    if (!adoptBox || !adoptBox.checked || adoptBox.disabled) return null;
+    var items = [];
+    linkIds.forEach(function (linkId) {
+      var r = subRecogMap[linkId];
+      if (!r) return;
+      var title = (r.title || '').trim();
+      var tags = (r.tags || []).filter(function (t) { return (t || '').trim() !== ''; });
+      if (title !== '' || tags.length) items.push({ linkId: Number(linkId), title: title, tags: tags });
+    });
+    return items.length ? { useAi: true, items: items } : null;
+  }
+
+  function decideBatchReq(id, approve) {
+    // Reject soft-deletes the batch's links; ask once before doing it.
+    // D3: custom ask() modal, like every other irreversible action.
+    var run = function () {
+      // L5: no double submit — a second click while the request is in flight
+      // would come back 409 "该批次已处理" and flash as an error.
+      setDecideDisabled(true);
+      // 1C: only when approving from the open modal with the adopt checkbox
+      // checked, send the displayed recognition results along. The backend
+      // applies them only to still-pending links of this batch.
+      var body;
+      if (approve && subModalOpen()) body = adoptPayload(Object.keys(subRecogMap));
+      return subApi('/api/admin/submissions/batches/' + id + (approve ? '/approve' : '/reject'), 'POST', body)
+        .then(function (d) {
+          var msg = approve ? '已通过 ' + (d.affected || 0) + ' 条' : '已拒绝 ' + (d.affected || 0) + ' 条';
+          if (approve && d.adopted) msg += '，其中 ' + d.adopted + ' 条采用 AI 识别结果';
+          flash(msg);
+          closeModal('subBatchModal');
+          loadBatches();
+        })
+        .catch(function (e) { setDecideDisabled(false); flash(e.message, true); });
+    };
+    if (!approve) {
+      ask('拒绝投稿', '确定拒绝这批投稿吗？被拒绝的链接将被软删除，不会出现在前台。', 'delete', '', run);
+      return;
+    }
+    return run();
+  }
+
+  window.decideSelected = function (approve) {
+    var ids = subSelected.ids();
+    if (!ids.length) return;
+    var doDecide = function (sendIds) {
+      var run = function () {
+        subApi('/api/admin/submissions/batches/decide', 'POST', { ids: sendIds, approve: !!approve })
+          .then(function (d) {
+            var msg = (approve ? '已通过 ' : '已拒绝 ') + (d.affected || 0) + ' 条';
+            if (d.failed && d.failed.length) msg += '，' + d.failed.length + ' 批处理失败';
+            // P3-6/L3: already-decided batches are reported separately.
+            if (d.already && d.already.length) msg += '，其中 ' + d.already.length + ' 批已处理过';
+            flash(msg, !!(d.failed && d.failed.length));
+            subSelected.clear();
+            loadBatches();
+          })
+          .catch(function (e) { flash(e.message, true); });
+      };
+      // D3: custom ask() modal, like every other irreversible action.
+      if (!approve) {
+        ask('拒绝投稿', '确定拒绝选中的 ' + sendIds.length + ' 批投稿吗？被拒绝的链接将被软删除，不会出现在前台。', 'delete', '', run);
+        return;
+      }
+      run();
+    };
+    // 投稿批量审核每批上限 100（后端超限直接 400）：超限先确认，确认后只发前 100 批。
+    if (ids.length > 100) {
+      ask('批量审核', subSelected.overLimitText(ids.length, 100, '批', '处理'), 'confirm', '', function () { doDecide(subSelected.first(100)); });
+      return;
+    }
+    doDecide(ids);
+  };
 
   window.decideBatch = function (approve) {
     if (!subCurrent) return;
@@ -2997,6 +5815,187 @@
   window.decideBatchId = function (id, approve) {
     decideBatchReq(id, !!approve);
   };
+
+  // decideItem approves/rejects one entry of the open batch (item 4, per-item
+  // review). It reuses the single-entry endpoints; the row is updated in
+  // place so the displayed recognition results (and the adopt checkbox) are
+  // not lost, then the batch status is refreshed from the server. When the
+  // adopt box is checked, a per-item approval carries that item's displayed
+  // AI title/tags (same body shape as the batch endpoint).
+  window.decideItem = function (linkId, approve) {
+    var run = function () {
+      // L1: no double submit — disable this row's buttons until the request
+      // settles; success removes them, failure restores them.
+      var row = document.querySelector('.batch-item[data-linkid="' + linkId + '"]');
+      var btns = row ? row.querySelectorAll('.batch-item-actions button') : [];
+      btns.forEach(function (b) { b.disabled = true; });
+      // Single-entry adoption (1C): same payload shape as the batch approve,
+      // but only this link's displayed result, and only when the box is checked.
+      var body = null;
+      if (approve) body = adoptPayload([linkId]);
+      subApi('/api/admin/submissions/' + linkId + (approve ? '/approve' : '/reject'), 'POST', body)
+        .then(function (d) {
+          if (row) {
+            var badge = row.querySelector('.batch-item-head .sub-state');
+            if (badge) badge.outerHTML = itemStateBadge(d.state);
+            var acts = row.querySelector('.batch-item-actions');
+            if (acts) acts.remove();
+          }
+          flash(d.adopted > 0 ? '已通过 1 条，采用 AI 识别结果' :
+            approve ? '已通过 1 条' : '已拒绝 1 条');
+          loadBatches();
+          refreshSubBatchStatus();
+        })
+        .catch(function (e) { btns.forEach(function (b) { b.disabled = false; }); flash(e.message, true); });
+    };
+    if (!approve) {
+      ask('拒绝投稿', '确定拒绝这条投稿吗？被拒绝的链接将被软删除，不会出现在前台。', 'delete', '', run);
+      return;
+    }
+    run();
+  };
+
+  // editSubItem opens the shared link editor over the review dialog for one
+  // pending entry (1A). The editor's mask covers the review dialog, so its
+  // decide buttons cannot be reached while editing.
+  window.editSubItem = function (linkId) {
+    subEditId = linkId;
+    window.openLinkEdit(linkId, true);
+  };
+
+  // refreshSubItemRow re-reads the open batch and rebuilds one row's head +
+  // grid in place after a manual edit (or edit+approve), keeping the
+  // recognition area and the row numbering untouched.
+  function refreshSubItemRow(linkId) {
+    if (!subCurrent || !subModalOpen()) return;
+    var bid = subCurrent;
+    subApi('/api/admin/submissions/batches/' + bid, 'GET')
+      .then(function (d) {
+        if (subCurrent !== bid || !subModalOpen()) return;
+        var items = (d && d.items) || [];
+        var row = document.querySelector('.batch-item[data-linkid="' + linkId + '"]');
+        if (!row) return;
+        for (var i = 0; i < items.length; i++) {
+          if (items[i].id !== linkId) continue;
+          var recog = row.querySelector('.batch-recog');
+          row.innerHTML = batchItemInnerHTML(items[i], i);
+          if (recog) row.appendChild(recog);
+          return;
+        }
+      })
+      .catch(function () { /* row refresh is best-effort; reopening the batch re-reads everything */ });
+  }
+
+  // saveSubEdit saves the review-dialog manual edit (2C): approve=false
+  // keeps the entry pending in the open dialog; approve=true then runs the
+  // single-entry approval, importing as a submission (source stays 投稿,
+  // target library is the one the submission named). Manual values win
+  // over AI adoption: the entry's recognition result is dropped from
+  // subRecogMap so a later batch approval cannot overwrite the edit.
+  function saveSubEdit(approve) {
+    if (!subEditId) return;
+    flushMultis(document.getElementById('linkModal'));
+    var payload = linkFormPayload();
+    if (!payload.url) { show('lfMsg', 'URL 不能为空'); return; }
+    var linkId = subEditId;
+    var btns = [document.getElementById('lfSave'), document.getElementById('lfSaveApprove')];
+    btns.forEach(function (b) { if (b) b.disabled = true; });
+    var done = function () { btns.forEach(function (b) { if (b) b.disabled = false; }); };
+    // P2-2: 取消/× stay enabled while the save is in flight, and the user
+    // may reopen the editor for another entry before this request lands.
+    // The PUT itself cannot be undone once sent, but its completion must
+    // not close whatever editor is open now, and a cancelled
+    // 保存并通过 must not go on to approve.
+    var stillCurrent = function () { return subEditId === linkId; };
+    api('/api/admin/links/' + linkId, 'PUT', payload)
+      .then(function (r) {
+        if (!r.ok) {
+          done();
+          if (stillCurrent()) show('lfMsg', (r.data && r.data.message) || '保存失败');
+          else flash('保存失败：' + ((r.data && r.data.message) || '请重试'), true);
+          return;
+        }
+        delete subRecogMap[linkId];
+        var adoptBox = document.getElementById('subAdoptAi');
+        var adoptable = Object.keys(subRecogMap).some(function (k) {
+          var x = subRecogMap[k];
+          return !!x && ((x.title || '').trim() !== '' || (x.tags || []).length > 0);
+        });
+        if (adoptBox && !adoptable) { adoptBox.checked = false; adoptBox.disabled = true; }
+        if (!stillCurrent()) {
+          // Saved, but the user already left this editor: refresh the row
+          // and the batch list preview, report plainly, never approve.
+          done();
+          refreshSubItemRow(linkId);
+          loadBatches();
+          flash(approve ? '已保存，未通过导入（保存时已取消）' : '已保存，仍待审核');
+          return;
+        }
+        if (!approve) {
+          done();
+          closeModal('linkModal'); // also clears subEditId
+          refreshSubItemRow(linkId);
+          // C4: the batch list preview shows the first entry's title.
+          loadBatches();
+          flash('已保存，仍待审核');
+          return;
+        }
+        // No useAi body: the manual values just saved are the final ones.
+        subApi('/api/admin/submissions/' + linkId + '/approve', 'POST', null)
+          .then(function () {
+            done();
+            // P2-2: approval already landed server-side; only close the
+            // editor if it is still this entry's.
+            if (stillCurrent()) closeModal('linkModal');
+            refreshSubItemRow(linkId);
+            loadBatches();
+            refreshSubBatchStatus();
+            flash('已保存并通过导入');
+          })
+          .catch(function (e) {
+            // The edit is saved even when approval fails (e.g. another
+            // admin decided it meanwhile) — say so plainly.
+            done();
+            if (stillCurrent()) closeModal('linkModal');
+            refreshSubItemRow(linkId);
+            loadBatches();
+            refreshSubBatchStatus();
+            flash('已保存，但通过失败：' + e.message, true);
+          });
+      })
+      .catch(function () {
+        done();
+        if (stillCurrent()) show('lfMsg', '保存失败，请重试');
+        else flash('保存失败，请重试', true);
+      });
+  }
+  window.saveSubEdit = saveSubEdit;
+
+  // refreshSubBatchStatus re-reads the open batch's status after a per-item
+  // decision and updates the modal's status badge and batch-level buttons.
+  // The item list itself is not re-rendered, so recognition results stay.
+  function refreshSubBatchStatus() {
+    if (!subCurrent || !subModalOpen()) return;
+    var bid = subCurrent;
+    subApi('/api/admin/submissions/batches/' + bid, 'GET')
+      .then(function (d) {
+        if (!d.batch || subCurrent !== bid || !subModalOpen()) return;
+        subCurrentStatus = d.batch.status;
+        var badge = document.getElementById('subBatchStateBadge');
+        if (badge) badge.innerHTML = stateBadge(d.batch.status);
+        var canAct = d.batch.status === 0;
+        document.getElementById('subBatchApprove').style.display = canAct ? '' : 'none';
+        document.getElementById('subBatchReject').style.display = canAct ? '' : 'none';
+        // S1: the adopt checkbox must stay visible while per-item
+        // approvals can still adopt (pending or partially approved,
+        // status 3) — adoptPayload only checks checked/disabled, so
+        // hiding it at partial approval would keep adopting silently
+        // with no way to uncheck. Hide only once fully decided (1/2).
+        var adoptLabel = document.getElementById('subAdoptAiLabel');
+        if (adoptLabel) adoptLabel.style.display = (canAct || d.batch.status === 3) ? '' : 'none';
+      })
+      .catch(function () { /* status refresh is best-effort; the list behind already reloaded */ });
+  }
 
   // ---------- IP allow / deny lists and ranking ----------
   window.saveIpRule = function () {
@@ -3028,6 +6027,8 @@
     subApi('/api/admin/submissions/ips?onlyWhite=' + (onlyWhite ? 1 : 0) + '&limit=200', 'GET')
       .then(function (d) {
         var rules = d.rules || [], stats = d.stats || [];
+        var badge = document.getElementById('subIpRuleCount');
+        if (badge) badge.textContent = rules.length ? String(rules.length) : '';
         if (ruleBox) {
           if (!rules.length) {
             ruleBox.innerHTML = '<div class="sub-empty" style="padding:12px">还没有设置任何 IP 规则。</div>';
@@ -3038,7 +6039,7 @@
               rh += '<div class="ip-rule-row"><span>' + esc(r.IP) + '</span>' +
                 '<span>' + (r.Kind === 1 ? '<span class="sub-state ok">白名单</span>' : '<span class="sub-state no">黑名单</span>') + '</span>' +
                 '<span>' + esc(r.Note || '—') + '</span>' +
-                '<span class="row-actions"><button onclick="removeIpRule(\'' + esc(r.IP) + '\')">移除</button></span></div>';
+                '<span class="row-actions"><button onclick="removeIpRule(\'' + escJs(r.IP) + '\')">移除</button></span></div>';
             }
             ruleBox.innerHTML = rh;
           }
@@ -3048,16 +6049,21 @@
           return;
         }
         var h = '<div class="table-scroll"><table class="grid sub-batch"><colgroup>' +
-          '<col style="width:5%"><col style="width:26%"><col style="width:12%"><col style="width:10%">' +
-          '<col style="width:10%"><col style="width:15%"><col style="width:22%"></colgroup>' +
-          '<thead><tr><th>#</th><th>IP</th><th>投稿次数</th><th>链接条数</th><th>标记</th><th>最近提交</th><th>备注</th></tr></thead><tbody>';
+          '<col style="width:5%"><col style="width:22%"><col style="width:11%"><col style="width:9%">' +
+          '<col style="width:9%"><col style="width:13%"><col style="width:17%"><col style="width:14%"></colgroup>' +
+          '<thead><tr><th>#</th><th>IP</th><th>投稿次数</th><th>链接条数</th><th>标记</th><th>最近提交</th><th>备注</th><th>操作</th></tr></thead><tbody>';
         for (var j = 0; j < stats.length; j++) {
           var s = stats[j];
+          var noteEnc = esc(encodeURIComponent(s.note || ''));
           h += '<tr><td>' + (j + 1) + '</td><td><b>' + esc(s.ip) + '</b></td>' +
             '<td>' + s.batches + '</td><td>' + s.items + '</td>' +
             '<td>' + (s.kind === 1 ? '<span class="sub-state ok">白名单</span>' : s.kind === 2 ? '<span class="sub-state no">黑名单</span>' : '—') + '</td>' +
             '<td class="nowrap">' + esc(s.lastAt) + '</td>' +
-            '<td>' + esc(s.note || '—') + '</td></tr>';
+            '<td>' + esc(s.note || '—') + '</td>' +
+            '<td class="row-actions">' +
+            (s.kind === 1 ? '' : '<button onclick="setIpRuleQuick(\'' + escJs(s.ip) + '\',1,\'' + noteEnc + '\')">加白</button>') +
+            (s.kind === 2 ? '' : '<button class="danger" onclick="setIpRuleQuick(\'' + escJs(s.ip) + '\',2,\'' + noteEnc + '\')">拉黑</button>') +
+            '</td></tr>';
         }
         h += '</tbody></table></div>';
         statBox.innerHTML = h;
@@ -3067,6 +6073,60 @@
       });
   };
 
+  // Clicking a row's IP jumps to the IP panel with that IP prefilled in the rule form.
+  window.subGotoIp = function (ip) {
+    subSwitchTab('ips');
+    var input = document.getElementById('ipRuleIp');
+    if (input) {
+      input.value = ip;
+      input.focus();
+      input.scrollIntoView({ block: 'nearest' });
+    }
+  };
+
+  // Quick allow/deny from the IP ranking table. The stored note is carried through
+  // (percent-encoded so a quote in it cannot break the inline handler) instead of
+  // being wiped by an empty note.
+  window.setIpRuleQuick = function (ip, kind, noteEnc) {
+    var note = '';
+    try { note = decodeURIComponent(noteEnc || ''); } catch (e) { note = ''; }
+    subApi('/api/admin/submissions/ips', 'POST', { ip: ip, kind: kind, note: note })
+      .then(function () {
+        flash((kind === 1 ? '已加白 ' : '已拉黑 ') + ip);
+        loadIpStats(document.getElementById('ipOnlyWhite').checked);
+      })
+      .catch(function (e) { flash(e.message, true); });
+  };
+
+  function subSwitchTab(tab) {
+    var tabs = document.getElementById('subTabs');
+    if (tabs) {
+      Array.prototype.forEach.call(tabs.querySelectorAll('button'), function (x) { x.classList.remove('on'); });
+      var btn = tabs.querySelector('button[data-tab="' + tab + '"]');
+      if (btn) btn.classList.add('on');
+    }
+    var batchPane = document.getElementById('subBatchPane');
+    var ipPane = document.getElementById('subIpPane');
+    var toolbar = document.getElementById('subToolbar');
+    var hint = document.getElementById('subHint');
+    if (tab === 'ips') {
+      batchPane.style.display = 'none';
+      ipPane.style.display = '';
+      if (toolbar) toolbar.style.display = 'none';
+      if (hint) hint.style.display = 'none';
+      document.getElementById('subTotalLine').textContent = '';
+      loadIpStats(document.getElementById('ipOnlyWhite').checked);
+      return;
+    }
+    batchPane.style.display = '';
+    ipPane.style.display = 'none';
+    if (toolbar) toolbar.style.display = '';
+    if (hint) hint.style.display = '';
+    subState = Number(tab);
+    subPage = 1;
+    loadBatches();
+  }
+
   window.initSubmissions = function () {
     var list = document.getElementById('subBatchList');
     if (!list) return;
@@ -3075,21 +6135,35 @@
       tabs.addEventListener('click', function (e) {
         var b = e.target.closest ? e.target.closest('button[data-tab]') : null;
         if (!b) return;
-        Array.prototype.forEach.call(tabs.querySelectorAll('button'), function (x) { x.classList.remove('on'); });
-        b.classList.add('on');
-        var tab = b.getAttribute('data-tab');
-        var batchPane = document.getElementById('subBatchPane');
-        var ipPane = document.getElementById('subIpPane');
-        if (tab === 'ips') {
-          batchPane.style.display = 'none';
-          ipPane.style.display = '';
-          document.getElementById('subTotalLine').textContent = '';
-          loadIpStats(document.getElementById('ipOnlyWhite').checked);
-          return;
-        }
-        batchPane.style.display = '';
-        ipPane.style.display = 'none';
-        subState = Number(tab);
+        subSwitchTab(b.getAttribute('data-tab'));
+      });
+    }
+    var search = document.getElementById('subSearch');
+    var clearBtn = document.getElementById('subSearchClear');
+    if (search) {
+      search.addEventListener('input', function () {
+        if (clearBtn) clearBtn.style.display = search.value ? '' : 'none';
+        if (subSearchTimer) clearTimeout(subSearchTimer);
+        subSearchTimer = setTimeout(function () {
+          subQuery = search.value.trim();
+          subPage = 1;
+          loadBatches();
+        }, 300);
+      });
+    }
+    if (clearBtn) {
+      clearBtn.addEventListener('click', function () {
+        if (search) { search.value = ''; search.focus(); }
+        clearBtn.style.display = 'none';
+        subQuery = '';
+        subPage = 1;
+        loadBatches();
+      });
+    }
+    var sizeSel = document.getElementById('subPageSize');
+    if (sizeSel) {
+      sizeSel.addEventListener('change', function () {
+        subSize = Number(sizeSel.value) || 20;
         subPage = 1;
         loadBatches();
       });
@@ -3122,6 +6196,12 @@
         notifyEl('mailTo').value = d.mailTo || '';
         notifyEl('smtpUseTls').checked = !!d.useTls;
         notifyEl('notifyTemplate').value = d.template || '';
+        notifyEl('digestEnabled').checked = !!d.digestEnabled;
+        notifyEl('digestCron').value = d.digestCron || '0 9 * * 1';
+        // "上次推送" shows the last SUCCESSFUL delivery, not the last attempt:
+        // a failed week leaves this unchanged, so it never looks delivered.
+        notifyEl('digestLastDeliveredAt').value = d.digestLastDeliveredAt ? new Date(d.digestLastDeliveredAt).toLocaleString() : '—';
+        notifyEl('digestNextRun').value = d.digestNextRun ? new Date(d.digestNextRun).toLocaleString() : '—';
       })
       .catch(function (e) { flash(e.message, true); });
   };
@@ -3139,7 +6219,9 @@
       mailFrom: notifyVal('mailFrom'),
       mailTo: notifyVal('mailTo'),
       useTls: notifyOn('smtpUseTls'),
-      template: notifyVal('notifyTemplate')
+      template: notifyVal('notifyTemplate'),
+      digestEnabled: notifyOn('digestEnabled'),
+      digestCron: notifyVal('digestCron')
     };
     subApi('/api/admin/notify', 'PUT', payload)
       .then(function (d) {
@@ -3147,6 +6229,13 @@
         // Backfill from the response; password fields become masks, avoiding saving plaintext as a new password next time
         notifyEl('smtpPassword').value = d.smtpPassword || '';
         notifyEl('dingSecret').value = d.dingSecret || '';
+        // P3-9: backfill the masked webhook too, so the plaintext token the
+        // admin just typed does not stay visible in the input until refresh.
+        notifyEl('dingWebhook').value = d.dingWebhook || '';
+        // Refresh the digest display fields too, so a changed cron updates
+        // "下次推送" without a page reload.
+        notifyEl('digestLastDeliveredAt').value = d.digestLastDeliveredAt ? new Date(d.digestLastDeliveredAt).toLocaleString() : '—';
+        notifyEl('digestNextRun').value = d.digestNextRun ? new Date(d.digestNextRun).toLocaleString() : '—';
       })
       .catch(function (e) { flash(e.message, true); });
   };
@@ -3154,6 +6243,27 @@
   window.testNotify = function () {
     subApi('/api/admin/notify/test', 'POST')
       .then(function () { flash('测试通知已发送，请查看钉钉 / 邮箱'); })
+      .catch(function (e) { flash(e.message, true); });
+  };
+
+  window.testDigest = function () {
+    // Use api() directly instead of subApi: the test endpoint returns the
+    // built text as "preview" on success AND on failure (502), and the
+    // preview is what tells the admin whether the content or the channel is
+    // at fault. subApi throws away the body on failure, so the preview
+    // would never reach the console.
+    api('/api/admin/notify/digest/test', 'POST')
+      .then(function (r) {
+        var d = r.data || {};
+        var preview = notifyEl('digestPreview');
+        var label = notifyEl('digestPreviewLabel');
+        if (d.preview) {
+          if (preview) { preview.value = d.preview; preview.style.display = ''; }
+          if (label) { label.style.display = ''; }
+        }
+        if (r.ok) flash('测试汇总已发送（新增失效 ' + (d.count || 0) + ' 条），请查看钉钉 / 邮箱');
+        else flash(d.message || '通知发送失败，请检查服务端日志', true);
+      })
       .catch(function (e) { flash(e.message, true); });
   };
 
@@ -3214,40 +6324,42 @@
       for (var i = 0; i < delays.length; i++) setTimeout(pollPendingIcons, delays[i]);
     }
 
-    var iconTimer = null;
     function pollIconJob() {
       var bar = document.getElementById('iconProgress');
-      fetch('/api/admin/link-icons/status', { headers: { 'Authorization': 'Bearer ' + token() } })
-        .then(function (r) { return r.json(); })
-        .then(function (s) {
-          if (bar) {
-            bar.style.display = '';
-            bar.textContent = s.done + '/' + s.total + '  ✓' + s.ok + '  ✗' + s.failed + (s.message ? '  ' + s.message : '');
-          }
-          if (s.running) {
-            iconTimer = setTimeout(pollIconJob, 1200);
-            return;
-          }
-          iconTimer = null;
-          if (s.done > 0) setTimeout(function () { location.reload(); }, 900);
-        })
-        .catch(function () { iconTimer = null; });
+      pollJobStatus('/api/admin/link-icons/status', 1200, function (s) {
+        if (bar) {
+          bar.style.display = '';
+          bar.textContent = s.done + '/' + s.total + '  ✓' + s.ok + '  ✗' + s.failed + (s.message ? '  ' + s.message : '');
+        }
+        if (!s.running && s.done > 0) setTimeout(function () { location.reload(); }, 900);
+        return !!s.running;
+      });
     }
     // Back-fills existing rows: the table selection wins, otherwise the 200 least
     // recently attempted links (hosts are cached, so a big library is cheap).
     window.startIconBackfill = function () {
       var ids = selectedIds();
-      var payload = ids.length ? { ids: ids, scope: 'selected' } : { scope: 'all', limit: 200 };
-      api('/api/admin/link-icons/run', 'POST', payload).then(function (r) {
-        if (!r.ok) { flash(r.data.message || '补图标启动失败', true); return; }
-        pollIconJob();
-      });
+      var run = function (runIds) {
+        var payload = runIds.length ? { ids: runIds, scope: 'selected' } : { scope: 'all', limit: 200 };
+        api('/api/admin/link-icons/run', 'POST', payload).then(function (r) {
+          if (!r.ok) { flash(r.data.message || '补图标启动失败', true); return; }
+          pollIconJob();
+        });
+      };
+      if (ids.length > 400) {
+        // P3-4 (global review 2026-12-10): the backend caps a run at 400
+        // — confirm first and send only the first 400 (same over-limit
+        // pattern as the check selection), so the rest are not silently
+        // dropped while the bar claims 400/400 done.
+        ask('补图标', '已选 ' + ids.length + ' 条，本轮最多补前 400 条（按编号顺序），其余 ' + (ids.length - 400) + ' 条本次不补，补完后可再勾选跑下一轮。继续？', 'confirm', '', function () { run(ids.slice(0, 400)); });
+        return;
+      }
+      run(ids);
     };
     if (document.getElementById('iconProgress')) {
-      fetch('/api/admin/link-icons/status', { headers: { 'Authorization': 'Bearer ' + token() } })
-        .then(function (r) { return r.json(); })
-        .then(function (s) { if (s.running) pollIconJob(); })
-        .catch(function () {});
+      api('/api/admin/link-icons/status', 'GET').then(function (r) {
+        if (r.ok && r.data.running) pollIconJob();
+      }).catch(function () {});
     }
   })();
 })();

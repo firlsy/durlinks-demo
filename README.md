@@ -9,7 +9,9 @@ Durlinks collects links scattered across browser bookmarks, chat history, and Ex
 - Deployment: no runtime dependency; build one binary and run it on Linux or Windows
 - Default admin account: `admin`; the initial password is generated on first start and written to `data/admin-initial-password.txt`
 
-> Version v1.8.35 · Both ports are rendered directly by the Go server (`Web.Mode=go`, `Web.AdminMode=go`); no separate static site is required.
+> Version v1.9.0 · Both ports are rendered directly by the Go server (`Web.Mode=go`, `Web.AdminMode=go`); no separate static site is required.
+>
+> New in v1.9.0: a large consolidation release — featured channel and hot list with click statistics, whole-site show/hide for publishing libraries with full isolation, check-task target snapshots with duplicate-submission dedupe, grey-link bulk recheck, empty-category detection and cleanup for groups/tags/platforms/link types, submission-review editing, two-step MFA login, a new link-folder brand icon across public/admin/login/MFA, and admin list scroll preservation. Category usage counting now follows one rule (all undeleted links, including site-hidden libraries and pending submissions) shared by empty detection, deletion rechecks and case-duplicate merging.
 >
 > New in v1.8.35: the small icon in front of every link name is now the site's own favicon. Saving a link (create or edit) resolves the page's `<link rel="icon">` candidates in the background (vector and large sizes first) and falls back to `/favicon.ico`; a candidate only counts when its bytes really are an image, and the result is stored in the new `Links."IconUrl"` column. Existing rows are filled by the 补图标 button in 发布管理 (selected rows only when something is checked, otherwise the 200 least recently attempted links), and each host is fetched at most once per 30 minutes. Invalid URLs (magnet / ed2k / thunder included), refused fetches and a 6-second timeout never block the save or change existing behaviour: the list falls back to the original source letter badge. Editing a link clears the old icon only when the host changes, and a failed image load reveals the letter badge again. Rows whose check failed (失效 / 异常 / 无法访问 / 超时) are now greyed out with a "检测未通过" tooltip, while 受限 (401/403) and 未检测 stay white.
 >
@@ -52,7 +54,7 @@ On first start, if `appsettings.json` is absent, the program creates one with a 
 ```json
 {
   "Database": { "Provider": "sqlite", "Path": "data/durlinks.db" },
-  "Kestrel": { "Host": "0.0.0.0" },
+  "Kestrel": { "Host": "localhost" },
   "Ports": { "Public": 8789, "Admin": 8788 },
   "Web": { "Mode": "go", "AdminMode": "go" },
   "Jwt": { "Secret": "randomly generated on first start" }
@@ -60,7 +62,7 @@ On first start, if `appsettings.json` is absent, the program creates one with a 
 ```
 
 - To set your own secret: `openssl rand -base64 48`; use at least 32 characters.
-- To listen publicly, set `Kestrel:Host` to `0.0.0.0` (binding locally behind a reverse proxy is preferred).
+- The default bind is loopback (`localhost`) only. To listen publicly, explicitly set `Kestrel:Host` to `0.0.0.0`; binding locally behind a reverse proxy is preferred, and then `Security:BehindProxy` must be `true` (see 4.5).
 - UTF-8 with BOM is accepted for configuration files.
 - Every setting can be overridden by an environment variable (see section 3).
 - `appsettings.example.json` is a reference only; it is not loaded.
@@ -109,11 +111,11 @@ Configuration file: `appsettings.json` next to the binary. Environment variables
 | `Database:Provider` | `DURLINKS_DB_PROVIDER` | `sqlite` | `sqlite` or `postgres` |
 | `Database:Path` | `DURLINKS_DB_PATH` | `data/durlinks.db` | SQLite path relative to the base directory |
 | `ConnectionStrings:Postgres` | `DURLINKS_POSTGRES` | — | PostgreSQL DSN; both `postgres://…` and `Host=x;Port=5432;…` forms are supported |
-| `Kestrel:Host` | `DURLINKS_HOST` | `localhost` | Set to `0.0.0.0` for public binding |
+| `Kestrel:Host` | `DURLINKS_HOST` | `localhost` | Loopback by default; set to `0.0.0.0` only for explicit public binding |
 | `Ports:Public` / `Ports:Admin` | `DURLINKS_PORT_PUBLIC` / `DURLINKS_PORT_ADMIN` | `8789` / `8788` | Public and admin ports |
 | `Jwt:Secret` | `DURLINKS_JWT_SECRET` | random 48 chars | Use at least 32 random characters in production |
 | `Web:Mode` / `Web:AdminMode` | — | `go` | `go` = server-rendered; `static` = legacy static site |
-| `Security:BehindProxy` | `DURLINKS_BEHIND_PROXY` | `false` | Trust `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto` from trusted proxies |
+| `Security:BehindProxy` | `DURLINKS_BEHIND_PROXY` | `false` | Must be `true` behind a reverse proxy; trusts `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto` from trusted proxies |
 | `Security:TrustedProxies` | `DURLINKS_TRUSTED_PROXIES` | empty (loopback only) | Comma-separated proxy IPs / CIDRs allowed to rewrite client IP headers |
 | `Security:CookieSecure` | `DURLINKS_COOKIE_SECURE` | auto | Force Secure cookie over HTTPS |
 | `StaticFiles:UserDir` / `StaticFiles:AdminDir` | `DURLINKS_STATIC_USER` / `DURLINKS_STATIC_ADMIN` | `wwwroot-user` / `wwwroot-admin` | Legacy static-site directories for `Web.Mode=static` |
@@ -142,9 +144,10 @@ sudo chown -R durlinks:durlinks /opt/durlinks
 sudo tee /opt/durlinks/app/appsettings.json >/dev/null <<'EOF'
 {
   "Database": { "Provider": "sqlite", "Path": "/opt/durlinks/data/durlinks.db" },
-  "Kestrel": { "Host": "0.0.0.0" },
+  "Kestrel": { "Host": "localhost" },
   "Ports": { "Public": 8789, "Admin": 8788 },
   "Web": { "Mode": "go", "AdminMode": "go" },
+  "Security": { "BehindProxy": true },
   "Jwt": { "Secret": "paste-the-output-of-openssl-rand-base64-48" }
 }
 EOF
@@ -240,7 +243,7 @@ server {
 }
 ```
 
-Single hostname: proxy `/` to 8789 and `/console/` to 8788. Set `Security:BehindProxy=true` if the login state behaves incorrectly behind a proxy. The proxy must overwrite `X-Real-IP` and `X-Forwarded-For`; otherwise clients can spoof the IP used for submission rate limits.
+Single hostname: proxy `/` to 8789 and `/console/` to 8788. Behind a reverse proxy you must set `Security:BehindProxy=true` (keep `Kestrel:Host=localhost` so only the proxy can reach the app); without it the app never trusts proxy headers, so submission IPs are recorded as `127.0.0.1` and per-IP rate limits break. The proxy must overwrite `X-Real-IP` and `X-Forwarded-For`; otherwise clients can spoof the IP used for submission rate limits.
 
 ---
 
@@ -329,4 +332,4 @@ Version history: `docs/VERSION.md`. Before committing, check `git status` for `s
 
 ## License
 
-No license file is included yet. Add one (for example MIT) before public distribution.
+Licensed under the [Apache License 2.0](LICENSE). The DurLinks / DurLinks-demo names and brand icon are not granted by this license; see Section 6 (Trademarks) of the license.

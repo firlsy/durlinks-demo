@@ -1,5 +1,5 @@
 /* ============================================================
-   DurLinks 管理控制台 · v2 视觉层
+   DurLinks-demo 管理控制台 · v2 视觉层
    在 admin.css 之后加载，只覆盖“外观”，不改动任何 JS 依赖的结构。
    ============================================================ */
 
@@ -70,15 +70,16 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .console .side-logo {
   width: 36px; height: 36px;
   border-radius: 11px;
-  background: linear-gradient(140deg, #1e3a8a, #3b82f6);
-  box-shadow: 0 6px 14px -8px rgba(30, 58, 138, .8);
-  font-size: 13px; font-weight: 800; letter-spacing: .5px;
+  background: #fdf5de;
+  box-shadow: 0 6px 14px -8px rgba(20, 145, 155, .45);
+  overflow: hidden;
 }
+.console .side-logo img { width: 32px; height: 32px; object-fit: contain; display: block; }
 .console .side-name { font-size: 14px; font-weight: 700; color: var(--ink-900); letter-spacing: 0; }
 .console .side-sub { font-size: 10.5px; letter-spacing: .3px; color: var(--ink-400); margin-top: 1px; }
 .console .side-sub .ver { color: var(--ink-300); margin-left: 4px; }
 
-.console .side-label-row { padding: 6px 16px 6px; }
+.console .side-label-row { height: 40px; padding: 0 16px; }
 .console .side-label {
   font-size: 10.5px; font-weight: 600; letter-spacing: .12em;
   color: var(--ink-400); text-transform: uppercase;
@@ -164,7 +165,7 @@ h1, h2, h3 { letter-spacing: -.01em; }
 
 /* 折叠态 */
 .console.nav-folded .sidebar { width: 64px; }
-.console.nav-folded .side-brand { justify-content: center; padding: 16px 8px; }
+.console.nav-folded .side-brand { justify-content: center; padding: 18px 8px 16px; min-height: 73px; box-sizing: border-box; }
 .console.nav-folded .sidebar nav { padding: 4px 8px; }
 .console.nav-folded .sidebar nav button { justify-content: center; padding: 9px 0; }
 .console.nav-folded .sidebar nav button.active::before { left: -8px; }
@@ -271,11 +272,16 @@ h1, h2, h3 { letter-spacing: -.01em; }
   background: var(--rose-050); border: 1px solid #f7ccd5; color: #be123c; font-size: 12.5px;
 }
 
-/* 账号设置：两列卡片 */
-.console .acct-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
-.console .acct-grid > .panel { margin-bottom: 0; }
-.console .acct-grid > #notifyPanel { grid-column: 1 / -1; }
-@media (max-width: 1100px) { .console .acct-grid { grid-template-columns: 1fr; } }
+/* 系统设置：卡片按内容高度排列 —— 两列网格会按行内最高卡片留白，短卡下方
+   出现大片空白；改用两列瀑布流（column-count），每列内卡片紧贴排列，消除
+   短卡下方的行空白。卡片自身仍按内容高度，不再等高拉伸。 */
+.console .acct-grid { display: block; column-count: 2; column-gap: 16px; }
+.console .acct-grid > .panel { margin-bottom: 16px; break-inside: avoid; padding: 14px 16px; }
+.console .acct-grid .panel-title { margin-bottom: 10px; }
+.console .acct-grid .kv-row { padding: 7px 0; }
+.console .acct-grid .panel label { margin-top: 8px; }
+.console .acct-grid .panel input:not([type=checkbox]):not([type=file]) { margin: 3px 0 7px; }
+@media (max-width: 1100px) { .console .acct-grid { column-count: 1; } }
 
 /* 行内操作按钮 */
 .console .grid .row-actions button,
@@ -288,6 +294,21 @@ h1, h2, h3 { letter-spacing: -.01em; }
   margin-right: 2px;
 }
 .console .row-actions button:hover { border-color: var(--ink-300); color: var(--ink-900); }
+/* Publish table: buttons were squeezed to equal widths (flex:1) with the
+   text nearly touching the borders and sitting high (line-height:1 in a
+   23px button). Size to the text, centre it with flex, give it air. */
+.console .grid.publish-links-grid .row-actions button,
+.console .catlinks-column .links-grid .row-actions button {
+  flex: 0 0 auto; margin-right: 0;
+  height: 26px; padding: 0 8px;
+  font-size: 11px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+/* The panel-wide `input { width: 100% }` rule (admin.css, 0,3,1) would stretch
+   the head search box and push the search button out of the row; outrank it. */
+.console .catlinks-column .catlinks-tools .catlinks-search input {
+  width: 170px; flex: none; margin: 0; padding: 6px 9px; font-size: 12px;
+}
 .console .row-actions button.primary,
 .console .grid .row-actions button.primary {
   background: var(--brand); border-color: var(--brand); color: #fff;
@@ -312,6 +333,16 @@ h1, h2, h3 { letter-spacing: -.01em; }
   display: flex; align-items: center; gap: 8px;
 }
 .console .panel-title .badge { margin-left: 2px; }
+/* :not(.primary) is load-bearing: this rule sits after the primary-button
+   rule above at equal specificity, so without it primary buttons in a
+   panel title (管理分组 / 精选＋添加) got a white background under their
+   white text and looked empty. */
+.console .links-column .panel-title button:not(.primary) {
+  border: 1px solid var(--line, #e5e7eb); background: #fff;
+  padding: 5px 10px; border-radius: var(--r-sm, 6px);
+  font-size: 12px; font-weight: 400; cursor: pointer;
+}
+.console .links-column .panel-title button:not(.primary):hover { background: #f8fafc; }
 
 /* ---------- 指标卡 ---------- */
 .console .stats-grid { gap: 14px; margin-bottom: 16px; }
@@ -357,6 +388,10 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .console .bar.teal { background: linear-gradient(180deg, #4fd1c5, #0d9488); }
 .console .bar.orange { background: linear-gradient(180deg, #fbbf24, #d97706); }
 .console .bar-item span { margin-top: 9px; font-size: 11.5px; color: var(--ink-500); }
+
+/* Sub-heading between the two dashboard charts: source and link type are
+   different dimensions, so the second chart gets its own titled section. */
+.console .panel-sub-title { margin: 16px 0 0; font-size: 12px; font-weight: 600; color: var(--ink-500); }
 
 
 /* 快捷操作 / 迷你统计 */
@@ -447,6 +482,14 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .console .modal-body select { cursor: pointer; }
 .console .toolbar .search-box { position: relative; flex: 1 1 220px; max-width: 320px; display: flex; }
 .console .toolbar .search-box input { width: 100%; padding-right: 30px; }
+/* Publish bar stays on one row (see admin.css): recognition-task button at
+   the right end, search box absorbs the squeeze. */
+.console .links-column .publish-bar { flex-wrap: nowrap; gap: 4px; }
+.console .links-column .publish-bar .search-box { flex: 0 1 160px; min-width: 90px; max-width: 160px; }
+.console .links-column .publish-bar button { padding: 6px 8px; }
+.console .links-column .publish-bar .bulk-group,
+.console .links-column .publish-bar .move-group { gap: 4px; padding: 3px 4px; }
+.console .links-column .publish-bar .move-group select { min-width: 0; max-width: 150px; }
 .console .toolbar .search-btn { flex: none; }
 .console .toolbar > input,
 .console .toolbar > select { width: auto; flex: 0 1 240px; min-width: 140px; }
@@ -471,6 +514,16 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .console .links-column .enrich-bar select { width: 88px; }
 .console .links-column .enrich-bar input[type=number] { width: 76px !important; }
 .console .links-column .enrich-help { border-color: #ddd6fe; color: var(--violet); }
+
+/* 发布列表头：收紧行距。面板表单规则给所有输入加了 4px 0 10px 外边距，
+   会把工具条里的输入撑到 47px 高（搜索框、条数输入），进而撑高整行；
+   这里把工具条内的输入/下拉外边距清零，并收紧标题与各行之间的间距。 */
+.console .links-column > .panel { padding: 12px 14px; }
+.console .links-column .panel-title { margin-bottom: 8px; }
+.console .links-column .toolbar { margin-bottom: 8px; }
+.console .links-column .toolbar input,
+.console .links-column .toolbar select { margin: 0; }
+.console .links-column .enrich-bar { margin-bottom: 6px; padding: 5px 10px; }
 .console .links-column .move-bar {
   background: transparent;
   border: 0;
@@ -514,6 +567,9 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .console .grid tr.row-dead:hover td { background: #e9edf5; }
 .console .grid tr.row-dead .cell-title { color: var(--ink-600); }
 .console .grid tr.row-dead .cell-sub { color: var(--ink-400); }
+/* Phase 3 auto-hide: same grey as a failed row, plus a dashed left edge so
+   an auto-hidden row reads apart from a merely failed one at a glance. */
+.console .grid tr.row-autohidden td:first-child { box-shadow: inset 3px 0 0 var(--amber-500, #d97706); }
 .console .grid a { color: var(--brand); }
 .console .grid a:hover { text-decoration: underline; }
 .console .grid .url-cell {
@@ -592,6 +648,7 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .console .badge.ai { background: var(--violet-050); color: var(--violet); border-color: #e6dcff; }
 .console .badge.manual { background: #f2f5f9; color: var(--ink-500); border-color: var(--line); }
 .console .badge.sub { background: var(--rose-050); color: var(--rose); border-color: #fbd0d9; }
+.console .badge.muted { background: #eef1f5; color: var(--ink-400); border-color: var(--line); }
 .console .lib-badge {
   display: inline-block; margin-left: 6px; padding: 1px 8px;
   border-radius: 999px; background: #f2f5f9; color: var(--ink-500);
@@ -662,6 +719,43 @@ h1, h2, h3 { letter-spacing: -.01em; }
 }
 .console .cat-kind.on b { color: var(--brand-600); }
 
+/* 分组页：悬浮批量条 —— 顶部居中的毛玻璃胶囊 */
+@keyframes catBarIn {
+  from { opacity: 0; transform: translateX(-50%) translateY(-8px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+.console .cat-toolbar {
+  padding: 6px 8px 6px 16px;
+  gap: 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, .94);
+  backdrop-filter: saturate(180%) blur(8px);
+  box-shadow: var(--shadow-lg);
+  animation: catBarIn .18s ease-out;
+}
+.console .cat-toolbar .hint {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12.5px; color: var(--ink-600);
+}
+.console .cat-toolbar .hint b {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 20px; height: 20px; padding: 0 6px;
+  border-radius: 999px; background: var(--brand); color: #fff;
+  font-size: 11.5px; font-weight: 650;
+}
+.console .cat-toolbar .cat-bar-sep { width: 1px; height: 20px; background: var(--line); }
+.console .cat-toolbar button {
+  height: 28px; padding: 0 14px;
+  border-radius: 999px; font-size: 12px; font-weight: 500;
+}
+.console .cat-toolbar button.danger-solid {
+  background: var(--rose); border-color: var(--rose); color: #fff;
+}
+.console .cat-toolbar button.danger-solid:hover { background: #be123c; border-color: #be123c; }
+.console .cat-toolbar #catClear { background: #fff; border-color: var(--line); color: var(--ink-700); }
+.console .cat-toolbar #catClear:hover { border-color: var(--ink-300); color: var(--ink-900); }
+
 /* ---------- 发布库侧栏 ---------- */
 .console .publish-layout { gap: 16px; }
 .console .lib-column {
@@ -694,6 +788,26 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .console .task-title { font-size: 13.5px; }
 .console .task-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
 .console .task-bulk { margin-left: auto; font-size: 11.5px; color: var(--ink-400); display: flex; align-items: center; gap: 8px; }
+/* 任务中心顶部收紧：搜索框回归 200px 后与第一行控件同行，工具条只剩两行；
+   再收紧面板内边距与标题/提示/工具条间距。 */
+.console #taskPaneTasks > .panel { padding: 14px 16px; }
+.console .panel-title.task-title { margin-bottom: 10px; }
+.console .task-hint { margin: 4px 0 8px; }
+.console .task-toolbar { margin-bottom: 8px; }
+/* Compact task rows, same 7px vertical padding as the base theme. */
+.console .task-grid td { padding: 7px 12px; }
+/* Row actions are direct buttons in a fixed-width column (see admin.css):
+   every button shares a min-width so imported and pending rows line up. */
+.console .task-grid .row-actions { white-space: nowrap; }
+.console .task-grid .row-actions button { min-width: 52px; }
+.console .task-grid .row-actions button.task-state-btn { min-width: 64px; }
+.console .task-grid .row-actions button.task-state-btn:disabled { background: #eef1f5; border-color: var(--line); color: var(--ink-400); cursor: default; }
+/* v2's .console .hint (line-height 1.65) beats the base .task-preview-msg rule,
+   so restate it here at higher specificity; also drop the 2px top margin. */
+.console .task-grid .task-preview-msg { font-size: 11px; line-height: 1.3; margin-top: 0; }
+.console .task-grid td.task-when .hint { line-height: 1.3; }
+.console .task-tab-counts { color: var(--ink-400); }
+.console .task-tab.on .task-tab-counts { color: var(--ink-400); }
 
 /* ---------- 投稿 ---------- */
 .console .sub-batch-list .sub-empty { padding: 32px 12px; }
@@ -796,6 +910,18 @@ h1, h2, h3 { letter-spacing: -.01em; }
 }
 .console .provider-actions button:hover { border-color: var(--ink-300); color: var(--ink-900); }
 .console .provider-actions button.danger { color: #be123c; border-color: #f7ccd5; background: #fff; }
+.console .provider-actions button:disabled { opacity: .55; cursor: not-allowed; }
+.console .provider-sub { font-size: 11.5px; color: var(--ink-400); }
+.console .provider-sub b { color: var(--ink-600); }
+.console .provider-sub .key-missing, .console .provider-sub .provider-warn { color: #b45309; }
+.console .model-pill:disabled { cursor: default; }
+.console .model-pill.on:disabled { color: var(--brand-600); }
+.console .secret-toggle {
+  height: 37px; padding: 0 12px; font-size: 12.5px;
+  border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--ink-600);
+  cursor: pointer; white-space: nowrap;
+}
+.console .secret-toggle:hover { background: var(--surface-2); }
 
 /* ---------- 通知渠道 ---------- */
 .console .notify-grid { gap: 14px; }
@@ -892,12 +1018,19 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .console .check-group-stats { color: var(--ink-400); }
 .console .check-group-open { border-color: var(--line); color: var(--ink-600); border-radius: 6px; }
 .console .check-group-open:hover { background: #f2f5f9; }
-.console .check-grid td { font-size: 12px; }
+.console .check-grid td { font-size: 12px; padding: 6px 10px; }
+.console .check-stat { display: inline-block; margin: 0 2px; padding: 1px 8px; font-size: 11.5px; line-height: 20px;
+  color: var(--ink-600); background: #fff; border: 1px solid var(--line); border-radius: 99px; cursor: pointer; }
+.console .check-stat:hover { border-color: var(--ink-300); }
+.console .check-stat.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+.console .check-settings select:disabled, .console .check-settings input:disabled { opacity: .45; }
+.console .check-err { margin-top: 3px; font-size: 11px; color: #be123c; }
+.console .check-grid .ai-done { border-color: #e5b95c; color: #b45309; }
 .console .check-url { color: var(--ink-400) !important; max-width: 320px; }
 .console .check-pager { color: var(--ink-500); }
 .console .check-pager button { height: 28px; padding: 0 10px; font-size: 12px; }
 .console .check-ai { color: var(--ink-400); }
-.console .links-column .publish-links-grid { min-width: 900px; }
+.console .links-column .publish-links-grid { min-width: 1155px; }
 .console .publish-check-cell .badge { white-space: nowrap; }
 
 /* 检测状态徽章 */

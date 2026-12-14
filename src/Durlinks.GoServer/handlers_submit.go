@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -50,16 +51,22 @@ type submitLinkRequest struct {
 }
 
 const (
-	submitMaxBody    = 256 << 10
-	submitMaxTitle   = 200
-	submitMaxURL     = 2000
-	submitMaxSummary = 500
-	submitMaxGroup   = 64
-	submitMaxTags    = 10
-	submitMaxTagLen  = 24
-	submitMaxCode    = 64
-	submitMaxRemark  = 500
-	submitMaxVersion = 64
+	submitMaxBody   = 256 << 10
+	submitMaxTags   = 10
+	submitMaxTagLen = 24
+
+	// submitErrInvalidURL marks a 400 whose cause is the submitted URL value
+	// itself (empty, malformed, wrong scheme, overlong). The public frontend
+	// redirects to the homepage on it instead of showing an inline error, so
+	// every invalid-domain entry lands on "/" the same way. Only this class
+	// carries the code; all other submission 400s stay code-less.
+	submitErrInvalidURL = "invalid_url"
+
+	// Free-text length caps are NOT re-declared here: they live in the shared
+	// linkTextCaps table next to overlongText in handlers_links.go (admin
+	// values — title 200, summary/remark 2000, group/platform 200 per atom,
+	// version/extract/expire 100, URL 2000 bytes). Submission reads the same
+	// numbers, so the two entries can never drift apart again.
 
 	// At most 10 items per submission, and at most 10 submissions per IP per hour (whitelist is exempt from the count limit).
 	submitMaxItemsPerBatch  = 10
@@ -138,6 +145,14 @@ func (a *App) realClientIP(r *http.Request) string {
 	if !a.trustedProxy(r) {
 		return direct
 	}
+	// CF-Connecting-IP first: Cloudflare overwrites it with the connecting
+	// client, while X-Forwarded-For only appends — a client-supplied XFF
+	// first entry would otherwise be taken as the real IP.
+	if v := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); v != "" {
+		if p := net.ParseIP(v); p != nil {
+			return p.String()
+		}
+	}
 	if v := strings.TrimSpace(r.Header.Get("X-Real-IP")); v != "" {
 		if p := net.ParseIP(v); p != nil {
 			return p.String()
@@ -152,14 +167,94 @@ func (a *App) realClientIP(r *http.Request) string {
 	return direct
 }
 
+// parseLooseIPv4 parses inet_aton-style IPv4 forms (127.1, 2130706433,
+// 0x7f000001, 0177.0.0.1) that net.ParseIP rejects but browsers and many
+// resolvers still interpret as addresses. Returns nil for non-numeric hosts.
+func parseLooseIPv4(host string) net.IP {
+	parts := strings.Split(host, ".")
+	if len(parts) > 4 {
+		return nil
+	}
+	vals := make([]uint64, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return nil
+		}
+		var v uint64
+		var err error
+		switch {
+		case strings.HasPrefix(part, "0x") || strings.HasPrefix(part, "0X"):
+			v, err = strconv.ParseUint(part[2:], 16, 64)
+		case len(part) > 1 && part[0] == '0':
+			v, err = strconv.ParseUint(part, 8, 64)
+		default:
+			v, err = strconv.ParseUint(part, 10, 64)
+		}
+		if err != nil {
+			return nil
+		}
+		vals = append(vals, v)
+	}
+	// inet_aton: the last part absorbs the remaining bytes.
+	n := len(vals)
+	for i := 0; i < n-1; i++ {
+		if vals[i] > 255 {
+			return nil
+		}
+	}
+	if vals[n-1] >= uint64(1)<<(8*(5-n)) {
+		return nil
+	}
+	ip := make(net.IP, 4)
+	for i := 0; i < n-1; i++ {
+		ip[i] = byte(vals[i])
+	}
+	last := vals[n-1]
+	for i := 3; i >= n-1; i-- {
+		ip[i] = byte(last & 0xff)
+		last >>= 8
+	}
+	return ip
+}
+
+// submitHostIsPrivate reports whether a submitted link host points at the
+// server itself or the intranet: loopback/private/link-local/ULA/metadata
+// literals (including loose IPv4 spellings) and localhost names. Public
+// submissions must not plant links to internal addresses; the check/display
+// paths would otherwise probe or expose them.
+func submitHostIsPrivate(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") ||
+		h == "metadata.google.internal" || h == "metadata.goog" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	if ip == nil {
+		ip = parseLooseIPv4(h)
+	}
+	if ip == nil {
+		return false
+	}
+	if isForbiddenIP(ip) || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+		return true
+	}
+	if v6 := ip.To16(); v6 != nil && ip.To4() == nil && v6[0]&0xfe == 0xfc { // IPv6 ULA
+		return true
+	}
+	return false
+}
+
 // normalizeSubmitURL completes the protocol and allows only http/https.
 // Users habitually paste "pan.baidu.com/s/xxx"; add https:// here instead of erroring.
+// Embedded credentials (userinfo) and private/loopback hosts are rejected:
+// a public submission is displayed to every visitor and probed by the check
+// tasks, so it must not carry credentials or point inside the network.
 func normalizeSubmitURL(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return "", errors.New("请填写链接地址")
 	}
-	if len(s) > submitMaxURL {
+	if len(s) > linkCapURLBytes {
 		return "", errors.New("链接过长")
 	}
 	if !strings.Contains(s, "://") {
@@ -170,7 +265,7 @@ func normalizeSubmitURL(raw string) (string, error) {
 		return "", err
 	}
 	u, err := url.Parse(cleaned)
-	if err != nil || u.Host == "" || !strings.Contains(u.Host, ".") {
+	if err != nil || u.Host == "" {
 		return "", errors.New("链接格式不正确，请检查一下")
 	}
 	switch strings.ToLower(u.Scheme) {
@@ -178,38 +273,52 @@ func normalizeSubmitURL(raw string) (string, error) {
 	default:
 		return "", errors.New("只支持 http / https 链接")
 	}
+	if u.User != nil {
+		return "", errors.New("链接不能包含用户名或密码")
+	}
+	host := u.Hostname()
+	if submitHostIsPrivate(host) {
+		return "", errors.New("链接不能指向本机或内网地址")
+	}
+	// A public host needs a dot (domain or IPv4); bare names and loose
+	// single-number IPs are not accepted as public links.
+	if !strings.Contains(host, ".") && net.ParseIP(host) == nil {
+		return "", errors.New("链接格式不正确，请检查一下")
+	}
 	return u.String(), nil
 }
 
 // multiValue splits user input into comma-separated values (groups/platforms use this
 // storage format in-app), deduplicating and capping the count; newlines also act as
 // separators so multiple lines can be pasted at once.
-func multiValue(raw string, maxItems int) string {
+//
+// An atom over the shared cap is rejected with an error instead of silently
+// truncated: the submitter must see that their text was too long.
+func multiValue(raw string, maxItems int) (string, error) {
 	raw = strings.ReplaceAll(raw, "，", ",")
 	raw = strings.ReplaceAll(raw, "\r\n", "\n")
 	raw = strings.ReplaceAll(raw, "\n", ",")
-	seen := map[string]bool{}
 	var out []string
 	for _, part := range strings.Split(raw, ",") {
 		v := strings.TrimSpace(part)
-		if v == "" || seen[strings.ToLower(v)] {
+		if v == "" || containsFold(out, v) {
 			continue
 		}
-		if utf8.RuneCountInString(v) > submitMaxGroup {
-			v = string([]rune(v)[:submitMaxGroup])
+		if utf8.RuneCountInString(v) > linkCapGroup {
+			return "", errors.New("单个分组/平台不能超过 " + itoa(linkCapGroup) + " 个字符")
 		}
-		seen[strings.ToLower(v)] = true
 		out = append(out, v)
 		if len(out) >= maxItems {
 			break
 		}
 	}
-	return strings.Join(out, ",")
+	return strings.Join(out, ","), nil
 }
 
 // cleanTags normalizes tags: strips leading #, deduplicates, caps count and length; newlines / commas both separate.
-func cleanTags(raw []string) []string {
-	seen := map[string]bool{}
+//
+// A tag over the cap is rejected with an error instead of silently truncated.
+func cleanTags(raw []string) ([]string, error) {
 	out := make([]string, 0, len(raw))
 	for _, t := range raw {
 		t = strings.ReplaceAll(t, "，", ",")
@@ -217,20 +326,19 @@ func cleanTags(raw []string) []string {
 			return r == ',' || r == '\n' || r == '\r' || r == ';' || r == '；'
 		}) {
 			v := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(piece), "#＃"))
-			if v == "" || seen[strings.ToLower(v)] {
+			if v == "" || containsFold(out, v) {
 				continue
 			}
 			if utf8.RuneCountInString(v) > submitMaxTagLen {
-				v = string([]rune(v)[:submitMaxTagLen])
+				return nil, errors.New("单个标签不能超过 " + itoa(submitMaxTagLen) + " 个字符")
 			}
-			seen[strings.ToLower(v)] = true
 			out = append(out, v)
 			if len(out) >= submitMaxTags {
-				return out
+				return out, nil
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // resolveLinkType accepts only whitelisted types; on empty or invalid values it auto-detects by domain.
@@ -247,7 +355,11 @@ func resolveLinkType(raw, linkURL string) string {
 	return "普通网址"
 }
 
-// cleanSubLinks deduplicates sub-links and auto-completes protocols, at most 20 items.
+// cleanSubLinks deduplicates sub-links and auto-completes protocols, at most
+// 20 items. Each entry goes through the same normalizeSubmitURL as the main
+// link — exact http/https scheme, 2000-byte cap, no userinfo, no
+// private/loopback host — so a sub-link cannot smuggle what the main link
+// would be rejected for. Invalid entries are dropped, not fatal.
 func cleanSubLinks(raw []string) []SubLinkDto {
 	seen := map[string]bool{}
 	out := make([]SubLinkDto, 0, len(raw))
@@ -259,11 +371,8 @@ func cleanSubLinks(raw []string) []SubLinkDto {
 			if u == "" {
 				continue
 			}
-			if !strings.Contains(u, "://") {
-				u = "https://" + strings.TrimLeft(u, "/")
-			}
-			cleaned, err := sanitizeLinkURL(u)
-			if err != nil || cleaned == "" || !strings.HasPrefix(cleaned, "http") || seen[cleaned] {
+			cleaned, err := normalizeSubmitURL(u)
+			if err != nil || cleaned == "" || seen[cleaned] {
 				continue
 			}
 			seen[cleaned] = true
@@ -392,13 +501,13 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		if title == "" {
 			title = urlText
 		}
-		if utf8.RuneCountInString(title) > submitMaxTitle {
-			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条：名称太长，请控制在 200 字以内")
+		if utf8.RuneCountInString(title) > linkCapTitle {
+			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条：名称太长，请控制在 "+itoa(linkCapTitle)+" 字以内")
 			return
 		}
 		linkURL, err := normalizeSubmitURL(urlText)
 		if err != nil {
-			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条："+err.Error())
+			writeErrCode(w, http.StatusBadRequest, submitErrInvalidURL, "第 "+itoa(i+1)+" 条："+err.Error())
 			return
 		}
 		if inBatch[linkURL] {
@@ -406,24 +515,56 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		inBatch[linkURL] = true
+		// Length caps read the shared linkTextCaps table (admin values) and
+		// reject over-long input with 400 — the old silent truncation hid
+		// from submitters that their text was cut.
 		remark := strings.TrimSpace(raw.Remark)
-		if utf8.RuneCountInString(remark) > submitMaxSummary {
-			remark = string([]rune(remark)[:submitMaxSummary])
+		if utf8.RuneCountInString(remark) > linkCapRemark {
+			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条：备注太长，请控制在 "+itoa(linkCapRemark)+" 字以内")
+			return
 		}
-		group := multiValue(raw.GroupName, 3)
+		group, err := multiValue(raw.GroupName, 3)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条："+err.Error())
+			return
+		}
 		if group == "" {
 			group = "未分类"
 		}
-		tags := cleanTags(raw.Tags)
+		tags, err := cleanTags(raw.Tags)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条："+err.Error())
+			return
+		}
 		tagsJSON, _ := json.Marshal(tags)
+		platform, err := multiValue(raw.Platform, 3)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条："+err.Error())
+			return
+		}
+		version := strings.TrimSpace(raw.Version)
+		if utf8.RuneCountInString(version) > linkCapVersion {
+			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条：版本太长，请控制在 "+itoa(linkCapVersion)+" 字以内")
+			return
+		}
+		extract := strings.TrimSpace(raw.ExtractCode)
+		if utf8.RuneCountInString(extract) > linkCapExtractCode {
+			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条：提取码太长，请控制在 "+itoa(linkCapExtractCode)+" 字以内")
+			return
+		}
+		expire := strings.TrimSpace(raw.ExpireAt)
+		if utf8.RuneCountInString(expire) > linkCapExpireAt {
+			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条：有效期太长，请控制在 "+itoa(linkCapExpireAt)+" 字以内")
+			return
+		}
 		candidates = append(candidates, prepared{
 			title: title, url: linkURL, group: group,
-			platform: multiValue(raw.Platform, 3),
+			platform: platform,
 			linkType: resolveLinkType(raw.LinkType, linkURL),
 			remark:   remark,
-			version:  strings.TrimSpace(raw.Version),
-			extract:  strings.TrimSpace(raw.ExtractCode),
-			expire:   strings.TrimSpace(raw.ExpireAt),
+			version:  version,
+			extract:  extract,
+			expire:   expire,
 			tags:     tags,
 			tagsJSON: string(tagsJSON),
 			subLinks: cleanSubLinks(raw.SubLinks),
@@ -474,14 +615,27 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 	// lock above, so same-IP concurrent submissions cannot interleave here.
 	ready := make([]prepared, 0, len(candidates))
 	for _, c0 := range candidates {
-		var dup int
-		if err := tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+`
-			AND ("Url" = ? OR "Id" IN (SELECT "LinkId" FROM "LinkUrls" WHERE "Url" = ?))`), c0.url, c0.url).Scan(&dup); err != nil {
+		// COUNT("AutoHiddenAt") counts only the auto-hidden matches: a
+		// re-submitted URL that was hidden by Phase 3 gets a distinct
+		// skip reason, so the visitor knows it is not a plain duplicate
+		// (the replace itself is an admin action — see the handover).
+		var dup, autoHidden int
+		// M3 (global logic 2026-12-10): dedup is scoped to the TARGET
+		// library, like admin create (409) and import — the same URL may
+		// legitimately live in two libraries. LibraryId IS NULL legacy rows
+		// still match any library, per the Phase 3 convention.
+		if err := tx.QueryRow(a.db.Rebind(`SELECT COUNT(*), COUNT("AutoHiddenAt") FROM "Links" WHERE "IsDeleted" = `+a.db.False()+`
+			AND ("LibraryId" = ? OR "LibraryId" IS NULL)
+			AND ("Url" = ? OR "Id" IN (SELECT "LinkId" FROM "LinkUrls" WHERE "Url" = ?))`), libID, c0.url, c0.url).Scan(&dup, &autoHidden); err != nil {
 			writeInternalErr(w, err)
 			return
 		}
 		if dup > 0 {
-			skipped = append(skipped, submitSkipped{URL: c0.url, Reason: "仓库里已经有了"})
+			reason := "仓库里已经有了"
+			if autoHidden > 0 {
+				reason = "该链接因多次检测失效已被自动隐藏，可联系管理员恢复"
+			}
+			skipped = append(skipped, submitSkipped{URL: c0.url, Reason: reason})
 			continue
 		}
 		ready = append(ready, c0)

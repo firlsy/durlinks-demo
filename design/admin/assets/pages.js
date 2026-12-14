@@ -13,7 +13,7 @@
     { key: 'categories',  file: 'category-management.html', label: '分组管理', icon: 'tag' },
     { key: 'users',       file: 'user-management.html',   label: '用户管理',   icon: 'users' },
     { key: 'llm',         file: 'llm-settings.html',      label: 'LLM 设置',   icon: 'spark' },
-    { key: 'account',     file: 'account-security.html',  label: '账号设置',   icon: 'gear' }
+    { key: 'account',     file: 'account-security.html',  label: '系统设置',   icon: 'gear' }
   ];
 
   var ICONS = {

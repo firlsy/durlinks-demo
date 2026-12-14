@@ -1,0 +1,574 @@
+package main
+
+// LLM protocol client (id7 stage 3): endpoint normalization, response parsing,
+// throttling, retry policy, status classification, callChat / callChatOnce.
+// Moved verbatim from handlers_ai.go; same package, no signature changes.
+// Only depends on ssrf.go's validateEndpointURL and httpx.go's llmHTTPClient().
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ======================= LLM calls (OpenAI-compatible protocol) =======================
+
+// parseLLMEndpoint parses a configured endpoint for path joining. The
+// userinfo/query/fragment are dropped defensively: validateEndpointURL
+// rejects them at save/probe/call time, but a legacy stored value must not
+// smuggle them into the request URL through string concatenation.
+func parseLLMEndpoint(endpoint string) (*url.URL, bool) {
+	u, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil || u.Host == "" {
+		return nil, false
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	u.RawFragment = ""
+	u.Path = strings.TrimSuffix(u.Path, "/")
+	u.RawPath = ""
+	return u, true
+}
+
+// joinLLMPath appends path segments to the endpoint's path via url.URL
+// instead of string concatenation, so the result is always a well-formed
+// URL on the configured scheme+host.
+func joinLLMPath(u *url.URL, segments ...string) string {
+	u.Path = strings.TrimSuffix(u.Path, "/") + "/" + strings.Join(segments, "/")
+	return u.String()
+}
+
+// chatURL normalizes a user-provided endpoint into an OpenAI chat/completions URL.
+// Supports three formats: …/v1, …/v1/chat/completions, and a bare domain (adds /v1 automatically).
+func chatURL(endpoint string) string {
+	u, ok := parseLLMEndpoint(endpoint)
+	if !ok {
+		return ""
+	}
+	low := strings.ToLower(u.Path)
+	switch {
+	case strings.HasSuffix(low, "/chat/completions"):
+		return u.String()
+	case strings.HasSuffix(low, "/v1"), strings.HasSuffix(low, "/v1beta"):
+		return joinLLMPath(u, "chat", "completions")
+	default:
+		return joinLLMPath(u, "v1", "chat", "completions")
+	}
+}
+
+// anthropicMessagesURL normalizes the endpoint into an Anthropic Messages API URL.
+func anthropicMessagesURL(endpoint string) string {
+	u, ok := parseLLMEndpoint(endpoint)
+	if !ok {
+		return ""
+	}
+	low := strings.ToLower(u.Path)
+	switch {
+	case strings.HasSuffix(low, "/messages"):
+		return u.String()
+	case strings.HasSuffix(low, "/v1"), strings.HasSuffix(low, "/v1beta"):
+		return joinLLMPath(u, "messages")
+	default:
+		return joinLLMPath(u, "v1", "messages")
+	}
+}
+
+// geminiGenerateURL normalizes the endpoint into a Gemini generateContent URL.
+func geminiGenerateURL(endpoint, model string) string {
+	u, ok := parseLLMEndpoint(endpoint)
+	if !ok {
+		return ""
+	}
+	low := strings.ToLower(u.Path)
+	if strings.HasSuffix(low, ":generatecontent") {
+		return u.String()
+	}
+	var prefix string
+	switch {
+	case strings.HasSuffix(low, "/v1beta"):
+		prefix = u.Path + "/models/"
+	case strings.HasSuffix(low, "/models"):
+		prefix = u.Path + "/"
+	default:
+		prefix = u.Path + "/v1beta/models/"
+	}
+	u.Path = prefix + model + ":generateContent"
+	if esc := prefix + url.PathEscape(model) + ":generateContent"; esc != u.Path {
+		u.RawPath = esc
+	}
+	return u.String()
+}
+
+// responsesURL normalizes the endpoint into an OpenAI Responses API URL.
+func responsesURL(endpoint string) string {
+	u, ok := parseLLMEndpoint(endpoint)
+	if !ok {
+		return ""
+	}
+	low := strings.ToLower(u.Path)
+	switch {
+	case strings.HasSuffix(low, "/responses"):
+		return u.String()
+	case strings.HasSuffix(low, "/v1"):
+		return joinLLMPath(u, "responses")
+	default:
+		return joinLLMPath(u, "v1", "responses")
+	}
+}
+
+type chatChoice struct {
+	Message struct {
+		Content string `json:"content"`
+	} `json:"message"`
+}
+
+type textPart struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type chatResponse struct {
+	Choices []chatChoice `json:"choices"`
+	Error   *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+	Content []textPart `json:"content"`
+	Output  []struct {
+		Content []textPart `json:"content"`
+	} `json:"output"`
+	Candidates []struct {
+		Content struct {
+			Parts []struct {
+				Text string `json:"text"`
+			} `json:"parts"`
+		} `json:"content"`
+	} `json:"candidates"`
+}
+
+// Sentinel errors let the retry loop classify empty / malformed output without
+// matching message strings.
+var (
+	errLLMEmpty  = errors.New("模型没有返回内容")
+	errLLMFormat = errors.New("响应不是合法 JSON")
+)
+
+// extractChatText parses model output according to the protocol; the probe sends
+// different auth headers per protocol, and real calls must parse by protocol too,
+// otherwise Anthropic/Gemini end up "passing the probe test but failing actual use".
+func extractChatText(payload []byte, protocol string) (string, error) {
+	var parsed chatResponse
+	if err := json.Unmarshal(payload, &parsed); err != nil {
+		return "", fmt.Errorf("%w: %v", errLLMFormat, err)
+	}
+	if parsed.Error != nil && parsed.Error.Message != "" {
+		return "", fmt.Errorf("模型返回错误: %s", parsed.Error.Message)
+	}
+	var b strings.Builder
+	switch protocol {
+	case "anthropic":
+		for _, p := range parsed.Content {
+			b.WriteString(p.Text)
+		}
+	case "gemini":
+		for _, c := range parsed.Candidates {
+			for _, p := range c.Content.Parts {
+				b.WriteString(p.Text)
+			}
+		}
+	case "openai_responses":
+		for _, o := range parsed.Output {
+			for _, p := range o.Content {
+				b.WriteString(p.Text)
+			}
+		}
+	default:
+		if len(parsed.Choices) > 0 {
+			// An empty content string is a failure, not success: returning it early
+			// skipped the "empty" retry category and broke downstream JSON parsing.
+			if s := strings.TrimSpace(parsed.Choices[0].Message.Content); s != "" {
+				return s, nil
+			}
+		}
+	}
+	if s := strings.TrimSpace(b.String()); s != "" {
+		return s, nil
+	}
+	return "", errLLMEmpty
+}
+
+// llmThrottle enforces the global minimum request interval, preventing batch
+// enrichment from hammering the LLM API at maximum concurrency and exhausting the quota.
+var llmThrottle struct {
+	mu     sync.Mutex
+	lastAt time.Time
+}
+
+func (a *App) throttleLLM(ctx context.Context) error {
+	minInterval := 100 * time.Millisecond
+	if a.cfg != nil && a.cfg.BatchEnrich.MinIntervalMs > 0 {
+		minInterval = time.Duration(a.cfg.BatchEnrich.MinIntervalMs) * time.Millisecond
+	}
+	if minInterval <= 0 {
+		return nil
+	}
+	// Inside the lock, only compute the wait deadline for this request; never
+	// sleep while holding the lock, so a single long wait doesn't block all LLM requests.
+	llmThrottle.mu.Lock()
+	now := time.Now()
+	var wait time.Duration
+	// A zero lastAt means the service just started: let the first request through
+	// directly (otherwise "last call in year 1 AD" yields a negative wait, and
+	// throttling would never take effect).
+	if !llmThrottle.lastAt.IsZero() {
+		wait = minInterval - now.Sub(llmThrottle.lastAt)
+		if wait < 0 {
+			wait = 0
+		}
+	}
+	llmThrottle.lastAt = now.Add(wait)
+	llmThrottle.mu.Unlock()
+	if wait > 0 {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+// llmCallError carries a retry category plus an optional server-provided delay, so the
+// retry loop can honor the configured policy without inspecting error strings.
+type llmCallError struct {
+	category   string
+	retryAfter time.Duration
+	err        error
+}
+
+func (e *llmCallError) Error() string { return e.err.Error() }
+func (e *llmCallError) Unwrap() error { return e.err }
+
+// llmRecognizeTimeout bounds one line's model call (GitHub lookup aside).
+// It must stay below the front reverse proxy's read timeout (~30s in the test
+// deployment): otherwise the proxy cuts the response first and the admin only
+// sees a bare "recognition failed", with the real cause buried in the log.
+const llmRecognizeTimeout = 25 * time.Second
+
+// recognizeBudget is the per-line ceiling including the page-source fetch that
+// now happens before the model call. Background tasks have no browser or proxy
+// waiting on them, so the extra headroom costs nothing.
+const recognizeBudget = llmRecognizeTimeout + 10*time.Second
+
+// recognizeTotalBudget bounds a whole synchronous recognition request: the
+// front reverse proxy cuts the connection at ~30s, so a request that runs
+// longer surfaces as a bare proxy error with no reason at all. 25s leaves
+// room for the response to travel back; lines that did not finish in time
+// come back as fallbacks with a reason, not as a failed request. It is a
+// var (not a const) so tests can shrink it and prove the bound.
+var recognizeTotalBudget = 25 * time.Second
+
+// shortDuration renders a duration for admin-facing messages ("25 秒").
+func shortDuration(d time.Duration) string {
+	if d >= time.Second && d%time.Second == 0 {
+		return strconv.Itoa(int(d/time.Second)) + " 秒"
+	}
+	return d.String()
+}
+
+// describeLLMError turns a model failure into a sentence the admin can act on:
+// timeout, unreachable host, wrong key, rate limit, quota, empty or malformed
+// output. Recognition used to report every one of these as "识别失败".
+func describeLLMError(err error, timeout time.Duration) string {
+	if err == nil {
+		return ""
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "模型接口超时（" + shortDuration(timeout) + "内没有返回）"
+	case errors.Is(err, context.Canceled):
+		return "请求被中断（页面关闭或前置反向代理提前断开）"
+	case errors.Is(err, errLLMEmpty):
+		return "模型返回空内容"
+	case errors.Is(err, errLLMFormat):
+		return "模型返回的不是合法 JSON"
+	}
+	var cerr *llmCallError
+	if errors.As(err, &cerr) {
+		switch cerr.category {
+		case "timeout":
+			return "模型接口超时（连接或读取超时）"
+		case "network":
+			return "无法连接模型接口（域名解析失败、网络不通或被防火墙拦截）"
+		case "rate_limit":
+			return "上游限流（HTTP 429），请稍后重试或提高配额"
+		case "quota":
+			return "上游额度不足或计费异常，请检查账户余额"
+		case "empty":
+			return "模型返回空内容"
+		case "server":
+			return cerr.Error()
+		}
+		return cerr.Error()
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return "模型接口超时（连接或读取超时）"
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		return "无法连接模型接口：" + ue.Err.Error()
+	}
+	return err.Error()
+}
+
+// defaultRetryOn is the built-in transient set used by the "default" policy.
+var defaultRetryOn = map[string]bool{
+	"empty": true, "rate_limit": true, "server": true, "timeout": true, "network": true,
+}
+
+// shouldRetryLLM applies the saved policy: "all" retries every classified failure,
+// "transient" follows the admin's checked error types, "default" uses the built-in set.
+func shouldRetryLLM(policy, retryOn, category string) bool {
+	if category == "" {
+		return false
+	}
+	switch normalizeRetryPolicy(policy) {
+	case "all":
+		return true
+	case "transient":
+		for _, part := range strings.Split(retryOn, ",") {
+			if strings.TrimSpace(part) == category {
+				return true
+			}
+		}
+		return false
+	default:
+		return defaultRetryOn[category]
+	}
+}
+
+// llmRetryBaseDelay is a variable so tests can shorten backoff; production starts at 500 ms.
+var llmRetryBaseDelay = 500 * time.Millisecond
+
+// llmRetryDelay is exponential backoff starting at llmRetryBaseDelay, capped at 8 s.
+func llmRetryDelay(attempt int) time.Duration {
+	if attempt < 0 {
+		attempt = 0
+	}
+	if attempt > 4 {
+		attempt = 4
+	}
+	d := llmRetryBaseDelay << attempt
+	if d <= 0 || d > 8*time.Second {
+		return 8 * time.Second
+	}
+	return d
+}
+
+// classifyLLMStatus maps an HTTP failure onto a retry category. Quota exhaustion is
+// separated from ordinary rate limiting: retrying a dead quota just burns attempts.
+func classifyLLMStatus(code int, body []byte, h http.Header) (string, time.Duration) {
+	var retryAfter time.Duration
+	if v := strings.TrimSpace(h.Get("Retry-After")); v != "" {
+		if secs, err := strconv.Atoi(v); err == nil && secs > 0 && secs <= 60 {
+			retryAfter = time.Duration(secs) * time.Second
+		}
+	}
+	low := strings.ToLower(string(body))
+	switch {
+	case code == 429:
+		if strings.Contains(low, "quota") || strings.Contains(low, "billing") || strings.Contains(low, "insufficient") {
+			return "quota", retryAfter
+		}
+		return "rate_limit", retryAfter
+	case code == 402:
+		return "quota", retryAfter
+	case code >= 500:
+		return "server", retryAfter
+	default:
+		return "", retryAfter
+	}
+}
+
+// llmStatusMessage keeps the upstream response body out of error messages (it can echo
+// request details); the body is logged server-side instead.
+func llmStatusMessage(code int) string {
+	switch {
+	case code == 401 || code == 403:
+		return "认证失败（HTTP " + itoa(code) + "），请检查 API Key"
+	case code == 404:
+		return "接口不存在（HTTP 404），请检查接口地址与协议"
+	case code == 429:
+		return "上游限流或额度不足（HTTP 429）"
+	case code >= 500:
+		return "上游服务异常（HTTP " + itoa(code) + "）"
+	default:
+		return "上游返回 HTTP " + itoa(code)
+	}
+}
+
+// callChat sends a chat request and returns the raw model output, retrying transient
+// failures according to the saved RetryPolicy / MaxRetries / RetryOn settings.
+// The probe (probeLLM) uses different auth headers per protocol, so the request
+// here must be built in the same protocol format, otherwise Anthropic / Gemini /
+// OpenAI Responses end up "passing the test but failing the actual call".
+func (a *App) callChat(ctx context.Context, cfg *LlmConfig, systemPrompt, userPrompt string, maxTokens int) (string, error) {
+	if cfg == nil {
+		return "", fmt.Errorf("未配置 LLM")
+	}
+	if !cfg.IsConfigured || strings.TrimSpace(cfg.ApiEndpoint) == "" || strings.TrimSpace(cfg.Model) == "" {
+		return "", fmt.Errorf("LLM 尚未配置完成（需要接口地址、密钥与模型）")
+	}
+	if _, err := validateEndpointURL(cfg.ApiEndpoint); err != nil {
+		return "", fmt.Errorf("LLM 接口地址被拒绝：%v", err)
+	}
+	if maxTokens <= 0 {
+		maxTokens = 800
+	}
+	protocol := normalizeProtocol(cfg.Protocol)
+	var endpoint string
+	var body map[string]any
+	headers := map[string]string{"Content-Type": "application/json"}
+	switch protocol {
+	case "anthropic":
+		endpoint = anthropicMessagesURL(cfg.ApiEndpoint)
+		headers["x-api-key"] = cfg.ApiKey
+		headers["anthropic-version"] = "2023-06-01"
+		body = map[string]any{
+			"model": cfg.Model, "max_tokens": maxTokens, "system": systemPrompt,
+			"messages": []map[string]string{{"role": "user", "content": userPrompt}},
+		}
+	case "gemini":
+		endpoint = geminiGenerateURL(cfg.ApiEndpoint, cfg.Model)
+		headers["x-goog-api-key"] = cfg.ApiKey
+		body = map[string]any{
+			"system_instruction": map[string]any{
+				"parts": []map[string]string{{"text": systemPrompt}},
+			},
+			"contents": []map[string]any{{
+				"role":  "user",
+				"parts": []map[string]string{{"text": userPrompt}},
+			}},
+			"generationConfig": map[string]any{"maxOutputTokens": maxTokens},
+		}
+	case "openai_responses":
+		endpoint = responsesURL(cfg.ApiEndpoint)
+		headers["Authorization"] = "Bearer " + cfg.ApiKey
+		body = map[string]any{
+			"model": cfg.Model, "instructions": systemPrompt, "input": userPrompt,
+			"max_output_tokens": maxTokens,
+		}
+	default:
+		endpoint = chatURL(cfg.ApiEndpoint)
+		headers["Authorization"] = "Bearer " + cfg.ApiKey
+		body = map[string]any{
+			"model":       cfg.Model,
+			"messages":    []map[string]string{{"role": "system", "content": systemPrompt}, {"role": "user", "content": userPrompt}},
+			"temperature": 0.3,
+			"max_tokens":  maxTokens,
+			// Most compatible endpoints support JSON mode; those that don't simply ignore this field
+			"response_format": map[string]string{"type": "json_object"},
+		}
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return "", err
+	}
+	maxRetries := cfg.MaxRetries
+	if maxRetries < 0 {
+		maxRetries = 0
+	}
+	if maxRetries > 10 {
+		maxRetries = 10
+	}
+	for attempt := 0; ; attempt++ {
+		// Throttle every attempt: a retry must not bypass the global minimum interval.
+		if err := a.throttleLLM(ctx); err != nil {
+			return "", err
+		}
+		text, err := a.callChatOnce(ctx, endpoint, headers, raw, protocol)
+		if err == nil {
+			return text, nil
+		}
+		var cerr *llmCallError
+		if !errors.As(err, &cerr) || attempt >= maxRetries ||
+			!shouldRetryLLM(cfg.RetryPolicy, cfg.RetryOn, cerr.category) {
+			return "", err
+		}
+		delay := llmRetryDelay(attempt)
+		if cerr.retryAfter > delay {
+			delay = cerr.retryAfter
+		}
+		if delay > 30*time.Second {
+			delay = 30 * time.Second
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		}
+	}
+}
+
+// callChatOnce performs one HTTP attempt and classifies its failure for the retry loop.
+func (a *App) callChatOnce(ctx context.Context, endpoint string, headers map[string]string, body []byte, protocol string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := llmHTTPClient().Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		category := "network"
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			category = "timeout"
+		}
+		return "", &llmCallError{category: category, err: fmt.Errorf("请求失败: %w", err)}
+	}
+	defer resp.Body.Close()
+	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		a.logf("LLM 上游返回 HTTP %d: %s", resp.StatusCode, truncate(string(payload), 300))
+		category, retryAfter := classifyLLMStatus(resp.StatusCode, payload, resp.Header)
+		return "", &llmCallError{
+			category: category, retryAfter: retryAfter,
+			err: fmt.Errorf("%s", llmStatusMessage(resp.StatusCode)),
+		}
+	}
+	text, err := extractChatText(payload, protocol)
+	if err != nil {
+		// A model-level error returned with HTTP 200 is usually an upstream hiccup;
+		// treating it as "server" keeps it eligible for the default retry set.
+		category := "server"
+		switch {
+		case errors.Is(err, errLLMFormat):
+			category = "format"
+		case errors.Is(err, errLLMEmpty):
+			category = "empty"
+		}
+		return "", &llmCallError{category: category, err: err}
+	}
+	return text, nil
+}

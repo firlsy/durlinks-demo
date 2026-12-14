@@ -2,6 +2,8 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -9,82 +11,22 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 )
-
-// handleStats GET /api/admin/stats
-func (a *App) handleStats(w http.ResponseWriter, r *http.Request) {
-	type kv struct {
-		sql string
-		dst *int
-	}
-	var total, hidden, aiCount, subCount, netdisk, download int
-	queries := []kv{
-		{`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False(), &total},
-		{`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "IsHidden" = ` + a.db.True(), &hidden},
-		{`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "ImportSource" = 1`, &aiCount},
-		{`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "ImportSource" = 2`, &subCount},
-		{`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "LinkType" = '网盘'`, &netdisk},
-		{`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = ` + a.db.False() + ` AND "LinkType" = '下载直链'`, &download},
-	}
-	for _, q := range queries {
-		if err := a.db.sql.QueryRow(q.sql).Scan(q.dst); err != nil {
-			writeInternalErr(w, err)
-			return
-		}
-	}
-	// Group count is deduplicated after splitting on commas (consistent with the filter page), not COUNT(DISTINCT GroupName)
-	groups := 0
-	groupSet := map[string]bool{}
-	rows, err := a.db.sql.Query(`SELECT "GroupName" FROM "Links" WHERE "IsDeleted" = ` + a.db.False())
-	if err != nil {
-		writeInternalErr(w, err)
-		return
-	}
-	for rows.Next() {
-		var g sql.NullString
-		if err := rows.Scan(&g); err != nil {
-			rows.Close()
-			writeInternalErr(w, err)
-			return
-		}
-		if g.Valid {
-			for _, atom := range strings.Split(g.String, ",") {
-				if s := strings.TrimSpace(atom); s != "" {
-					groupSet[s] = true
-				}
-			}
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		writeInternalErr(w, err)
-		return
-	}
-	rows.Close()
-	groups = len(groupSet)
-	// Tag count only counts in-use tags (with LinkTags associations), excluding orphan tags
-	tags := 0
-	if err := a.db.sql.QueryRow(`SELECT COUNT(DISTINCT tg."Id") FROM "Tags" tg WHERE EXISTS (SELECT 1 FROM "LinkTags" lt WHERE lt."TagId" = tg."Id")`).Scan(&tags); err != nil {
-		writeInternalErr(w, err)
-		return
-	}
-	writeOK(w, map[string]int{
-		"total": total, "hidden": hidden, "aiCount": aiCount, "subCount": subCount,
-		"groups": groups, "tags": tags, "netdisk": netdisk, "download": download,
-	})
-}
 
 // handleAdminLinks GET /api/admin/links
 func (a *App) handleAdminLinks(w http.ResponseWriter, r *http.Request) {
-	q := parseLinkQuery(r)
-	items, total, err := a.db.queryLinks(q, false)
+	q, err := parseLinkQuery(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Clamped like the SSR pages: an out-of-range page reports the last valid
+	// page instead of "page 5000/3, 0 items".
+	items, total, page, size, err := a.db.queryLinksClamped(q, false, adminMaxPageSize)
 	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
-	page := max(1, q.Page)
-	size := clamp(q.PageSize, 1, adminMaxPageSize)
 	totalPages := 0
 	if size > 0 {
 		totalPages = (total + size - 1) / size
@@ -104,7 +46,31 @@ func (a *App) handleSetHidden(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Links" SET "IsHidden" = ? WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()), a.db.BoolValue(dto.Hidden), id)
+	// M2 (global logic 2026-12-10): a pending submission shares IsHidden
+	// with manual hides — flipping it to visible would publish unreviewed
+	// content, bypassing review. Refuse pending rows outright.
+	var subState int
+	if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT "SubmissionState" FROM "Links" WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond(`"Links"`)), id).Scan(&subState); err != nil {
+		if err == sql.ErrNoRows {
+			writeErr(w, http.StatusNotFound, "链接不存在")
+			return
+		}
+		writeInternalErr(w, err)
+		return
+	}
+	if subState == SubmissionPending {
+		writeErr(w, http.StatusBadRequest, "待审核的投稿不能更改隐藏状态，请先审核")
+		return
+	}
+	// A manual hide/unhide takes the row back under manual control: clear
+	// the Phase 3 auto-hide marker, so a later healthy probe does not
+	// unhide a link the admin hid on purpose (and a later failure
+	// re-hides it only by counting 3 fresh consecutive failures).
+	// Unhiding also resets the failure streak: the admin looked at this
+	// link and chose to show it again, so it gets a fresh chance instead
+	// of being re-hidden by the very next failed probe (its streak was 3).
+	hideSQL := `UPDATE "Links" SET ` + manualHiddenSetSQL(dto.Hidden) + ` WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False() + ` AND ` + a.db.siteVisibleLinkCond(`"Links"`)
+	res, err := a.db.sql.Exec(a.db.Rebind(hideSQL), a.db.BoolValue(dto.Hidden), id)
 	if err != nil {
 		writeInternalErr(w, err)
 		return
@@ -116,69 +82,53 @@ func (a *App) handleSetHidden(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"id": id, "isHidden": dto.Hidden})
 }
 
-// softDeleteLinks marks links deleted. Pending submission items are moved to rejected
-// and their batch status is recomputed in the same transaction: otherwise a deleted
-// pending item stays invisible to review while still counting as "pending", so the
-// batch can never reach a final state.
-func (a *App) softDeleteLinks(ids []int) (int, error) {
-	if len(ids) == 0 {
-		return 0, nil
+// handleSetStarred POST /api/admin/links/{id}/star — featured channel: star or
+// unstar a link. The body carries an explicit value (not a toggle), so a
+// double-click or a retried request cannot flip the star twice. Starring
+// records StarredAt (the featured list orders by it, newest first);
+// unstarring clears both. Visibility is not touched here: featured is
+// derived — a starred link still needs IsHidden=false, SubmissionState<>1
+// and a web-visible library to appear, so hiding one drops it from featured
+// while the star itself is kept.
+func (a *App) handleSetStarred(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r, "id")
+	if !ok {
+		writeErr(w, http.StatusNotFound, "链接不存在")
+		return
 	}
-	if len(ids) > maxBatchIDs {
-		ids = ids[:maxBatchIDs]
+	var dto StarredDto
+	if err := decodeJSON(r, &dto, 1<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
 	}
-	ph := placeholders(len(ids))
-	idArgs := intsToArgs(ids)
-
-	tx, err := a.db.sql.Begin()
+	if dto.Starred == nil {
+		writeErr(w, http.StatusBadRequest, "缺少 starred 参数")
+		return
+	}
+	var res sql.Result
+	var err error
+	if *dto.Starred {
+		res, err = a.db.sql.Exec(a.db.Rebind(`UPDATE "Links" SET "IsStarred" = ?, "StarredAt" = ? WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond(`"Links"`)), a.db.BoolValue(true), a.db.now(), id)
+	} else {
+		res, err = a.db.sql.Exec(a.db.Rebind(`UPDATE "Links" SET "IsStarred" = ?, "StarredAt" = NULL WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond(`"Links"`)), a.db.BoolValue(false), id)
+	}
 	if err != nil {
-		return 0, err
+		writeInternalErr(w, err)
+		return
 	}
-	defer tx.Rollback()
-
-	rows, err := tx.Query(a.db.Rebind(`SELECT DISTINCT "SubmissionId" FROM "Links"
-		WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionId" IS NOT NULL AND "Id" IN (`+ph+`)`), idArgs...)
-	if err != nil {
-		return 0, err
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeErr(w, http.StatusNotFound, "链接不存在")
+		return
 	}
-	var submissionIDs []int
-	for rows.Next() {
-		var sid int
-		if err := rows.Scan(&sid); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		submissionIDs = append(submissionIDs, sid)
+	// Re-read the stored value instead of echoing the request: if another
+	// admin changed the star in between, the UI must show the truth
+	// (featured-admin logic C4).
+	var stored any
+	if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT "IsStarred" FROM "Links" WHERE "Id" = ?`), id).Scan(&stored); err != nil {
+		writeInternalErr(w, err)
+		return
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return 0, err
-	}
-	rows.Close()
-
-	res, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsDeleted" = ? WHERE "IsDeleted" = `+a.db.False()+` AND "Id" IN (`+ph+`)`),
-		append([]any{a.db.BoolValue(true)}, idArgs...)...)
-	if err != nil {
-		return 0, err
-	}
-	affected, _ := res.RowsAffected()
-
-	// A deleted item that was still awaiting review is effectively a rejection.
-	stateArgs := append([]any{SubmissionRejected, SubmissionPending}, intsToArgs(ids)...)
-	if _, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "SubmissionState" = ?
-		WHERE "IsDeleted" = `+a.db.True()+` AND "SubmissionState" = ? AND "Id" IN (`+ph+`)`),
-		stateArgs...); err != nil {
-		return 0, err
-	}
-	for _, sid := range submissionIDs {
-		if err := a.syncBatchStatusQ(tx, sid); err != nil {
-			return 0, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return int(affected), nil
+	writeOK(w, map[string]any{"id": id, "isStarred": scanBool(stored)})
 }
 
 // handleSoftDelete DELETE /api/admin/links/{id}
@@ -206,12 +156,34 @@ func (a *App) handleBatchHidden(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	affected, err := a.execOnIDs(dto.IDs, `UPDATE "Links" SET "IsHidden" = ? WHERE "IsDeleted" = `+a.db.False()+` AND "Id" IN (%s)`, a.db.BoolValue(dto.Hidden))
+	// Like the single toggle above: a manual batch hide/unhide clears the
+	// Phase 3 auto-hide marker, so the rows are under manual control again.
+	// Unhiding also resets the failure streak (fresh chance per row).
+	// M2 (global logic 2026-12-10): pending submissions are skipped, not
+	// flipped — unhiding one would publish unreviewed content. The skipped
+	// count is reported so the admin knows why affected < selected.
+	batchHideSQL := `UPDATE "Links" SET ` + manualHiddenSetSQL(dto.Hidden) + ` WHERE "IsDeleted" = ` + a.db.False() + ` AND "SubmissionState" <> 1 AND ` + a.db.siteVisibleLinkCond(`"Links"`) + ` AND "Id" IN (%s)`
+	affected, err := a.execOnIDs(dto.IDs, batchHideSQL, a.db.BoolValue(dto.Hidden))
 	if err != nil {
+		if errors.Is(err, errBatchTooLarge) {
+			writeErr(w, http.StatusBadRequest, "一次最多操作 1000 条链接")
+			return
+		}
 		writeInternalErr(w, err)
 		return
 	}
-	writeOK(w, map[string]any{"affected": affected, "hidden": dto.Hidden})
+	var skippedPending int
+	if len(dto.IDs) > 0 {
+		if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" = 1 AND "Id" IN (`+placeholders(len(dto.IDs))+`)`), intsToArgs(dto.IDs)...).Scan(&skippedPending); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+	}
+	var skippedSiteHidden int
+	if len(dto.IDs) > 0 {
+		_ = a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND NOT `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (`+placeholders(len(dto.IDs))+`)`), intsToArgs(dto.IDs)...).Scan(&skippedSiteHidden)
+	}
+	writeOK(w, map[string]any{"affected": affected, "hidden": dto.Hidden, "skippedPending": skippedPending, "skippedSiteHidden": skippedSiteHidden})
 }
 
 func (a *App) handleBatchDelete(w http.ResponseWriter, r *http.Request) {
@@ -222,35 +194,100 @@ func (a *App) handleBatchDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	affected, err := a.softDeleteLinks(dto.IDs)
 	if err != nil {
+		if errors.Is(err, errBatchTooLarge) {
+			writeErr(w, http.StatusBadRequest, "一次最多删除 1000 项")
+			return
+		}
 		writeInternalErr(w, err)
 		return
 	}
-	writeOK(w, map[string]any{"affected": affected, "deleted": true})
+	var skippedSiteHidden int
+	if len(dto.IDs) > 0 {
+		_ = a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND NOT `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (`+placeholders(len(dto.IDs))+`)`), intsToArgs(dto.IDs)...).Scan(&skippedSiteHidden)
+	}
+	writeOK(w, map[string]any{"affected": affected, "deleted": true, "skippedSiteHidden": skippedSiteHidden})
 }
 
-// maxBatchIDs caps IDs per batch operation, preventing overly long IN clauses that
-// cause database errors or memory issues.
-const maxBatchIDs = 1000
+// linkTextCaps is the single "field × cap" table for free-text link fields
+// (runes, except the URL cap which is bytes, matching the admin URL check).
+// The admin save path (overlongText below), the submission path
+// (handlers_submit.go) and the import path (validateParsedLink in
+// handlers_import.go) all read these numbers, so a cap changed here changes
+// everywhere — do not re-declare the same numbers in those files.
+//
+// Granularity (L5, 2026-12-09 cleanup): group/platform are counted
+// per atom everywhere — the admin path splits the stored comma-separated
+// field first (overlongMultiText), exactly like submission/import do, so a
+// value the submission path accepted can never be rejected by the admin
+// save path for the same field. The alternative (a whole-field cap on top
+// of the per-atom caps) was rejected: it would reintroduce the same
+// two-definitions problem at a different threshold. Every other field is
+// a single value and keeps its whole-field cap.
+const (
+	linkCapTitle       = 200  // whole title
+	linkCapSummary     = 2000 // whole summary
+	linkCapRemark      = 2000 // whole remark
+	linkCapGroup       = 200  // admin: whole field; submit/import: each atom
+	linkCapPlatform    = 200  // admin: whole field; submit/import: each atom
+	linkCapLinkType    = 200  // whole link type (single value)
+	linkCapVersion     = 100
+	linkCapExtractCode = 100
+	linkCapExpireAt    = 100
+	linkCapURLBytes    = 2000 // bytes, not runes
+)
 
-func (a *App) execOnIDs(ids []int, sqlFmt string, head ...any) (int, error) {
-	if len(ids) == 0 {
-		return 0, nil
+// textLimit caps one free-text field at save time (runes, like
+// normalizeCategoryName's 200-rune cap). A nil value means "not supplied".
+type textLimit struct {
+	label string
+	val   *string
+	max   int
+}
+
+// overlongText returns an error message when any supplied field exceeds its
+// cap, or "" when all are within limits.
+func overlongText(fields []textLimit) string {
+	for _, f := range fields {
+		if f.val != nil && len([]rune(*f.val)) > f.max {
+			return f.label + "不能超过 " + itoa(f.max) + " 个字符"
+		}
 	}
-	// SQLite's variable limit is usually 999, PostgreSQL's is 65535; truncate uniformly to a safe range.
-	if len(ids) > maxBatchIDs {
-		ids = ids[:maxBatchIDs]
+	return ""
+}
+
+// overlongMultiText is overlongText for comma-separated multi-value fields
+// (group/platform): each atom is capped, not the joined field (L5). A
+// submission may store "atom,atom" up to 3 atoms of 200 runes each; the
+// admin save path must accept the same values it could not have rejected
+// at submission time.
+func overlongMultiText(label string, val *string, max int) string {
+	if val == nil {
+		return ""
 	}
-	ph := placeholders(len(ids))
-	args := append([]any{}, head...)
-	for _, id := range ids {
-		args = append(args, id)
+	for _, atom := range splitMultiValue(*val) {
+		if len([]rune(atom)) > max {
+			return label + "单个值不能超过 " + itoa(max) + " 个字符"
+		}
 	}
-	res, err := a.db.sql.Exec(a.db.Rebind(strings.Replace(sqlFmt, "%s", ph, 1)), args...)
-	if err != nil {
-		return 0, err
+	return ""
+}
+
+// autoHiddenMatchSQL is the Phase 3 predicate for "this row is an
+// auto-hidden failed link matching the given first URL" (D1). The 409
+// prompt in handleCreateLink and replaceLinkRow's re-validation share
+// this text: if the match rule ever changes, both must move together.
+const autoHiddenMatchSQL = `"AutoHiddenAt" IS NOT NULL AND ("Url" = ? OR "Id" IN (SELECT "LinkId" FROM "LinkUrls" WHERE "Url" = ?))`
+
+// manualHiddenSetSQL is the SET fragment for a manual visibility change
+// (D2): the single toggle, the batch toggle and the edit path share the
+// rule — clear the Phase 3 auto-hide marker, so a later healthy probe
+// does not undo the admin's own choice; unhiding also resets the
+// failure streak (fresh chance: 3 new failures to re-hide).
+func manualHiddenSetSQL(hidden bool) string {
+	if hidden {
+		return `"IsHidden" = ?, "AutoHiddenAt" = NULL`
 	}
-	n, _ := res.RowsAffected()
-	return int(n), nil
+	return `"IsHidden" = ?, "AutoHiddenAt" = NULL, "CheckFailStreak" = 0`
 }
 
 // handleCreateLink POST /api/admin/links
@@ -264,8 +301,40 @@ func (a *App) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "标题和链接至少填一项")
 		return
 	}
-	if len(dto.URL) > 2000 {
+	if len(dto.URL) > linkCapURLBytes {
 		writeErr(w, http.StatusBadRequest, "链接过长")
+		return
+	}
+	// Free-text length caps: without these only the 2MB body cap stands
+	// between a pasted essay and the Title column.
+	if msg := overlongText([]textLimit{
+		{"标题", &dto.Title, linkCapTitle},
+		{"摘要", dto.Summary, linkCapSummary},
+		{"备注", dto.Remark, linkCapRemark},
+		{"链接形式", dto.LinkType, linkCapLinkType},
+		{"版本", dto.Version, linkCapVersion},
+		{"提取码", dto.ExtractCode, linkCapExtractCode},
+		{"有效期", dto.ExpireAt, linkCapExpireAt},
+	}); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	// L5: group/platform are multi-value fields — cap each atom, not the
+	// joined field (see overlongMultiText).
+	if msg := overlongMultiText("分组", dto.GroupName, linkCapGroup); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	if msg := overlongMultiText("平台", dto.Platform, linkCapPlatform); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	// LinkType is a single-value field: a comma inside it would be read as a
+	// separator by the multi-value matching, so it is rejected like
+	// normalizeCategoryName rejects commas in dictionary names. (GroupName /
+	// Platform are multi-value fields where commas are the separator.)
+	if dto.LinkType != nil && strings.Contains(*dto.LinkType, ",") {
+		writeErr(w, http.StatusBadRequest, "链接形式不能包含英文逗号")
 		return
 	}
 	libID, err := a.db.resolveLibraryID(dto.LibraryID)
@@ -294,14 +363,42 @@ func (a *App) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 	}
 	title := dto.Title
 	if strings.TrimSpace(title) == "" {
-		if d := extractDomain(firstURL); d != "" {
-			title = d
-		} else {
-			title = firstURL
-		}
+		title = fallbackTitle(firstURL)
 	}
 	linkType := nz(ptrStr(dto.LinkType), "普通网址")
 	groupName := nz(ptrStr(dto.GroupName), "未分类")
+
+	// Phase 3 replace prompt: adding a URL that already exists as an
+	// auto-hidden failed link must not silently create a duplicate row.
+	// The first call comes back 409 auto_hidden_exists and the frontend
+	// asks whether to replace the old row with the new content; a
+	// confirmed resend carries ReplaceID naming that row. The match is
+	// scoped to this library (same scope as the import dedup, P2-5): the
+	// same URL may legitimately live in two libraries, and a replace
+	// here must only ever touch a row in the library being added to.
+	// Rows with no library (NULL, pre-library legacy rows) match any
+	// library: they are unassigned, and replacing one moves it into the
+	// library chosen here.
+	var autoHiddenID int
+	var autoHiddenTitle string
+	if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT "Id", "Title" FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND ("LibraryId" = ? OR "LibraryId" IS NULL) AND `+autoHiddenMatchSQL+` ORDER BY "Id" LIMIT 1`), *libID, firstURL, firstURL).Scan(&autoHiddenID, &autoHiddenTitle); err != nil && err != sql.ErrNoRows {
+		writeInternalErr(w, err)
+		return
+	}
+	if dto.ReplaceID == nil {
+		if autoHiddenID != 0 {
+			// existingId is what the frontend resends as replaceId on
+			// confirm; the message already names the old title.
+			writeJSON(w, http.StatusConflict, map[string]any{"message": "该链接因多次检测失效已被自动隐藏（「" + autoHiddenTitle + "」），是否用新内容替换它？", "code": "auto_hidden_exists", "existingId": autoHiddenID})
+			return
+		}
+	} else if *dto.ReplaceID != autoHiddenID {
+		// The prompt named a different row (stale form, or the row
+		// recovered, was deleted or was edited since): refuse rather
+		// than replace a row the admin never saw.
+		writeErr(w, http.StatusBadRequest, "该链接不是可替换的自动隐藏链接，请刷新后重试")
+		return
+	}
 
 	tx, err := a.db.sql.Begin()
 	if err != nil {
@@ -310,32 +407,68 @@ func (a *App) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
-	newID, err := a.insertLink(tx, &Link{
-		SortOrder: maxSort + 1, LinkType: linkType, GroupName: groupName, Title: title, URL: urlText,
-		ExtractCode: dto.ExtractCode, ExpireAt: dto.ExpireAt, Platform: dto.Platform, Version: dto.Version,
-		Remark: dto.Remark, Summary: dto.Summary, ImportSource: ImportManual, LibraryID: libID,
-	})
+	// Re-check the target inside the transaction (locking its row on PG):
+	// a library hidden between resolve and write must not receive the row.
+	if ok, err := a.db.lockVisibleLibraryQ(tx, *libID); err != nil {
+		writeInternalErr(w, err)
+		return
+	} else if !ok {
+		writeErr(w, http.StatusBadRequest, "发布库不存在或已全站隐藏")
+		return
+	}
+
+	// Normalize the category spellings to the dictionary before writing the
+	// row: the row must carry "Web" when the dictionary already has it, not
+	// the "web" the user typed.
+	canon, err := a.ensureLinkCategories(tx, linkType, groupName, ptrStr(dto.Platform))
 	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
-	for i, u := range splitLines(urlText) {
-		if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "LinkUrls" ("LinkId","Url","SortOrder") VALUES (?,?,?)`), newID, u, i); err != nil {
+	linkType, groupName = canon.linkType, canon.groupName
+	platform := dto.Platform
+	if platform != nil {
+		p := canon.platform
+		platform = &p
+	}
+
+	var storedIcon string
+	newID := 0
+	if dto.ReplaceID != nil {
+		icon, err := a.replaceLinkRow(tx, *dto.ReplaceID, replaceLinkInput{
+			LinkType: linkType, GroupName: groupName, Title: title, URL: urlText,
+			ExtractCode: dto.ExtractCode, ExpireAt: dto.ExpireAt, Platform: platform,
+			Version: dto.Version, Remark: dto.Remark, Summary: dto.Summary,
+			LibraryID: libID, Tags: dto.Tags, SubLinks: dto.SubLinks,
+		})
+		if err != nil {
+			if err == sql.ErrNoRows {
+				writeErr(w, http.StatusBadRequest, "该链接不是可替换的自动隐藏链接，请刷新后重试")
+			} else {
+				writeInternalErr(w, err)
+			}
+			return
+		}
+		storedIcon = icon
+		newID = *dto.ReplaceID
+	} else {
+		var err error
+		newID, err = a.insertLink(tx, &Link{
+			SortOrder: maxSort + 1, LinkType: linkType, GroupName: groupName, Title: title, URL: urlText,
+			ExtractCode: dto.ExtractCode, ExpireAt: dto.ExpireAt, Platform: platform, Version: dto.Version,
+			Remark: dto.Remark, Summary: dto.Summary, ImportSource: ImportManual, LibraryID: libID,
+		})
+		if err != nil {
 			writeInternalErr(w, err)
 			return
 		}
-	}
-	if err := a.replaceTags(tx, newID, dto.Tags); err != nil {
-		writeInternalErr(w, err)
-		return
-	}
-	if err := a.ensureLinkCategories(tx, linkType, groupName, ptrStr(dto.Platform)); err != nil {
-		writeInternalErr(w, err)
-		return
-	}
-	if err := a.replaceSubLinks(tx, newID, dto.SubLinks); err != nil {
-		writeInternalErr(w, err)
-		return
+		// Fresh rows have no LinkUrls yet, so the DELETE inside
+		// writeLinkDetails is a no-op here; the helper keeps the create
+		// and replace paths writing the same detail set (D3).
+		if err := a.writeLinkDetails(tx, newID, urlText, dto.Tags, dto.SubLinks); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		writeInternalErr(w, err)
@@ -343,148 +476,12 @@ func (a *App) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 	}
 	// Icon resolution needs the public internet and must not slow the save down; the
 	// row exists now, so the goroutine can fill IconUrl whenever the site answers.
-	a.refreshLinkIcon(newID, urlText)
+	// A replaced row keeps its icon (the main address is unchanged); only
+	// resolve again when it never had one.
+	if dto.ReplaceID == nil || strings.TrimSpace(storedIcon) == "" {
+		a.refreshLinkIcon(newID, urlText)
+	}
 	writeOK(w, map[string]int{"id": newID})
-}
-
-func (a *App) insertLink(tx *sql.Tx, l *Link) (int, error) {
-	created := a.db.now()
-	if !l.CreatedAt.IsZero() {
-		if a.db.pg {
-			created = l.CreatedAt.UTC()
-		} else {
-			created = l.CreatedAt.UTC().Format(time.RFC3339Nano)
-		}
-	}
-	if a.db.pg {
-		var id int
-		err := tx.QueryRow(a.db.Rebind(`INSERT INTO "Links"
-			("SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","CreatedAt","ImportSource","IsHidden","IsDeleted","SubmissionState","SubmissionId","LibraryId","PendingTags")
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING "Id"`),
-			l.SortOrder, l.LinkType, l.GroupName, l.Title, l.URL, nptr(l.ExtractCode), nptr(l.ExpireAt), nptr(l.Platform),
-			nptr(l.Version), nptr(l.Remark), nptr(l.Summary), created, int(l.ImportSource), a.db.BoolValue(l.IsHidden),
-			a.db.BoolValue(l.IsDeleted), l.SubmissionState, l.SubmissionID, l.LibraryID, l.PendingTags).Scan(&id)
-		return id, err
-	}
-	res, err := tx.Exec(a.db.Rebind(`INSERT INTO "Links"
-		("SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","CreatedAt","ImportSource","IsHidden","IsDeleted","SubmissionState","SubmissionId","LibraryId","PendingTags")
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
-		l.SortOrder, l.LinkType, l.GroupName, l.Title, l.URL, nptr(l.ExtractCode), nptr(l.ExpireAt), nptr(l.Platform),
-		nptr(l.Version), nptr(l.Remark), nptr(l.Summary), created, int(l.ImportSource),
-		a.db.BoolValue(l.IsHidden), a.db.BoolValue(l.IsDeleted), l.SubmissionState, l.SubmissionID, l.LibraryID, l.PendingTags)
-	if err != nil {
-		return 0, err
-	}
-	last, err := res.LastInsertId()
-	return int(last), err
-}
-
-// replaceSubLinks writes sub-links in overwrite mode (maps to the "附属链接" column of the import template).
-// Empty values, invalid protocols, and duplicate addresses are dropped; at most 20 are kept,
-// so a row can't swallow an entire address book.
-func (a *App) replaceSubLinks(tx *sql.Tx, linkID int, subs []SubLinkDto) error {
-	if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "LinkSubLinks" WHERE "LinkId" = ?`), linkID); err != nil {
-		return err
-	}
-	seen := map[string]bool{}
-	n := 0
-	for _, s := range subs {
-		raw := strings.TrimSpace(s.URL)
-		if raw == "" {
-			continue
-		}
-		// Users often paste "pan.baidu.com/s/xxx" directly; adding the protocol is friendlier than erroring
-		if !strings.Contains(raw, "://") {
-			raw = "https://" + strings.TrimLeft(raw, "/")
-		}
-		u, err := sanitizeLinkURL(raw)
-		if err != nil || strings.TrimSpace(u) == "" {
-			continue
-		}
-		if seen[u] {
-			continue
-		}
-		seen[u] = true
-		var title any
-		if s.Title != nil {
-			if t := strings.TrimSpace(*s.Title); t != "" {
-				title = t
-			}
-		}
-		if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "LinkSubLinks" ("LinkId","Url","Title","SortOrder") VALUES (?,?,?,?)`), linkID, u, title, n); err != nil {
-			return err
-		}
-		n++
-		if n >= 20 {
-			break
-		}
-	}
-	return nil
-}
-
-// replaceTags writes link tags in overwrite mode (dedup, auto-create tags).
-func (a *App) replaceTags(tx *sql.Tx, linkID int, tags []string) error {
-	if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "LinkTags" WHERE "LinkId" = ?`), linkID); err != nil {
-		return err
-	}
-	seen := map[string]bool{}
-	for _, raw := range tags {
-		name := strings.TrimSpace(raw)
-		if name == "" || seen[strings.ToLower(name)] {
-			continue
-		}
-		seen[strings.ToLower(name)] = true
-		var tagID int
-		err := tx.QueryRow(a.db.Rebind(`SELECT "Id" FROM "Tags" WHERE "Name" = ?`), name).Scan(&tagID)
-		if err == sql.ErrNoRows {
-			// Under concurrency, an identically named tag may already have been inserted by another
-			// request: UPSERT swallows the unique-index conflict then re-queries.
-			// Can't rely on "re-query after insert failure" — PostgreSQL marks the whole
-			// transaction of a failed statement as aborted.
-			if _, insErr := tx.Exec(a.db.Rebind(`INSERT INTO "Tags" ("Name") VALUES (?) ON CONFLICT ("Name") DO NOTHING`), name); insErr != nil {
-				return insErr
-			}
-			if err := tx.QueryRow(a.db.Rebind(`SELECT "Id" FROM "Tags" WHERE "Name" = ?`), name).Scan(&tagID); err != nil {
-				return err
-			}
-		} else if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "LinkTags" ("LinkId","TagId") VALUES (?,?)`), linkID, tagID); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// ensureLinkCategories adds values typed into the link form to the option
-// dictionaries (link type / group / platform). Those fields are free text, but
-// the dropdowns read only the dictionaries: without this, a newly typed group
-// exists on the link yet never shows up as a candidate until the next restart
-// backfill.
-func (a *App) ensureLinkCategories(tx *sql.Tx, linkType, groupName, platform string) error {
-	add := func(table, name string) error {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			return nil
-		}
-		_, err := tx.Exec(a.db.Rebind(`INSERT INTO "`+table+`" ("Name") VALUES (?) ON CONFLICT ("Name") DO NOTHING`), name)
-		return err
-	}
-	if err := add("LinkTypes", linkType); err != nil {
-		return err
-	}
-	for _, g := range splitMultiValue(groupName) {
-		if err := add("Groups", g); err != nil {
-			return err
-		}
-	}
-	for _, p := range splitMultiValue(platform) {
-		if err := add("Platforms", p); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // handleUpdateLink PUT /api/admin/links/{id}
@@ -499,8 +496,37 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if dto.URL != nil && len(strings.TrimSpace(*dto.URL)) > 2000 {
+	if dto.URL != nil && len(strings.TrimSpace(*dto.URL)) > linkCapURLBytes {
 		writeErr(w, http.StatusBadRequest, "链接过长")
+		return
+	}
+	if msg := overlongText([]textLimit{
+		{"标题", dto.Title, linkCapTitle},
+		{"摘要", dto.Summary, linkCapSummary},
+		{"备注", dto.Remark, linkCapRemark},
+		{"链接形式", dto.LinkType, linkCapLinkType},
+		{"版本", dto.Version, linkCapVersion},
+		{"提取码", dto.ExtractCode, linkCapExtractCode},
+		{"有效期", dto.ExpireAt, linkCapExpireAt},
+	}); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	// L5: group/platform are multi-value fields — cap each atom, not the
+	// joined field (see overlongMultiText).
+	if msg := overlongMultiText("分组", dto.GroupName, linkCapGroup); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	if msg := overlongMultiText("平台", dto.Platform, linkCapPlatform); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	// LinkType is a single-value field: a comma inside it would be read as a
+	// separator by the multi-value matching, so it is rejected like
+	// normalizeCategoryName rejects commas in dictionary names.
+	if dto.LinkType != nil && strings.Contains(*dto.LinkType, ",") {
+		writeErr(w, http.StatusBadRequest, "链接形式不能包含英文逗号")
 		return
 	}
 
@@ -512,7 +538,7 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 
 	var exists int
-	if err := tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()), id).Scan(&exists); err != nil {
+	if err := tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND ("SubmissionState" = 1 OR `+a.db.siteVisibleLinkCond(`"Links"`)+`)`), id).Scan(&exists); err != nil {
 		writeInternalErr(w, err)
 		return
 	}
@@ -520,11 +546,47 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "链接不存在")
 		return
 	}
-	// Current URL and icon decide whether the icon has to be resolved again: an edit
-	// that only touches the title must not blast a needless request at the site.
+	// Current URL, icon and auto-hide marker decide whether the icon and
+	// the probe state have to be reset: an edit that only touches the
+	// title must not blast a needless request at the site, and must not
+	// touch the probe state either.
 	var storedURL, storedIcon sql.NullString
-	if err := tx.QueryRow(a.db.Rebind(`SELECT "Url", COALESCE("IconUrl", '') FROM "Links" WHERE "Id" = ?`), id).
-		Scan(&storedURL, &storedIcon); err != nil {
+	var storedAutoHiddenRaw any
+	var storedSubState int
+	var storedLibID sql.NullInt64
+	if err := tx.QueryRow(a.db.Rebind(`SELECT "Url", COALESCE("IconUrl", ''), "AutoHiddenAt", "SubmissionState", "LibraryId" FROM "Links" WHERE "Id" = ?`), id).
+		Scan(&storedURL, &storedIcon, &storedAutoHiddenRaw, &storedSubState, &storedLibID); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	storedAutoHidden := scanTime(storedAutoHiddenRaw)
+	// Current library site-hidden? Only reachable for a pending submission
+	// (the exists check above admits SubmissionState=1); used to reject
+	// IsHidden edits and to skip icon refresh for hidden libraries.
+	curLibHidden := false
+	if storedLibID.Valid {
+		// Inside the transaction: must go through tx (SQLite single
+		// connection — a pool query here deadlocks).
+		var hidden any
+		err := tx.QueryRow(a.db.Rebind(`SELECT "IsSiteHidden" FROM "PublishLibraries" WHERE "Id" = ?`), storedLibID.Int64).Scan(&hidden)
+		if err != nil && err != sql.ErrNoRows {
+			writeInternalErr(w, err)
+			return
+		}
+		curLibHidden = err == nil && scanBool(hidden)
+	}
+	if storedSubState == SubmissionPending && dto.IsHidden != nil {
+		// Pending rows share IsHidden with the review state; flipping it
+		// here would corrupt the review queue.
+		writeErr(w, http.StatusBadRequest, "待审核链接不能修改隐藏状态，请先完成审核")
+		return
+	}
+
+	// Same normalization as create: the row stores the dictionary spelling,
+	// so saving "web" over a "Web" dictionary does not leave a case variant
+	// behind on the row.
+	canon, err := a.ensureLinkCategories(tx, ptrStr(dto.LinkType), ptrStr(dto.GroupName), ptrStr(dto.Platform))
+	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
@@ -539,7 +601,19 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 	// be resolved against exactly that address.
 	finalURL := storedURL.String
 	iconStale := false
-	if dto.LibraryID != nil {
+	if dto.LibraryID != nil && storedSubState == SubmissionPending &&
+		!(storedLibID.Valid && int64(*dto.LibraryID) == storedLibID.Int64) {
+		// A pending submission keeps the library it was submitted to until
+		// review decides it; moving it via the edit form would bypass the
+		// review queue's library accounting. Naming the current library
+		// (the review edit form does) stays a no-op below.
+		writeErr(w, http.StatusBadRequest, "待审核链接不能更改发布库，请先完成审核")
+		return
+	}
+	if dto.LibraryID != nil && !(storedSubState == SubmissionPending && storedLibID.Valid && int64(*dto.LibraryID) == storedLibID.Int64) {
+		// Pending-review exception: naming the submission's current
+		// (possibly site-hidden) library keeps it there; moving to a
+		// different hidden library still rejects via the resolver.
 		// Must query inside the transaction: SQLite has a single connection; a query
 		// outside tx would wait forever for the connection and block permanently
 		libID, err := a.db.resolveLibraryIDQ(tx, dto.LibraryID)
@@ -557,13 +631,13 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 		add("Title", strings.TrimSpace(*dto.Title))
 	}
 	if dto.LinkType != nil {
-		add("LinkType", *dto.LinkType)
+		add("LinkType", canon.linkType)
 	}
 	if dto.GroupName != nil {
-		add("GroupName", *dto.GroupName)
+		add("GroupName", canon.groupName)
 	}
 	if dto.Platform != nil {
-		add("Platform", *dto.Platform)
+		add("Platform", canon.platform)
 	}
 	if dto.Version != nil {
 		add("Version", *dto.Version)
@@ -582,6 +656,14 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 	}
 	if dto.IsHidden != nil {
 		add("IsHidden", a.db.BoolValue(*dto.IsHidden))
+		// Manual visibility change (same rule as the hide toggles): the
+		// Phase 3 auto-hide marker is cleared, so a later healthy probe
+		// does not undo the admin's own choice. Unhiding also resets
+		// the failure streak (fresh chance: 3 new failures to re-hide).
+		add("AutoHiddenAt", nil)
+		if !*dto.IsHidden {
+			add("CheckFailStreak", 0)
+		}
 	}
 	if dto.URL != nil {
 		u, err := sanitizeMultilineURL(*dto.URL)
@@ -598,6 +680,31 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 			add("IconUrl", "")
 			iconStale = true
 		}
+		// M3: the probe state belongs to the old address. A new first URL
+		// has never been probed, so the verdict, the streak and the digest
+		// streak start are cleared — otherwise one more failure on a
+		// never-probed address could auto-hide it. If the old address was
+		// auto-hidden, the hide goes with it; a manual hide (marker NULL)
+		// is the admin's own choice and stays, unless this same edit
+		// explicitly changes visibility.
+		if extractFirstURL(u) != extractFirstURL(storedURL.String) {
+			add("CheckStatus", "")
+			add("CheckSource", "")
+			add("CheckHttp", 0)
+			add("CheckError", "")
+			add("CheckLatency", 0)
+			add("CheckedAt", nil)
+			add("CheckFailedAt", nil)
+			add("CheckFailStreak", 0)
+			add("CheckAi", "")
+			add("CheckAiAt", nil)
+			if !storedAutoHidden.IsZero() {
+				add("AutoHiddenAt", nil)
+				if dto.IsHidden == nil {
+					add("IsHidden", a.db.BoolValue(false))
+				}
+			}
+		}
 		if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "LinkUrls" WHERE "LinkId" = ?`), id); err != nil {
 			writeInternalErr(w, err)
 			return
@@ -611,15 +718,37 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(sets) > 0 {
 		args = append(args, id)
-		if _, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET `+strings.Join(sets, ", ")+` WHERE "Id" = ?`), args...); err != nil {
+		// Predicate re-check at write time: a library hidden after the
+		// existence check must not accept the edit (pending-review rows
+		// in a hidden library remain editable — 3B).
+		res, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET `+strings.Join(sets, ", ")+` WHERE "Id" = ? AND ("SubmissionState" = 1 OR `+a.db.siteVisibleLinkCond(`"Links"`)+`)`), args...)
+		if err != nil {
 			writeInternalErr(w, err)
 			return
 		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			writeErr(w, http.StatusNotFound, "链接不存在")
+			return
+		}
+	} else if storedSubState != SubmissionPending && curLibHidden {
+		writeErr(w, http.StatusNotFound, "链接不存在")
+		return
 	}
 	if dto.Tags != nil {
 		if err := a.replaceTags(tx, id, dto.Tags); err != nil {
 			writeInternalErr(w, err)
 			return
+		}
+		// L3 (global logic 2026-12-10): a pending row's tags live in
+		// PendingTags until approval — applyPendingMetaQ overwrites LinkTags
+		// with that snapshot. Keep the snapshot in sync with the admin's
+		// edit here, or the edit is silently lost at approval time.
+		if storedSubState == SubmissionPending {
+			tagsJSON, _ := json.Marshal(dto.Tags)
+			if _, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "PendingTags" = ? WHERE "Id" = ?`), string(tagsJSON), id); err != nil {
+				writeInternalErr(w, err)
+				return
+			}
 		}
 	}
 	if dto.SubLinks != nil {
@@ -628,17 +757,13 @@ func (a *App) handleUpdateLink(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := a.ensureLinkCategories(tx, ptrStr(dto.LinkType), ptrStr(dto.GroupName), ptrStr(dto.Platform)); err != nil {
-		writeInternalErr(w, err)
-		return
-	}
 	if err := tx.Commit(); err != nil {
 		writeInternalErr(w, err)
 		return
 	}
 	// Only resolve again when the address changed to a site we have no icon for; a
 	// title/remark-only edit keeps the icon it already had (and stays offline).
-	if dto.URL != nil && (iconStale || strings.TrimSpace(storedIcon.String) == "") {
+	if dto.URL != nil && !curLibHidden && (iconStale || strings.TrimSpace(storedIcon.String) == "") {
 		a.refreshLinkIcon(id, finalURL)
 	}
 	writeOK(w, map[string]string{"message": "已保存"})
@@ -679,14 +804,6 @@ func (a *App) parseMoveCopy(w http.ResponseWriter, r *http.Request, limit int, l
 	return req, *target, true
 }
 
-// maxSortOrder returns the highest SortOrder in a library (0 when the library is empty).
-// Callers append after it so a moved/copied row lands at the end of the list.
-func (a *App) maxSortOrder(tx *sql.Tx, libID int) int {
-	var maxSort sql.NullInt64
-	_ = tx.QueryRow(a.db.Rebind(`SELECT MAX("SortOrder") FROM "Links" WHERE "LibraryId" = ? AND "IsDeleted" = `+a.db.False()), libID).Scan(&maxSort)
-	return int(maxSort.Int64)
-}
-
 // handleMoveLinks POST /api/admin/links/move (reassigns LibraryId, appends at the end)
 func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
 	req, target, ok := a.parseMoveCopy(w, r, 500, "单次最多 500 条")
@@ -700,13 +817,26 @@ func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	if ok, err := a.db.lockVisibleLibraryQ(tx, target); err != nil {
+		writeInternalErr(w, err)
+		return
+	} else if !ok {
+		writeErr(w, http.StatusBadRequest, "目标发布库不存在或已全站隐藏")
+		return
+	}
 
-	rows, err := tx.Query(a.db.Rebind(`SELECT "Id","LibraryId" FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "Id" IN (`+placeholders(len(req.IDs))+`)`), intsToArgs(req.IDs)...)
+	// Pending submissions are never moved: their library is decided at
+	// review time. They are counted and reported, not silently dropped.
+	var skippedPending, skippedSiteHidden int
+	_ = tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" = 1 AND "Id" IN (`+placeholders(len(req.IDs))+`)`), intsToArgs(req.IDs)...).Scan(&skippedPending)
+	_ = tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND NOT `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (`+placeholders(len(req.IDs))+`)`), intsToArgs(req.IDs)...).Scan(&skippedSiteHidden)
+	rows, err := tx.Query(a.db.Rebind(`SELECT "Id","LibraryId" FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (`+placeholders(len(req.IDs))+`)`), intsToArgs(req.IDs)...)
 	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
 	var ids []int
+	var moveIDs []int
 	allInTarget := true
 	for rows.Next() {
 		var (
@@ -721,6 +851,7 @@ func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
 		ids = append(ids, id)
 		if !lib.Valid || int(lib.Int64) != target {
 			allInTarget = false
+			moveIDs = append(moveIDs, id)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -730,16 +861,23 @@ func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
 	}
 	rows.Close()
 	if len(ids) == 0 {
+		if skippedPending > 0 {
+			writeOK(w, map[string]any{"moved": 0, "skippedPending": skippedPending, "skippedSiteHidden": skippedSiteHidden, "message": "待审核链接不能移动，请先完成审核"})
+			return
+		}
 		writeErr(w, http.StatusBadRequest, "没有可移动的链接")
 		return
 	}
 	if allInTarget {
-		writeOK(w, map[string]any{"moved": 0, "message": "已全部在目标库中"})
+		writeOK(w, map[string]any{"moved": 0, "skippedPending": skippedPending, "skippedSiteHidden": skippedSiteHidden, "message": "已全部在目标库中"})
 		return
 	}
 
+	// P3-3 (global review 2026-12-10): only rows NOT already in the target
+	// library are re-sorted — moving a mixed selection used to shuffle the
+	// order of rows that were already there.
 	next := a.maxSortOrder(tx, target)
-	for _, id := range ids {
+	for _, id := range moveIDs {
 		next++
 		if _, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "LibraryId" = ?, "SortOrder" = ? WHERE "Id" = ?`), target, next, id); err != nil {
 			writeInternalErr(w, err)
@@ -750,7 +888,7 @@ func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
-	writeOK(w, map[string]int{"moved": len(ids)})
+	writeOK(w, map[string]any{"moved": len(moveIDs), "skippedPending": skippedPending, "skippedSiteHidden": skippedSiteHidden})
 }
 
 // handleCopyLinks POST /api/admin/links/copy (deep-copies URL / sub-links / tags)
@@ -766,9 +904,21 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	if ok, err := a.db.lockVisibleLibraryQ(tx, target); err != nil {
+		writeInternalErr(w, err)
+		return
+	} else if !ok {
+		writeErr(w, http.StatusBadRequest, "目标发布库不存在或已全站隐藏")
+		return
+	}
 
+	// Pending submissions are never copied: the copy would be a normal
+	// visible link, bypassing review entirely. Counted and reported.
+	var skippedPending, skippedSiteHidden int
+	_ = tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" = 1 AND "Id" IN (`+placeholders(len(req.IDs))+`)`), intsToArgs(req.IDs)...).Scan(&skippedPending)
+	_ = tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND NOT `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (`+placeholders(len(req.IDs))+`)`), intsToArgs(req.IDs)...).Scan(&skippedSiteHidden)
 	rows, err := tx.Query(a.db.Rebind(`SELECT "Id","SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","ImportSource","IsHidden","IsDeleted"
-		FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "Id" IN (`+placeholders(len(req.IDs))+`)`), intsToArgs(req.IDs)...)
+		FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (`+placeholders(len(req.IDs))+`)`), intsToArgs(req.IDs)...)
 	if err != nil {
 		writeInternalErr(w, err)
 		return
@@ -805,6 +955,10 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 	}
 	rows.Close()
 	if len(srcs) == 0 {
+		if skippedPending > 0 {
+			writeOK(w, map[string]any{"copied": 0, "skippedPending": skippedPending, "skippedSiteHidden": skippedSiteHidden, "message": "待审核链接不能复制，请先完成审核"})
+			return
+		}
 		writeErr(w, http.StatusBadRequest, "没有可复制的链接")
 		return
 	}
@@ -830,71 +984,7 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
-	writeOK(w, map[string]int{"copied": len(srcs)})
-}
-
-func copyChildren(tx *sql.Tx, fromID, toID int, a *App) error {
-	rows, err := tx.Query(a.db.Rebind(`SELECT "Url","SortOrder" FROM "LinkUrls" WHERE "LinkId" = ?`), fromID)
-	if err != nil {
-		return err
-	}
-	type u struct {
-		url string
-		ord int
-	}
-	var urls []u
-	for rows.Next() {
-		var x u
-		if err := rows.Scan(&x.url, &x.ord); err != nil {
-			rows.Close()
-			return err
-		}
-		urls = append(urls, x)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-	for _, x := range urls {
-		if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "LinkUrls" ("LinkId","Url","SortOrder") VALUES (?,?,?)`), toID, x.url, x.ord); err != nil {
-			return err
-		}
-	}
-
-	subRows, err := tx.Query(a.db.Rebind(`SELECT "Url","Title","SortOrder" FROM "LinkSubLinks" WHERE "LinkId" = ?`), fromID)
-	if err != nil {
-		return err
-	}
-	type s struct {
-		url   string
-		title sql.NullString
-		ord   int
-	}
-	var subs []s
-	for subRows.Next() {
-		var x s
-		if err := subRows.Scan(&x.url, &x.title, &x.ord); err != nil {
-			subRows.Close()
-			return err
-		}
-		subs = append(subs, x)
-	}
-	if err := subRows.Err(); err != nil {
-		subRows.Close()
-		return err
-	}
-	subRows.Close()
-	for _, x := range subs {
-		if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "LinkSubLinks" ("LinkId","Url","Title","SortOrder") VALUES (?,?,?,?)`), toID, x.url, nptr(nullableString(x.title)), x.ord); err != nil {
-			return err
-		}
-	}
-
-	if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "LinkTags" ("LinkId","TagId") SELECT ?, "TagId" FROM "LinkTags" WHERE "LinkId" = ?`), toID, fromID); err != nil {
-		return err
-	}
-	return nil
+	writeOK(w, map[string]any{"copied": len(srcs), "skippedPending": skippedPending, "skippedSiteHidden": skippedSiteHidden})
 }
 
 // handleImportLinks POST /api/admin/import/links?libraryId=
@@ -922,18 +1012,13 @@ func (a *App) handleImportLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tx, err := a.db.sql.Begin()
-	if err != nil {
-		writeInternalErr(w, err)
-		return
-	}
-	defer tx.Rollback()
-
-	count := 0
-	// Freshly imported rows get their icons resolved right after the commit, so an
-	// import does not land as a wall of placeholder badges.
-	newIDs := make([]int, 0, len(items))
-	for _, item := range items {
+	// P2-4: this endpoint used to insert straight past the dedup and the
+	// Phase 3 replace rules, so an already auto-hidden URL could come back
+	// as a visible duplicate. It now goes through importParsedLinks like
+	// every other import: duplicates are skipped, auto-hidden matches are
+	// returned as replaceable, and icons are resolved after commit.
+	parsed := make([]*parsedLink, 0, len(items))
+	for i, item := range items {
 		urlText := ""
 		if strings.TrimSpace(item.RawText) != "" {
 			// RawText may also carry one link per line; extract line by line — can't take only the first line and drop the rest.
@@ -952,53 +1037,19 @@ func (a *App) handleImportLinks(w http.ResponseWriter, r *http.Request) {
 		if urlText == "" {
 			urlText = strings.TrimSpace(item.URL)
 		}
-		if safe, err := sanitizeMultilineURL(urlText); err != nil {
-			// Skip a single dangerous protocol without affecting other links in the same batch
-			a.logf("导入跳过危险链接：%v", err)
-			continue
-		} else {
-			urlText = safe
-		}
-		firstURL := urlText
-		if lines := splitLines(urlText); len(lines) > 0 {
-			firstURL = lines[0]
-		}
+		firstURL := extractFirstURL(urlText)
 		title := item.Title
 		if strings.TrimSpace(title) == "" {
-			if d := extractDomain(firstURL); d != "" {
-				title = d
-			} else {
-				title = firstURL
-			}
+			title = fallbackTitle(firstURL)
 		}
-		count++
-		id, err := a.insertLink(tx, &Link{
-			SortOrder: count, LinkType: nz(item.LinkType, "普通网址"), GroupName: nz(item.GroupName, "未分类"),
-			Title: title, URL: urlText, Platform: strPtrOrNil(item.Platform), Summary: strPtrOrNil(item.Summary),
-			ImportSource: ImportAI, LibraryID: libID,
+		parsed = append(parsed, &parsedLink{
+			SortOrder: i + 1, LinkType: nz(item.LinkType, "普通网址"), GroupName: nz(item.GroupName, "未分类"),
+			Title: title, URL: urlText, URLs: splitLines(urlText),
+			Platform: strPtrOrNil(item.Platform), Summary: strPtrOrNil(item.Summary), Tags: item.Tags,
 		})
-		if err != nil {
-			writeInternalErr(w, err)
-			return
-		}
-		newIDs = append(newIDs, id)
-		for i, u := range splitLines(urlText) {
-			if _, err := tx.Exec(a.db.Rebind(`INSERT INTO "LinkUrls" ("LinkId","Url","SortOrder") VALUES (?,?,?)`), id, u, i); err != nil {
-				writeInternalErr(w, err)
-				return
-			}
-		}
-		if err := a.replaceTags(tx, id, item.Tags); err != nil {
-			writeInternalErr(w, err)
-			return
-		}
 	}
-	if err := tx.Commit(); err != nil {
-		writeInternalErr(w, err)
-		return
-	}
-	a.startIconsForIDs(newIDs)
-	writeOK(w, map[string]any{"imported": count, "source": "AI接入"})
+	imported, skipped, failed, replaceable := a.importParsedLinks(parsed, *libID, ImportAI, nil, nil)
+	writeOK(w, map[string]any{"imported": imported, "skipped": skipped, "failed": failed, "replaceable": replaceable, "source": "AI接入"})
 }
 
 // handleDedupe POST /api/admin/links/dedupe
@@ -1009,13 +1060,20 @@ func (a *App) handleDedupe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	all := req.Scope == "all"
-	cond := `"IsDeleted" = ` + a.db.False()
+	cond := `"IsDeleted" = ` + a.db.False() + ` AND ` + a.db.siteVisibleLinkCond(`"Links"`)
 	args := []any{}
 	if !all {
 		// Per-library dedupe must specify the library; otherwise no library filter would merge
 		// same-URL links across libraries and wrongly delete links in other libraries.
 		if req.LibraryID == nil || *req.LibraryID <= 0 {
 			writeErr(w, http.StatusBadRequest, "请指定要去的发布库")
+			return
+		}
+		if hidden, err := a.db.isSiteHiddenLibrary(*req.LibraryID); err != nil {
+			writeInternalErr(w, err)
+			return
+		} else if hidden {
+			writeErr(w, http.StatusBadRequest, "发布库不存在")
 			return
 		}
 		cond += ` AND "LibraryId" = ?`
@@ -1051,7 +1109,11 @@ func (a *App) handleDedupe(w http.ResponseWriter, r *http.Request) {
 
 	groups := map[string][]row{}
 	for _, x := range all_rows {
-		key := normalizeURLKey(x.url)
+		// P3-1 (global review 2026-12-10): group by the FIRST URL — the
+		// Links.Url column can hold several lines, and grouping on the whole
+		// multi-line string never matches anything else. Same identity as
+		// the import snapshot and the 409 check.
+		key := normalizeURLKey(extractFirstURL(x.url))
 		if key == "" {
 			continue
 		}
@@ -1193,6 +1255,22 @@ func extractDomain(raw string) string {
 	return strings.TrimPrefix(u.Host, "www.")
 }
 
+// fallbackTitle is the single empty-title fallback for every entry path
+// (P3-5, global review 2026-12-10): the full first URL, then "(未命名)".
+// A bare domain is NOT a title (1C M1) — it looks like a real title in the
+// list but carries no information, so it must never stand in for one. This
+// matches the submission path (full URL) and the Excel path (URL, then
+// "(未命名)"). Note: the global logic review's appendix C kept the domain
+// fallback for the recognition PREVIEW; it is changed here anyway, because
+// the same value flows into storage on import — the preview and the stored
+// title cannot be split at this function.
+func fallbackTitle(url string) string {
+	if u := strings.TrimSpace(extractFirstURL(url)); u != "" {
+		return u
+	}
+	return "(未命名)"
+}
+
 var urlPattern = regexp.MustCompile(`(?i)(?:https?|ftp)://[^\s"'<>）】\]]+`)
 
 func extractURL(text string) string {
@@ -1257,31 +1335,4 @@ func sanitizeMultilineURL(raw string) (string, error) {
 		}
 	}
 	return strings.Join(out, "\n"), nil
-}
-
-// softDeleteInChunks soft-deletes in chunks.
-//
-// SQL's IN (...) has a variable-count limit (SQLite 999 / PostgreSQL 65535); stuffing
-// tens of thousands of ids in one go errors out immediately. Also, execOnIDs silently
-// truncates to maxBatchIDs, resulting in "dedupe only deleted the first 1000" while
-// reporting completion. The chunked loop gets this right.
-func (a *App) softDeleteInChunks(ids []int, chunk int) (int, error) {
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	if chunk <= 0 || chunk > maxBatchIDs {
-		chunk = maxBatchIDs
-	}
-	total := 0
-	for start := 0; start < len(ids); start += chunk {
-		end := min(start+chunk, len(ids))
-		n, err := a.execOnIDs(ids[start:end],
-			`UPDATE "Links" SET "IsDeleted" = ? WHERE "IsDeleted" = `+a.db.False()+` AND "Id" IN (%s)`,
-			a.db.BoolValue(true))
-		if err != nil {
-			return total, err
-		}
-		total += n
-	}
-	return total, nil
 }

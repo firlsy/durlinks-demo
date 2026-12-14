@@ -16,13 +16,97 @@ import (
 // Loopback (Ollama/LM Studio local models) and private networks (intranet-deployed LLM
 // services) are kept available to preserve functionality.
 func validateEndpointURL(raw string) (string, error) {
+	if err := validateLLMEndpointShape(raw); err != nil {
+		return "", err
+	}
 	return validateURL(raw, llmEndpointRule)
+}
+
+// validateLLMEndpointShape rejects endpoint forms that turn the LLM client
+// into a general-purpose SSRF probe: embedded credentials (userinfo), query
+// strings and fragments (the client appends its own path, so a query would
+// also break request construction), and paths that are not a known LLM API
+// shape. A gateway prefix before the known suffix stays allowed
+// (https://gw.example/llm/v1, OpenRouter's /api/v1, DashScope's
+// /compatible-mode/v1); arbitrary paths such as /admin/delete or
+// /latest/meta-data/ do not.
+func validateLLMEndpointShape(raw string) error {
+	e := strings.TrimSpace(raw)
+	if e == "" {
+		return fmt.Errorf("接口地址为空")
+	}
+	u, err := url.Parse(e)
+	if err != nil {
+		return fmt.Errorf("接口地址无效: %v", err)
+	}
+	if u.User != nil {
+		return errors.New("接口地址不能包含用户名或密码")
+	}
+	if u.RawQuery != "" || u.ForceQuery {
+		return errors.New("接口地址不能包含查询参数")
+	}
+	if u.Fragment != "" {
+		return errors.New("接口地址不能包含片段（#）")
+	}
+	if port := u.Port(); port != "" {
+		n := 0
+		for _, c := range port {
+			if c < '0' || c > '9' {
+				return errors.New("接口地址端口无效")
+			}
+			n = n*10 + int(c-'0')
+		}
+		if n < 1 || n > 65535 {
+			return errors.New("接口地址端口无效")
+		}
+	}
+	esc := strings.ToLower(u.EscapedPath())
+	if strings.Contains(esc, "%2f") || strings.Contains(esc, "%5c") || strings.Contains(esc, "%2e") ||
+		strings.Contains(u.Path, "\\") || strings.Contains(u.Path, "..") {
+		return errors.New("接口地址路径无效")
+	}
+	path := strings.TrimSuffix(strings.ToLower(u.Path), "/")
+	if path == "" {
+		return nil
+	}
+	for _, suffix := range []string{
+		"/v1", "/v1beta",
+		"/v1/chat/completions", "/chat/completions",
+		"/v1/messages", "/messages",
+		"/v1/responses", "/responses",
+		"/v1/models", "/v1beta/models", "/models",
+	} {
+		if path == suffix || strings.HasSuffix(path, suffix) {
+			return nil
+		}
+	}
+	// Gemini full form: …/models/{model}:generateContent
+	if strings.HasSuffix(path, ":generatecontent") && strings.Contains(path, "/models/") {
+		return nil
+	}
+	return errors.New("接口地址路径不受支持，请填写服务根地址或 /v1 等标准接口路径")
 }
 
 // isForbiddenIP identifies high-risk SSRF targets: link-local (including cloud metadata
 // 169.254.169.254), unspecified addresses, multicast, broadcast. Loopback and RFC1918
 // private ranges are allowed (local/intranet models need them).
+// cloudMetadataIPs are metadata endpoints that are NOT link-local, so the
+// range checks below would miss them: Alibaba Cloud 100.100.100.200 (inside
+// CGNAT 100.64/10, which the LLM path otherwise treats as private) and the
+// AWS IPv6 endpoint fd00:ec2::254 (ULA, likewise allowed for intranet
+// models). 192.0.0.192 is Oracle Cloud's legacy metadata address.
+var cloudMetadataIPs = []net.IP{
+	net.ParseIP("100.100.100.200"),
+	net.ParseIP("fd00:ec2::254"),
+	net.ParseIP("192.0.0.192"),
+}
+
 func isForbiddenIP(ip net.IP) bool {
+	for _, m := range cloudMetadataIPs {
+		if ip.Equal(m) {
+			return true
+		}
+	}
 	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 		return true
 	}

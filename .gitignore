@@ -69,3 +69,66 @@ __pycache__/
 .import-links.ref/
 .常用链接导入-*.ref/
 *.tmpx
+
+# 密钥与证书材料（永不入库）
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+
+# 数据库与备份转储（任意目录）
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.dump
+*.sql
+
+# 初始口令文件与运行日志
+admin-initial-password.txt
+**/admin-initial-password.txt
+*.log
+
+# 非示例应用配置（示例文件保留入库）
+appsettings.json
+!appsettings.example.json
+!**/appsettings.example.json
+
+# 机密文件通配（令牌/口令/凭据/证书包，示例文件除外）
+*.env
+!*.env.example
+*token*.txt
+*token*.json
+*password*.txt
+credentials*.json
+appsettings.*.json
+!appsettings.example.json
+!**/appsettings.example.json
+*.db-journal
+*.sqlite*-wal
+*.sqlite*-shm
+*.p12
+*.pfx
+
+# 配置回退文件（含 JWT secret）与更多机密/产物覆盖
+config.json
+*.crt
+*.cer
+*.der
+*.jks
+.envrc
+*secret*
+!*secret*.example*
+token
+credentials.yml
+credentials.yaml
+durlinks-server.bak.*
+*.zip
+*.tar.gz
+coverage.out
+.idea/
+.vscode/
+*.sqlite-journal
+data/*
+!data/.gitkeep

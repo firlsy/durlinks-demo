@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -28,10 +29,15 @@ import (
 // badges and drive the notification summary:
 //
 //	""            never checked
-//	ok            HTTP 2xx
+//	ok            HTTP 2xx (and not a bot-challenge page served as 200)
 //	broken        4xx / 410 — the page is gone
-//	blocked       401 / 403 / 451 — needs login or refuses bots
-//	warn          5xx, 429, redirect loops — reachable but unhealthy
+//	blocked       401 / 403 / 451, and 503 when the body carries a challenge
+//	              marker — needs login, refuses bots, or serves a challenge
+//	              page instead of the content. A 503 whose HEAD response
+//	              does not declare text/html is not sniffed and stays
+//	              blocked.
+//	warn          5xx (including a 503 without challenge markers), 429,
+//	              redirect loops — reachable but unhealthy
 //	unreachable   DNS / connect / TLS failure
 //	timeout       no answer within the budget
 //	unsupported   not an http(s) link (magnet / ed2k / thunder / ftp)
@@ -77,16 +83,36 @@ func checkSuccess(s string) bool {
 	return s == checkOK || s == checkUnsupported || s == ""
 }
 
+// checkFailedStatuses is the single definition of "failed": every place that
+// counts, filters, greys out or re-checks failed links (dlinks filter, public
+// page, detection panel, re-check scope) uses this set, so the numbers always
+// agree.
+//
+// blocked (401/403/451) counts as failed: the page does not open for the
+// visitor either, even if it usually opens fine in a browser.
+func checkFailedStatuses() []string {
+	return []string{checkBroken, checkBlocked, checkWarn, checkUnreachable, checkTimeout}
+}
+
+// checkFailedSQL renders the set as a SQL IN list for the given column
+// expression, e.g. checkFailedSQL(`l."CheckStatus"`).
+func checkFailedSQL(col string) string {
+	quoted := make([]string, 0, len(checkFailedStatuses()))
+	for _, s := range checkFailedStatuses() {
+		quoted = append(quoted, "'"+s+"'")
+	}
+	return col + ` IN (` + strings.Join(quoted, ",") + `)`
+}
+
 // checkFailed reports a status that means the link does not open: the list greys
 // those rows out (浅灰底) so dead links stop competing with working ones.
 //
-// 受限 (blocked, 401/403/451) is deliberately excluded — those pages usually open
-// fine in a browser and only refuse automated probes; 不支持 (magnet/ed2k/thunder)
-// and 未检测 are not "broken" either.
+// 不支持 (magnet/ed2k/thunder) and 未检测 are not "broken".
 func checkFailed(s string) bool {
-	switch s {
-	case checkBroken, checkWarn, checkUnreachable, checkTimeout:
-		return true
+	for _, f := range checkFailedStatuses() {
+		if s == f {
+			return true
+		}
 	}
 	return false
 }
@@ -156,8 +182,114 @@ func (a *App) checkOneLink(ctx context.Context, rawURL string) checkResult {
 	res.LatencyMs = int(time.Since(start) / time.Millisecond)
 	if res.Status != checkOK {
 		res.Err = fmt.Sprintf("HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+		// 503 只有正文含挑战标记才判 blocked（争议点 2C，2026-12-10）：真过载
+		// 的 503 没有挑战页，降级为 warn——仍算失效（前台照样灰化），只是
+		// 标签与周汇总统计口径不同。嗅探只对 text/html 跑（与 200 嗅探一致，
+		// 避免把下载/API 响应误读为挑战页）；嗅探失败（读不到正文）也降级，
+		// 没有证据就不判 blocked。嗅探命中时 Err 留下证据（与 200 路径的
+		// “疑似人机验证页”对应），否则管理员只能从状态反推判定依据。
+		if resp.StatusCode == http.StatusServiceUnavailable && isHTMLResponse(resp) {
+			if a.sniffChallengePage(ctx, target) {
+				res.Err = "HTTP 503 Service Unavailable（正文含人机验证标记）"
+			} else {
+				res.Status = checkWarn
+			}
+		}
+		return res
+	}
+	// A 200 can still be a bot-challenge page: Cloudflare Turnstile / human
+	// verification often answers 200 with challenge HTML, and HEAD never reads
+	// a body, so a bare 200 would be recorded as "ok" while a visitor hits the
+	// verification wall. When the HEAD response claims text/html, fetch the
+	// first 8 KB with a ranged GET and sniff it for challenge markers; a hit
+	// reclassifies the link as blocked. The sniff runs only for text/html (a
+	// download or API response must never be misread as a challenge page),
+	// and a sniff failure (network error, unreadable body) leaves the
+	// original ok verdict untouched — a probe error must not turn a reachable
+	// link into a blocked one.
+	//
+	// Known limitation (browser source): a no-cors fetch returns an opaque
+	// success for the same 200 verification page and can neither see the
+	// status code nor read the body, so the browser probe fundamentally
+	// cannot tell a challenge page from a real page. Browser ok is therefore
+	// treated as a weak signal in storeCheckResultSource, never overwriting
+	// a server verdict.
+	if isHTMLResponse(resp) && a.sniffChallengePage(ctx, target) {
+		res.Status = checkBlocked
+		res.Err = "疑似人机验证页（HTTP 200 返回验证页面）"
 	}
 	return res
+}
+
+// checkChallengeMarkers are case-insensitive substrings of the first 8 KB of
+// an HTML body that identify a bot-challenge / human-verification page. The
+// table is deliberately small and Cloudflare-flavoured: that is the
+// verification wall users actually hit. Two strings are deliberately NOT in
+// this table, even though a challenge page contains them (争议点 1B，
+// 2026-12-10):
+//   - "turnstile": a normal page can embed Turnstile only for a comment form
+//     while the link itself still opens fine, so matching it misjudges
+//     readable pages as blocked.
+//   - "challenges.cloudflare.com": the same form page loads the Turnstile
+//     api.js from that host, so on its own it misjudges exactly the same
+//     pages — and together with a strong marker it adds nothing, because
+//     the marker below already identifies the page. It is not a standalone
+//     marker, and there is no combination rule: strong markers match on
+//     their own.
+//
+// A real challenge page always carries at least one marker below in the
+// first 8 KB ("Verify you are human" / "Attention Required" / cf-challenge /
+// challenge-platform), so dropping the two weak signals loses no real
+// detection — except a Turnstile-only soft gate with no interstitial text,
+// which is the accepted cost of tightening (it shows a checkbox, not a wall).
+var checkChallengeMarkers = []string{
+	"cf-challenge",
+	"cf-browser-verification",
+	"cdn-cgi/challenge-platform",
+	"verify you are human",
+	"attention required",
+}
+
+// sniffChallengePage fetches the first 8 KB of target with a ranged GET and
+// reports whether the body looks like a bot-challenge page. The GET
+// response's status is ignored — the HEAD status already decided the verdict;
+// the sniff only reads the body for markers. Any fetch/read failure returns
+// false (not a challenge): the caller keeps its original verdict. There is
+// no debug log level in this codebase (a.logf writes to the standard log),
+// so sniff failures are silent by design rather than spamming the log once
+// per challenged link.
+func (a *App) sniffChallengePage(ctx context.Context, target string) bool {
+	resp, err := a.doCheckRequest(ctx, http.MethodGet, target)
+	if err != nil {
+		return false
+	}
+	defer closeCheckResponse(resp)
+	if resp.Body == nil {
+		return false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8192))
+	if err != nil {
+		return false
+	}
+	low := strings.ToLower(string(body))
+	for _, m := range checkChallengeMarkers {
+		if strings.Contains(low, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// isHTMLResponse reports whether the response claims to be an HTML document.
+// The check uses the HEAD response: some servers omit Content-Type on HEAD
+// while sending it on GET, so a missing header simply skips the sniff — a
+// conservative default, since an undeclared body must never be treated as a
+// challenge page.
+func isHTMLResponse(resp *http.Response) bool {
+	if resp == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html")
 }
 
 func checkNeedsGET(code int) bool {
@@ -193,7 +325,7 @@ func (a *App) doCheckRequest(ctx context.Context, method, target string) (*http.
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
 	if method == http.MethodGet {
 		// Keep a fallback probe from downloading a whole installer.
-		req.Header.Set("Range", "bytes=0-2047")
+		req.Header.Set("Range", "bytes=0-8191")
 	}
 	return linkCheckClient.Do(req)
 }
@@ -212,6 +344,16 @@ func classifyCheckStatus(code int) checkResult {
 	case code >= 200 && code < 300:
 		return checkResult{Status: checkOK}
 	case code == http.StatusUnauthorized, code == http.StatusForbidden, code == http.StatusUnavailableForLegalReasons:
+		return checkResult{Status: checkBlocked}
+	case code == http.StatusServiceUnavailable:
+		// 503 defaults to blocked (commonly a WAF / rate-limit challenge
+		// page: Cloudflare "Attention Required" / "Service Unavailable"
+		// interstitial), but checkOneLink downgrades it to warn when the
+		// body carries no challenge markers (争议点 2C) — a genuinely
+		// overloaded server is just unhealthy, while a 503 challenge page
+		// answers with a wall instead of the content.
+		// 429 stays warn — rate limiting is a "try again later" signal
+		// from a server that is reachable and answering.
 		return checkResult{Status: checkBlocked}
 	case code == http.StatusNotFound, code == http.StatusGone:
 		return checkResult{Status: checkBroken}
@@ -344,9 +486,13 @@ func (a *App) saveCheckSettings(s CheckSettings) error {
 	return err
 }
 
+// markCheckRun records a scheduled-run attempt. LastRunAt only ever moves
+// forward: a late-finishing older task (or a stop/cancel of one) must not
+// rewind the scheduler clock and trigger an early re-submit.
 func (a *App) markCheckRun(at time.Time, status string) {
-	_, _ = a.db.sql.Exec(a.db.Rebind(`UPDATE "CheckSettings" SET "LastRunAt" = ?, "LastRunStatus" = ?, "UpdatedAt" = ? WHERE "Id" = 1`),
-		isoTime(at), status, isoTime(time.Now()))
+	_, _ = a.db.sql.Exec(a.db.Rebind(`UPDATE "CheckSettings" SET "LastRunAt" = ?, "LastRunStatus" = ?, "UpdatedAt" = ?
+		WHERE "Id" = 1 AND ("LastRunAt" IS NULL OR "LastRunAt" <= ?)`),
+		isoTime(at), status, isoTime(time.Now()), isoTime(at))
 }
 
 // ---------- Background job ----------
@@ -423,40 +569,120 @@ type checkTarget struct {
 // checkCandidates picks the rows a run will probe. "all" mirrors the scheduler:
 // never-checked first, then the least recently checked, capped per run so a
 // 100k-link library cannot turn one click into an hour-long job.
-func (a *App) checkCandidates(ids []int, scope string, limit int) ([]checkTarget, error) {
+func (a *App) checkCandidates(ids []int, scope string, limit int, excluded []int) ([]checkTarget, error) {
+	return a.checkCandidatesFiltered(ids, scope, limit, time.Time{}, excluded)
+}
+
+// checkScopeWhere builds the WHERE fragment, args and ORDER BY (without
+// LIMIT) for a non-selected check scope. Shared by the single-shot candidate
+// query, the submit-time target snapshot and the legacy-task materialisation
+// so the three can never drift apart on what "all / failed / autohidden"
+// means. A non-zero `since` adds the legacy multi-round filter (CheckedAt <=
+// since, CreatedAt <= since); new tasks pass zero and freeze their target
+// set in CheckTaskTargets instead (see check_tasks.go).
+// checkBaseCond is the shared candidate base predicate: live, non-pending
+// links outside the snapshot-excluded libraries. Selected and scope
+// candidates both start from it so they can never drift.
+func (a *App) checkBaseCond(excluded []int) string {
+	// M1 (global logic 2026-12-10): pending submissions are never probed —
+	// unreviewed content must not accumulate probe state (a streak built up
+	// before approval would re-hide the link after a single later failure).
+	return `l."IsDeleted" = ` + a.db.False() + ` AND l."SubmissionState" <> 1 AND ` + excludedLibrariesCond(excluded)
+}
+
+func (a *App) checkScopeWhere(scope string, since time.Time, excluded []int) (string, []any, string) {
+	return a.checkScopeWhereBounds(scope, since, since, excluded)
+}
+
+// checkScopeWhereBounds is checkScopeWhere with separate cutoffs: links
+// checked after checkedSince are excluded (legacy "already probed"
+// semantics) and links created after createdBefore are excluded (not part
+// of the task's submit-time set). Legacy materialisation passes StartedAt
+// for the former and the task's CreatedAt for the latter.
+func (a *App) checkScopeWhereBounds(scope string, checkedSince, createdBefore time.Time, excluded []int) (string, []any, string) {
+	condition := a.checkBaseCond(excluded)
+	var args []any
+	if !checkedSince.IsZero() {
+		condition += ` AND (l."CheckedAt" IS NULL OR l."CheckedAt" <= ?)`
+		args = append(args, isoTime(checkedSince))
+	}
+	if !createdBefore.IsZero() {
+		condition += ` AND l."CreatedAt" <= ?`
+		args = append(args, isoTime(createdBefore))
+	}
+	switch scope {
+	case "failed":
+		condition += ` AND ` + checkFailedSQL(`l."CheckStatus"`)
+		return condition, args, ` ORDER BY l."CheckedAt", l."Id"`
+	case "autohidden":
+		// Grey links: hidden by the Phase 3 auto-hide, not by hand. A
+		// healthy verdict unhides them (see writeCheckResult); a manual
+		// hide has no marker and is never in this set. Longest-hidden
+		// first — those had the most time to recover.
+		condition += ` AND l."AutoHiddenAt" IS NOT NULL`
+		return condition, args, ` ORDER BY l."AutoHiddenAt", l."Id"`
+	default: // all: never-checked first, then least recently checked
+		return condition, args, ` ORDER BY CASE WHEN l."CheckedAt" IS NULL THEN 0 ELSE 1 END, l."CheckedAt", l."Id"`
+	}
+}
+
+// checkCandidatesFiltered is checkCandidates with a "checked since" cutoff.
+// It now only serves single-shot callers (selected submit, AI analysis,
+// counts) and the legacy-task materialisation: queue tasks themselves probe
+// their CheckTaskTargets snapshot, so another task moving a link's
+// CheckedAt can no longer steal this task's remaining targets. A zero
+// `since` disables the time filter.
+func (a *App) checkCandidatesFiltered(ids []int, scope string, limit int, since time.Time, excluded []int) ([]checkTarget, error) {
 	if limit <= 0 || limit > checkMaxPerRun {
 		limit = checkMaxPerRun
 	}
-	condition := `"IsDeleted" = ` + a.db.False()
-	args := []any{}
-	switch scope {
-	case "selected":
+	if scope == "selected" {
 		if len(ids) == 0 {
 			return nil, errors.New("请先勾选要检测的链接")
 		}
 		if len(ids) > limit {
 			ids = ids[:limit]
 		}
-		placeholders := make([]string, len(ids))
+		args := make([]any, len(ids))
 		for i, id := range ids {
-			placeholders[i] = "?"
-			args = append(args, id)
+			args[i] = id
 		}
-		condition += ` AND "Id" IN (` + strings.Join(placeholders, ",") + `)`
-		order := ` ORDER BY "SortOrder","Id"`
-		return a.queryCheckTargets(condition+order, args)
-	case "failed":
-		condition += ` AND "CheckStatus" IN ('broken','blocked','warn','unreachable','timeout')`
-		order := fmt.Sprintf(` ORDER BY "CheckedAt" LIMIT %d`, limit)
-		return a.queryCheckTargets(condition+order, args)
-	default: // all
-		order := fmt.Sprintf(` ORDER BY CASE WHEN "CheckedAt" IS NULL THEN 0 ELSE 1 END, "CheckedAt" LIMIT %d`, limit)
-		return a.queryCheckTargets(condition+order, args)
+		condition := a.checkBaseCond(excluded) +
+			` AND l."Id" IN (` + placeholders(len(ids)) + `)`
+		return a.queryCheckTargets(condition+` ORDER BY l."SortOrder",l."Id"`, args)
 	}
+	condition, args, order := a.checkScopeWhere(scope, since, excluded)
+	return a.queryCheckTargets(condition+order+fmt.Sprintf(` LIMIT %d`, limit), args)
+}
+
+// snapshotCheckTargetIDs returns the full ordered target id set for a new
+// task (limit <= 0 means no cap: an all-scope task over a 70k-link library
+// snapshots all 70k ids into CheckTaskTargets). A positive limit is the
+// single-round (scheduled) cap.
+func (a *App) snapshotCheckTargetIDs(scope string, excluded []int, limit int) ([]int, error) {
+	condition, args, order := a.checkScopeWhere(scope, time.Time{}, excluded)
+	q := `SELECT l."Id" FROM "Links" l WHERE ` + condition + order
+	if limit > 0 {
+		q += fmt.Sprintf(` LIMIT %d`, limit)
+	}
+	rows, err := a.db.sql.Query(a.db.Rebind(q), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 func (a *App) queryCheckTargets(whereOrder string, args []any) ([]checkTarget, error) {
-	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id","Url" FROM "Links" WHERE `+whereOrder), args...)
+	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT l."Id",l."Url" FROM "Links" l WHERE `+whereOrder), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -549,9 +775,10 @@ func (a *App) runCheckJob(targets []checkTarget, scope string) {
 		return
 	}
 	// Scheduled runs wake the admin through the existing channels; a manual run
-	// already has the result on screen.
+	// already has the result on screen. (The queue worker's finish() applies
+	// the same rule to queue tasks.)
 	if settings.Notify && failCount > 0 && scope != "selected" {
-		a.notifyCheckFailures(msg, targets, failedIDs)
+		a.notifyCheckFailures(scope, msg, len(targets), failedIDs)
 	}
 	if settings.AiAuto && failCount > 0 {
 		if cfg, err := a.defaultLLMConfig(); err == nil && cfg != nil {
@@ -561,14 +788,158 @@ func (a *App) runCheckJob(targets []checkTarget, scope string) {
 }
 
 func (a *App) storeCheckResult(id int, res checkResult) {
-	checked := isoTime(time.Now())
-	if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Links" SET "CheckStatus" = ?, "CheckHttp" = ?, "CheckError" = ?, "CheckLatency" = ?, "CheckedAt" = ?, "CheckAi" = '', "CheckAiAt" = NULL WHERE "Id" = ?`),
-		res.Status, res.HTTP, res.Err, res.LatencyMs, checked, id); err != nil {
+	a.storeCheckResultSource(id, res, checkTaskSourceServer)
+}
+
+// storeCheckResultSource writes one probe outcome onto a link row. The source
+// marks which probe produced the current CheckStatus ('server' or 'browser'):
+// a browser probe never writes an HTTP code (a no-cors fetch cannot see one),
+// so CheckHttp is 0 for browser results and CheckError carries a short
+// browser-side explanation instead. CheckAi is cleared either way — a fresh
+// probe invalidates the previous failure analysis.
+//
+// Source strength (strongest first), fixed once and written here so every
+// caller applies the same rule:
+//
+//  1. server verdict with an HTTP code (blocked / broken / ok, and warn /
+//     timeout / unreachable with a code or a network diagnosis);
+//  2. browser unreachable / timeout — an explicit failure, but it cannot see
+//     status codes, and under an https admin page it cannot even reach http
+//     targets (mixed-content blocking), so it may be a false negative;
+//  3. browser ok — only an opaque no-cors success: it cannot tell a 200
+//     verification page from a real page.
+//
+// A browser result therefore never overwrites a server result on the same
+// row: the row keeps the stronger verdict (and its CheckedAt) exactly as the
+// server probe left it. A server result always overwrites a browser one, and
+// a browser result overwrites an older browser result or an empty row. The
+// row is read first, so this is a deliberate last-write-wins with strength
+// ordering, not an unconditional overwrite.
+func (a *App) storeCheckResultSource(id int, res checkResult, source string) {
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		a.logf("写入检测结果失败 #%d：%v", id, err)
+		return
+	}
+	defer tx.Rollback()
+	if err := a.storeCheckResultTx(tx, id, res, source); err != nil {
+		a.logf("写入检测结果失败 #%d：%v", id, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		a.logf("写入检测结果失败 #%d：%v", id, err)
 	}
 }
 
-func (a *App) notifyCheckFailures(summary string, targets []checkTarget, failedIDs []int) {
+// storeCheckResultTx is storeCheckResultSource inside a caller-owned
+// transaction, so the browser report can land the link verdict, the
+// snapshot flip and the task counters atomically (a rejected/duplicate
+// report then writes nothing at all, streak included). It never commits
+// or rolls back tx. A missing/unreadable link row only stamps CheckedAt,
+// exactly like the standalone path.
+func (a *App) storeCheckResultTx(tx *sql.Tx, id int, res checkResult, source string) error {
+	// Read-modify-write under a row lock (PG: SELECT ... FOR UPDATE;
+	// SQLite: the single-connection pool serialises the tx), so a server
+	// and a browser probe landing concurrently on the same link cannot
+	// lose a streak increment or let the weaker browser verdict overwrite
+	// the server one it read before the server write landed. The browser
+	// UPDATE additionally carries AND CheckSource<>'server' as a
+	// conditional-write guard, checked via RowsAffected.
+	selectSQL := `SELECT "CheckStatus","CheckSource","CheckFailedAt","CheckFailStreak","AutoHiddenAt","IsHidden" FROM "Links" WHERE "Id" = ?`
+	if a.db.pg {
+		selectSQL += ` FOR UPDATE`
+	}
+	var oldStatus, oldSource string
+	var oldFailedAtRaw, oldAutoHiddenRaw, oldHiddenRaw any
+	var oldStreak int
+	readErr := tx.QueryRow(a.db.Rebind(selectSQL), id).
+		Scan(&oldStatus, &oldSource, &oldFailedAtRaw, &oldStreak, &oldAutoHiddenRaw, &oldHiddenRaw)
+	stampOnly := func() error {
+		// Stamp CheckedAt (the probe happened) without touching the
+		// verdict or its streak.
+		_, werr := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "CheckedAt" = ? WHERE "Id" = ?`), isoTime(time.Now()), id)
+		return werr
+	}
+	if readErr != nil && readErr != sql.ErrNoRows {
+		// Unreadable row: writing on zero values would reset the streak
+		// and CheckFailedAt, and a browser verdict might overwrite a
+		// server verdict it cannot see. Stamp only; next probe retries.
+		a.logf("读取链接 #%d 旧检测状态失败：%v", id, readErr)
+		return stampOnly()
+	}
+	oldFailedAt := scanTime(oldFailedAtRaw)
+	oldAutoHidden := scanTime(oldAutoHiddenRaw)
+	oldHidden := scanBool(oldHiddenRaw)
+	if source == checkTaskSourceBrowser && readErr == nil && oldSource == checkTaskSourceServer {
+		// Stronger server verdict already on the row: neither a browser
+		// ok (opaque, weak) nor a browser unreachable/timeout (possibly
+		// a mixed-content false negative) replaces it.
+		return stampOnly()
+	}
+	checked := isoTime(time.Now())
+	// CheckFailedAt is the start of the current failure streak:
+	//   - new failure (was healthy) → now;
+	//   - still failing (was already failed) → keep the streak start, so a
+	//     re-probe does not re-count the link as "newly failed" next week
+	//     (a legacy row whose streak start is unknown starts it now);
+	//   - healthy again → NULL, the streak ends.
+	var newFailedAt any
+	if checkFailed(res.Status) {
+		if checkFailed(oldStatus) && !oldFailedAt.IsZero() {
+			newFailedAt = isoTime(oldFailedAt)
+		} else {
+			newFailedAt = checked
+		}
+	}
+	// Phase 3 auto-hide: the streak counts consecutive failed probes
+	// (any failed status). The 3rd in a row hides the link from the
+	// public list (IsHidden) and stamps AutoHiddenAt so the hide can be
+	// told apart from a manual one; further failures keep the original
+	// hide time. A healthy verdict ends the streak, and if this row was
+	// auto-hidden it comes back (IsHidden off, marker cleared). A manual
+	// hide (marker NULL) is never touched by a probe either way. The row
+	// lock above makes the streak increment atomic against a parallel
+	// probe of the same link.
+	newStreak := 0
+	newHidden := oldHidden
+	var newAutoHidden any
+	if checkFailed(res.Status) {
+		newStreak = oldStreak + 1
+		if !oldAutoHidden.IsZero() {
+			newHidden = true
+			newAutoHidden = isoTime(oldAutoHidden)
+		} else if newStreak >= 3 && !oldHidden {
+			// The 3rd consecutive failure hides a visible link. A link
+			// the admin hid by hand (oldHidden) keeps its manual hide:
+			// stamping the auto-hide marker here would let a later
+			// healthy probe undo the admin's own choice.
+			newHidden = true
+			newAutoHidden = checked
+		}
+	} else if !oldAutoHidden.IsZero() {
+		newHidden = false
+	}
+	updateSQL := `UPDATE "Links" SET "CheckStatus" = ?, "CheckHttp" = ?, "CheckError" = ?, "CheckLatency" = ?, "CheckedAt" = ?, "CheckSource" = ?, "CheckFailedAt" = ?, "CheckFailStreak" = ?, "IsHidden" = ?, "AutoHiddenAt" = ?, "CheckAi" = '', "CheckAiAt" = NULL WHERE "Id" = ?`
+	if source == checkTaskSourceBrowser {
+		updateSQL += ` AND COALESCE("CheckSource",'') <> 'server'`
+	}
+	wres, err := tx.Exec(a.db.Rebind(updateSQL),
+		res.Status, res.HTTP, res.Err, res.LatencyMs, checked, source, newFailedAt, newStreak, a.db.BoolValue(newHidden), newAutoHidden, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := wres.RowsAffected(); n == 0 && source == checkTaskSourceBrowser && readErr == nil {
+		// Guard tripped: a server verdict landed first. Keep it; stamp
+		// CheckedAt only, like the read-side branch above.
+		return stampOnly()
+	}
+	return nil
+}
+
+// notifyCheckFailures sends the failure summary for a finished run. scope is
+// the task scope ("all" / "failed" / "autohidden" / "scheduled" /
+// "selected"); total is how many links the run probed.
+func (a *App) notifyCheckFailures(scope, summary string, total int, failedIDs []int) {
 	if len(failedIDs) == 0 {
 		return
 	}
@@ -586,7 +957,7 @@ func (a *App) notifyCheckFailures(summary string, targets []checkTarget, failedI
 	}
 	var b strings.Builder
 	b.WriteString("【链接检测】" + summary + "\n")
-	b.WriteString("检测范围：" + checkScopeLabel(globalCheckJob.snapshot().Scope) + "，共 " + itoa(len(targets)) + " 条\n")
+	b.WriteString("检测范围：" + checkScopeLabel(scope) + "，共 " + itoa(total) + " 条\n")
 	if len(samples) > 0 {
 		b.WriteString("异常示例：\n")
 		for _, s := range samples {
@@ -611,6 +982,8 @@ func checkScopeLabel(scope string) string {
 		return "手动检测（选中）"
 	case "failed":
 		return "手动检测（失败项）"
+	case "autohidden":
+		return "手动检测（灰链）"
 	case "scheduled":
 		return "定时检测"
 	default:
@@ -630,6 +1003,10 @@ func (a *App) analyzeCheckFailures(ids []int, limit int) {
 	if limit <= 0 || limit > checkAIItemsPerRun {
 		limit = checkAIItemsPerRun
 	}
+	// The caller already caps ids at checkMaxPerRun before passing them in, so
+	// this truncation only ever bites when limit < checkMaxPerRun: the AI pass
+	// analyses the first `limit` failures and leaves the rest for the next run,
+	// by design rather than by silent data loss.
 	if len(ids) > limit {
 		ids = ids[:limit]
 	}
@@ -704,6 +1081,9 @@ func (a *App) startCheckScheduler() {
 		// First tick after a minute, so startup (DB migration, seeding) settles first.
 		for range ticker.C {
 			a.checkScheduleTick()
+			// The weekly digest has its own switch and schedule (Phase 2); it
+			// is independent of the scheduled-check switch above.
+			a.checkDigestTick()
 		}
 	}()
 }
@@ -719,14 +1099,35 @@ func (a *App) checkScheduleTick() {
 	if settings.LastRunAt != nil && time.Since(*settings.LastRunAt) < time.Duration(settings.IntervalHours)*time.Hour {
 		return
 	}
-	if globalCheckJob.snapshot().Running {
+	// The scheduler now only submits: if a manual task is running, the
+	// scheduled task queues behind it instead of being dropped (the old tick
+	// returned early while globalCheckJob was running). A scheduled task that
+	// is already queued/running/paused is not submitted twice.
+	if a.hasPendingScheduledCheckTask() {
 		return
 	}
-	targets, err := a.checkCandidates(nil, "all", 300)
-	if err != nil || len(targets) == 0 {
+	// Scheduled tasks keep the old single-round rhythm (one round of
+	// checkMaxPerRun, least-recently-checked first) — only the submission path
+	// changed, not the scope. (The old tick fetched 300 rows here; the queue
+	// task uses the standard 500-per-round cap.)
+	task, err := a.submitCheckTask("all", checkTaskSourceServer, checkTaskOriginScheduled, nil, true)
+	if err != nil {
+		if errors.Is(err, errNoCheckTargets) {
+			// Permanent state (empty library), not a transient failure:
+			// retrying every minute would log the same error forever. Advance
+			// LastRunAt so the next attempt waits a full interval; transient
+			// DB errors below keep the per-minute retry. This is the
+			// submit-failure side of the LastRunAt rule — the terminal-state
+			// side (finish/cancel advancing LastRunAt) lives in
+			// check_tasks.go and is a different branch, not this one. The
+			// errNoCheckTargets is the sentinel for this state.
+			a.markCheckRun(time.Now(), "没有需要检测的链接")
+			return
+		}
+		a.logf("提交定时检测任务失败：%v", err)
 		return
 	}
-	if a.startCheckRun(targets, "scheduled") {
-		a.logf("定时链接检测开始：%d 条（周期 %d 小时）", len(targets), settings.IntervalHours)
-	}
+	a.ensureCheckQueueWorker()
+	a.wakeCheckQueue()
+	a.logf("定时链接检测已提交为任务 #%d：%d 条（周期 %d 小时）", task.ID, task.Total, settings.IntervalHours)
 }

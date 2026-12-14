@@ -281,9 +281,20 @@ def main():
             sys.exit(f"Replace failed: {(err or out).strip()[:300]}")
         log("Atomically replaced (rename)", "✔")
 
-        # 5) Restart
+        # 5) Restart — a binary that cannot start must not be left in place:
+        # roll back to the backup the same way the health check does below.
+        # (2026-12-11: the featured deploy failed exactly here — the new
+        # binary crash-looped on a migration error and the script exited
+        # without rolling back, leaving the service down until a manual
+        # restore.)
         if args.service:
             if not restart_and_wait(client, args.service):
+                if backup:
+                    log("Service did not reach active; rolling back …", "!")
+                    run(client, f"mv -f '{backup}' '{remote_bin}' && chmod 755 '{remote_bin}'")
+                    if restart_and_wait(client, args.service):
+                        sys.exit(f"Service {args.service} did not reach active after restart; rolled back to the previous version — check journalctl -u {args.service} to find the cause")
+                    sys.exit(f"Service {args.service} did not reach active after restart AND rollback did not recover it; check journalctl -u {args.service} immediately")
                 sys.exit(f"Service {args.service} did not reach active after restart; check journalctl -u {args.service} immediately")
             log(f"Service {args.service} is active", "✔")
 

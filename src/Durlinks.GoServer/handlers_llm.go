@@ -99,17 +99,6 @@ func parseModels(c *LlmConfig) []string {
 	return []string{c.Model}
 }
 
-func maskAPIKey(key string) string {
-	if strings.TrimSpace(key) == "" {
-		return ""
-	}
-	tail := key
-	if len(key) > 4 {
-		tail = key[len(key)-4:]
-	}
-	return "****" + tail
-}
-
 func toLlmDto(c *LlmConfig) LlmConfigDto {
 	hasKey := strings.TrimSpace(c.ApiKey) != ""
 	protocol := c.Protocol
@@ -129,7 +118,7 @@ func toLlmDto(c *LlmConfig) LlmConfigDto {
 	return LlmConfigDto{
 		ID: c.ID, Name: c.Name, Protocol: protocol, RetryPolicy: policy,
 		MaxRetries: c.MaxRetries, RetryOn: retryOn,
-		ApiEndpoint: c.ApiEndpoint, ApiKey: maskAPIKey(c.ApiKey), Model: c.Model,
+		ApiEndpoint: c.ApiEndpoint, ApiKey: maskSecret(c.ApiKey), Model: c.Model,
 		Models: parseModels(c), IsConfigured: c.IsConfigured, IsDefault: c.IsDefault, HasApiKey: hasKey,
 	}
 }
@@ -239,9 +228,32 @@ func (a *App) handleSaveLlmConfig(w http.ResponseWriter, r *http.Request) {
 	oldEndpoint := cur.ApiEndpoint
 	cur.Protocol = normalizeProtocol(dto.Protocol)
 	cur.ApiEndpoint = strings.TrimSpace(dto.ApiEndpoint)
-	keyProvided := strings.TrimSpace(dto.ApiKey) != "" && !strings.HasPrefix(dto.ApiKey, "****")
+	// D1: "keep the stored key" is full-value equality with the mask
+	// sentinel, never a prefix match — a real new key starting with
+	// "****" must be storable instead of silently keeping the old one.
+	keyProvided := strings.TrimSpace(dto.ApiKey) != "" && !isMaskedValue(dto.ApiKey)
 	if keyProvided {
 		cur.ApiKey = strings.TrimSpace(dto.ApiKey)
+	}
+	// P3-1: validate the endpoint at save time, not only on probe. An empty
+	// endpoint stays allowed (an incomplete config is a valid draft); a
+	// present-but-invalid one (bad syntax, metadata/link-local target) is
+	// rejected outright instead of being saved as "configured" and failing
+	// on every later recognition call. Loopback/private addresses stay
+	// allowed by validateEndpointURL, so local models are unaffected.
+	// Scheme-less legacy values are normalized to http:// first, matching
+	// endpointHostKey's comparison rule.
+	if strings.TrimSpace(cur.ApiEndpoint) != "" {
+		ep := cur.ApiEndpoint
+		if !strings.Contains(ep, "://") {
+			ep = "http://" + ep
+		}
+		normalized, err := validateEndpointURL(ep)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "接口地址无效："+err.Error())
+			return
+		}
+		cur.ApiEndpoint = normalized
 	}
 	// Repointing a saved config must not carry the existing key along: otherwise an
 	// admin could save endpoint=https://attacker.example with an empty/masked key and
@@ -291,20 +303,32 @@ func (a *App) handleSaveLlmConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// P3-2: the "exactly one default" guarantee lives in one transaction:
+	// writing this row's IsDefault and clearing the other defaults must
+	// commit or roll back together. Before this change the two steps were
+	// separate statements, so a crash in between left 0 or 2 defaults
+	// (queries tolerate that by ordering, but the invariant was unenforced).
+	now := a.db.now()
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	defer tx.Rollback()
+
 	// Any other default entries left?
 	var otherDefaults int
 	if isNew {
-		_ = a.db.sql.QueryRow(`SELECT COUNT(*) FROM "LlmConfigs" WHERE "IsDefault" = ` + a.db.True()).Scan(&otherDefaults)
+		_ = tx.QueryRow(`SELECT COUNT(*) FROM "LlmConfigs" WHERE "IsDefault" = ` + a.db.True()).Scan(&otherDefaults)
 	} else {
-		_ = a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "LlmConfigs" WHERE "IsDefault" = `+a.db.True()+` AND "Id" <> ?`), dto.ID).Scan(&otherDefaults)
+		_ = tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "LlmConfigs" WHERE "IsDefault" = `+a.db.True()+` AND "Id" <> ?`), dto.ID).Scan(&otherDefaults)
 	}
 	cur.IsDefault = dto.IsDefault || (!isNew && cur.IsDefault) || otherDefaults == 0
 
-	now := a.db.now()
 	var id int
 	if isNew {
 		if a.db.pg {
-			err := a.db.sql.QueryRow(a.db.Rebind(`INSERT INTO "LlmConfigs"
+			err := tx.QueryRow(a.db.Rebind(`INSERT INTO "LlmConfigs"
 				("Name","Protocol","RetryPolicy","MaxRetries","RetryOn","ApiEndpoint","ApiKey","Model","ModelsJson","IsConfigured","IsDefault","UpdatedAt")
 				VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING "Id"`),
 				cur.Name, cur.Protocol, cur.RetryPolicy, cur.MaxRetries, cur.RetryOn, cur.ApiEndpoint, cur.ApiKey,
@@ -314,7 +338,7 @@ func (a *App) handleSaveLlmConfig(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			res, err := a.db.sql.Exec(a.db.Rebind(`INSERT INTO "LlmConfigs"
+			res, err := tx.Exec(a.db.Rebind(`INSERT INTO "LlmConfigs"
 				("Name","Protocol","RetryPolicy","MaxRetries","RetryOn","ApiEndpoint","ApiKey","Model","ModelsJson","IsConfigured","IsDefault","UpdatedAt")
 				VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`),
 				cur.Name, cur.Protocol, cur.RetryPolicy, cur.MaxRetries, cur.RetryOn, cur.ApiEndpoint, cur.ApiKey,
@@ -328,7 +352,7 @@ func (a *App) handleSaveLlmConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		id = dto.ID
-		_, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "LlmConfigs" SET "Name"=?,"Protocol"=?,"RetryPolicy"=?,"MaxRetries"=?,"RetryOn"=?,
+		_, err := tx.Exec(a.db.Rebind(`UPDATE "LlmConfigs" SET "Name"=?,"Protocol"=?,"RetryPolicy"=?,"MaxRetries"=?,"RetryOn"=?,
 			"ApiEndpoint"=?,"ApiKey"=?,"Model"=?,"ModelsJson"=?,"IsConfigured"=?,"IsDefault"=?,"UpdatedAt"=? WHERE "Id"=?`),
 			cur.Name, cur.Protocol, cur.RetryPolicy, cur.MaxRetries, cur.RetryOn, cur.ApiEndpoint, cur.ApiKey,
 			cur.Model, cur.ModelsJson, a.db.BoolValue(cur.IsConfigured), a.db.BoolValue(cur.IsDefault), now, id)
@@ -338,7 +362,14 @@ func (a *App) handleSaveLlmConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if cur.IsDefault {
-		a.clearOtherDefaults(id)
+		if err := a.clearOtherDefaultsQ(tx, id); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		writeInternalErr(w, err)
+		return
 	}
 	saved, _ := a.getLlmConfig(id)
 	if saved == nil {
@@ -348,9 +379,13 @@ func (a *App) handleSaveLlmConfig(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, toLlmDto(saved))
 }
 
-func (a *App) clearOtherDefaults(keepID int) {
-	_, _ = a.db.sql.Exec(a.db.Rebind(`UPDATE "LlmConfigs" SET "IsDefault" = ? WHERE "IsDefault" = `+a.db.True()+` AND "Id" <> ?`),
+// clearOtherDefaultsQ clears the default flag on every config except
+// keepID. It takes the shared dbQuerier (*sql.DB or *sql.Tx) so the step
+// can run inside the caller's transaction.
+func (a *App) clearOtherDefaultsQ(exec dbQuerier, keepID int) error {
+	_, err := exec.Exec(a.db.Rebind(`UPDATE "LlmConfigs" SET "IsDefault" = ? WHERE "IsDefault" = `+a.db.True()+` AND "Id" <> ?`),
 		a.db.BoolValue(false), keepID)
+	return err
 }
 
 // handleDeleteLlmConfig DELETE /api/admin/llm/configs/{id}
@@ -370,19 +405,34 @@ func (a *App) handleDeleteLlmConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wasDefault := c.IsDefault
-	if _, err := a.db.sql.Exec(a.db.Rebind(`DELETE FROM "LlmConfigs" WHERE "Id" = ?`), id); err != nil {
+	// P3-2: delete + promote-next-default commit together; a crash between
+	// them used to leave the set with no default at all.
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(a.db.Rebind(`DELETE FROM "LlmConfigs" WHERE "Id" = ?`), id); err != nil {
 		writeInternalErr(w, err)
 		return
 	}
 	if wasDefault {
 		var nextID sql.NullInt64
-		_ = a.db.sql.QueryRow(`SELECT "Id" FROM "LlmConfigs" WHERE "IsConfigured" = ` + a.db.True() + ` ORDER BY "Id" LIMIT 1`).Scan(&nextID)
+		_ = tx.QueryRow(`SELECT "Id" FROM "LlmConfigs" WHERE "IsConfigured" = ` + a.db.True() + ` ORDER BY "Id" LIMIT 1`).Scan(&nextID)
 		if !nextID.Valid {
-			_ = a.db.sql.QueryRow(`SELECT "Id" FROM "LlmConfigs" ORDER BY "Id" LIMIT 1`).Scan(&nextID)
+			_ = tx.QueryRow(`SELECT "Id" FROM "LlmConfigs" ORDER BY "Id" LIMIT 1`).Scan(&nextID)
 		}
 		if nextID.Valid {
-			_, _ = a.db.sql.Exec(a.db.Rebind(`UPDATE "LlmConfigs" SET "IsDefault" = ? WHERE "Id" = ?`), a.db.BoolValue(true), nextID.Int64)
+			if _, err := tx.Exec(a.db.Rebind(`UPDATE "LlmConfigs" SET "IsDefault" = ? WHERE "Id" = ?`), a.db.BoolValue(true), nextID.Int64); err != nil {
+				writeInternalErr(w, err)
+				return
+			}
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		writeInternalErr(w, err)
+		return
 	}
 	writeOK(w, map[string]int{"deleted": id})
 }
@@ -399,11 +449,25 @@ func (a *App) handleSetDefaultLlmConfig(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusNotFound, "配置不存在")
 		return
 	}
-	if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "LlmConfigs" SET "IsDefault" = ? WHERE "Id" = ?`), a.db.BoolValue(true), id); err != nil {
+	tx, err := a.db.sql.Begin()
+	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
-	a.clearOtherDefaults(id)
+	defer tx.Rollback()
+	if _, err := tx.Exec(a.db.Rebind(`UPDATE "LlmConfigs" SET "IsDefault" = ? WHERE "Id" = ?`), a.db.BoolValue(true), id); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	// P3-2: set-default + clear-others commit together (see handleSaveLlmConfig).
+	if err := a.clearOtherDefaultsQ(tx, id); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
 	writeOK(w, map[string]int{"defaultId": id})
 }
 
@@ -506,7 +570,7 @@ func endpointHostKey(raw string) string {
 // /api/admin/llm/test or /api/admin/llm/models.
 func (a *App) resolveProbeKey(dto LlmConfigDto) (string, error) {
 	key := strings.TrimSpace(dto.ApiKey)
-	if key != "" && !strings.HasPrefix(key, "****") {
+	if key != "" && !isMaskedValue(key) {
 		return key, nil
 	}
 	var stored *LlmConfig
@@ -534,53 +598,69 @@ func (a *App) resolveProbeKey(dto LlmConfigDto) (string, error) {
 	return stored.ApiKey, nil
 }
 
+// baseEndpoint strips a known API-operation suffix, returning the version
+// base (…/v1) the /models probe hangs off. Parsing instead of string
+// trimming keeps userinfo/query/fragment out of the probe URL.
 func baseEndpoint(endpoint string) string {
-	e := strings.TrimSpace(endpoint)
-	e = strings.TrimSuffix(e, "/")
+	u, ok := parseLLMEndpoint(endpoint)
+	if !ok {
+		return ""
+	}
+	low := strings.ToLower(u.Path)
 	for _, suffix := range []string{"/chat/completions", "/completions", "/messages", "/responses"} {
-		if strings.HasSuffix(strings.ToLower(e), suffix) {
-			return e[:len(e)-len(suffix)]
+		if strings.HasSuffix(low, suffix) {
+			u.Path = u.Path[:len(u.Path)-len(suffix)]
+			break
 		}
 	}
-	return e
+	return u.String()
 }
 
 // modelsURLForProtocol keeps the connectivity test on the same protocol-version prefix as real calls.
 // Frontend presets for Anthropic / Gemini lack the /v1 or /v1beta suffix; appending /models directly would 404.
 func modelsURLForProtocol(endpoint, protocol string) string {
-	e := strings.TrimSuffix(strings.TrimSpace(endpoint), "/")
-	low := strings.ToLower(e)
+	u, ok := parseLLMEndpoint(endpoint)
+	if !ok {
+		return ""
+	}
+	low := strings.ToLower(u.Path)
 	switch normalizeProtocol(protocol) {
 	case "anthropic":
-		if strings.HasSuffix(low, "/v1/models") || strings.HasSuffix(low, "/models") {
-			return e
+		switch {
+		case strings.HasSuffix(low, "/models"):
+			return u.String()
+		case strings.HasSuffix(low, "/v1/messages"):
+			u.Path = u.Path[:len(u.Path)-len("/messages")]
+			return joinLLMPath(u, "models")
+		case strings.HasSuffix(low, "/messages"):
+			u.Path = u.Path[:len(u.Path)-len("/messages")]
+			return joinLLMPath(u, "v1", "models")
+		case strings.HasSuffix(low, "/v1"):
+			return joinLLMPath(u, "models")
+		default:
+			return joinLLMPath(u, "v1", "models")
 		}
-		if strings.HasSuffix(low, "/v1/messages") {
-			return strings.TrimSuffix(e, "/messages") + "/models"
-		}
-		if strings.HasSuffix(low, "/messages") {
-			return strings.TrimSuffix(e, "/messages") + "/v1/models"
-		}
-		if strings.HasSuffix(low, "/v1") {
-			return e + "/models"
-		}
-		return e + "/v1/models"
 	case "gemini":
-		if strings.HasSuffix(low, ":generatecontent") {
-			if i := strings.LastIndex(e, "/models/"); i >= 0 {
-				return e[:i] + "/models"
+		switch {
+		case strings.HasSuffix(low, ":generatecontent"):
+			if i := strings.LastIndex(low, "/models/"); i >= 0 {
+				u.Path = u.Path[:i]
+				return joinLLMPath(u, "models")
 			}
-			return e + "/models"
+			return joinLLMPath(u, "models")
+		case strings.HasSuffix(low, "/models"):
+			return u.String()
+		case strings.HasSuffix(low, "/v1beta"):
+			return joinLLMPath(u, "models")
+		default:
+			return joinLLMPath(u, "v1beta", "models")
 		}
-		if strings.HasSuffix(low, "/v1beta/models") || strings.HasSuffix(low, "/models") {
-			return e
-		}
-		if strings.HasSuffix(low, "/v1beta") {
-			return e + "/models"
-		}
-		return e + "/v1beta/models"
 	default:
-		return baseEndpoint(e) + "/models"
+		base, ok := parseLLMEndpoint(baseEndpoint(endpoint))
+		if !ok {
+			return ""
+		}
+		return joinLLMPath(base, "models")
 	}
 }
 
@@ -669,6 +749,14 @@ func truncate(s string, n int) string {
 
 // handleTestLlm POST /api/admin/llm/test
 func (a *App) handleTestLlm(w http.ResponseWriter, r *http.Request) {
+	// P3-3: light per-IP rate limit on probes (10/min). A probe takes up to
+	// 35s and its success/failure alone distinguishes intranet port
+	// liveness, so unbounded probing must not be free; 10/min still allows
+	// normal per-card testing. The guard is nil in bare test Apps.
+	if a.llmProbeGuard != nil && !a.llmProbeGuard.allow(a.realClientIP(r)) {
+		writeErr(w, http.StatusTooManyRequests, "探针请求过于频繁，请稍后再试")
+		return
+	}
 	var dto LlmConfigDto
 	if err := decodeJSON(r, &dto, 2<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -697,6 +785,11 @@ func (a *App) handleTestLlm(w http.ResponseWriter, r *http.Request) {
 
 // handleListLlmModels POST /api/admin/llm/models
 func (a *App) handleListLlmModels(w http.ResponseWriter, r *http.Request) {
+	// P3-3: same probe rate limit as handleTestLlm (both call probeLLM).
+	if a.llmProbeGuard != nil && !a.llmProbeGuard.allow(a.realClientIP(r)) {
+		writeErr(w, http.StatusTooManyRequests, "探针请求过于频繁，请稍后再试")
+		return
+	}
 	var dto LlmConfigDto
 	if err := decodeJSON(r, &dto, 2<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())

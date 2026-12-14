@@ -44,6 +44,7 @@ type User struct {
 	Role         UserRole
 	MfaSecret    *string
 	MfaEnabled   bool
+	Disabled     bool
 	TokenVersion int
 	CreatedAt    time.Time
 }
@@ -65,6 +66,11 @@ type Link struct {
 	ImportSource ImportSource
 	IsHidden     bool
 	IsDeleted    bool
+	// IsStarred marks a link the admin starred in the console (Phase 6 item 3);
+	// StarredAt is when it was starred — the featured list orders by it,
+	// newest first. NULL when not starred.
+	IsStarred bool
+	StarredAt *time.Time
 	// SubmissionState: 0=normal link, 1=pending review, 2=approved, 3=rejected
 	SubmissionState int
 	// SubmissionID: submission batch number (one submission = one batch of 1-10 items);
@@ -143,14 +149,44 @@ type LinkDto struct {
 	Tags              []string     `json:"tags"`
 	IsHidden          bool         `json:"isHidden"`
 	IsDeleted         bool         `json:"isDeleted"`
-	LibraryID         *int         `json:"libraryId"`
-	LibraryName       *string      `json:"libraryName"`
-	CheckStatus       string       `json:"checkStatus"`
-	CheckStatusLabel  string       `json:"checkStatusLabel"`
-	CheckHTTP         int          `json:"checkHttp"`
-	CheckError        string       `json:"checkError"`
-	CheckLatency      int          `json:"checkLatency"`
-	CheckedAt         *string      `json:"checkedAt"`
+	// IsStarred / StarredAt are the featured-channel fields: the admin list
+	// shows the star state, and the public list carries it so a featured
+	// card can be told apart from a normal one.
+	IsStarred bool    `json:"isStarred"`
+	StarredAt *string `json:"starredAt"`
+	// ClickCount is the public-page click total (beacon-counted, main URL
+	// only); LastClickedAt the most recent click. The admin list shows the
+	// count; the public hot tab ranks by it.
+	ClickCount    int     `json:"clickCount"`
+	LastClickedAt *string `json:"lastClickedAt"`
+	// AutoHiddenAt is set when Phase 3 auto-hide hid the row (3 consecutive
+	// failed probes). It is admin-only: the public list never sees a hidden
+	// row at all, and a manual hide leaves it NULL.
+	AutoHiddenAt *string `json:"autoHiddenAt"`
+	// SubmissionState is the review state (0 = not a submission, 1 = pending,
+	// 2 = approved, 3 = rejected). M2 (global logic 2026-12-10): the admin
+	// list needs it to tell a pending submission apart from a manual hide —
+	// the two share IsHidden, but only a manual hide may be flipped.
+	SubmissionState int `json:"submissionState"`
+	// CheckFailStreak counts consecutive failed probes (admin-only, like
+	// the other probe details). It is what the admin list can show next
+	// to an auto-hidden row, and what a healthy probe resets.
+	CheckFailStreak int     `json:"checkFailStreak"`
+	LibraryID       *int    `json:"libraryId"`
+	LibraryName     *string `json:"libraryName"`
+	// LibraryVisible is the web visibility of the link's library (nil when
+	// the link has no library — the LEFT JOIN finds nothing). The admin
+	// status column uses it to say "库不可见" / "无发布库" instead of
+	// claiming a starred link is "可见" when the public featured tab can
+	// never show it (featured-admin logic S2, 2026-12-11).
+	LibraryVisible   *bool   `json:"libraryVisible"`
+	CheckStatus      string  `json:"checkStatus"`
+	CheckStatusLabel string  `json:"checkStatusLabel"`
+	CheckSource      string  `json:"checkSource"`
+	CheckHTTP        int     `json:"checkHttp"`
+	CheckError       string  `json:"checkError"`
+	CheckLatency     int     `json:"checkLatency"`
+	CheckedAt        *string `json:"checkedAt"`
 }
 
 type PagedResult struct {
@@ -167,9 +203,12 @@ type LibraryDto struct {
 	Description     *string `json:"description"`
 	VisibleOnWeb    bool    `json:"visibleOnWeb"`
 	VisibleOnClient bool    `json:"visibleOnClient"`
-	SortOrder       int     `json:"sortOrder"`
-	LinkCount       int     `json:"linkCount"`
-	CreatedAt       string  `json:"createdAt"`
+	// SiteHidden is the master switch: a site-hidden library is invisible
+	// everywhere except the manage-libraries dialog (data kept).
+	SiteHidden bool   `json:"isSiteHidden"`
+	SortOrder  int    `json:"sortOrder"`
+	LinkCount  int    `json:"linkCount"`
+	CreatedAt  string `json:"createdAt"`
 }
 
 type LibrarySaveRequest struct {
@@ -177,7 +216,9 @@ type LibrarySaveRequest struct {
 	Description     *string `json:"description"`
 	VisibleOnWeb    bool    `json:"visibleOnWeb"`
 	VisibleOnClient bool    `json:"visibleOnClient"`
-	SortOrder       int     `json:"sortOrder"`
+	// Pointer so channel-only updates that omit it keep the current value.
+	SiteHidden *bool `json:"isSiteHidden"`
+	SortOrder  int   `json:"sortOrder"`
 }
 
 type DeleteLibraryRequest struct {
@@ -204,6 +245,17 @@ type LoginResponse struct {
 	Role        string `json:"role"`
 	MfaEnabled  bool   `json:"mfaEnabled"`
 	MfaRequired bool   `json:"mfaRequired"`
+	// MfaToken is set only when the password step passed but the account has
+	// MFA enabled: a short-lived challenge for the second step (/mfa). It is
+	// not a session credential.
+	MfaToken string `json:"mfaToken,omitempty"`
+}
+
+// MfaLoginRequest is the second login step: the challenge from step 1 plus
+// the 6-digit code from the authenticator app.
+type MfaLoginRequest struct {
+	MfaToken string `json:"mfaToken"`
+	Code     string `json:"code"`
 }
 
 type CaptchaDto struct {
@@ -217,8 +269,9 @@ type MfaCheckDto struct {
 }
 
 type MfaSetupDto struct {
-	Secret string `json:"secret"`
-	QrURI  string `json:"qrUri"`
+	Secret  string `json:"secret"`
+	QrURI   string `json:"qrUri"`
+	QrImage string `json:"qrImage"`
 }
 
 type MfaStatusDto struct {
@@ -240,12 +293,35 @@ type UserDto struct {
 	Username   string `json:"username"`
 	Role       string `json:"role"`
 	MfaEnabled bool   `json:"mfaEnabled"`
+	Disabled   bool   `json:"disabled"`
 	CreatedAt  string `json:"createdAt"`
 }
 
 type CreateUserRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+}
+
+// ResetUserPasswordRequest is the super-admin reset of another admin's password.
+// The target's sessions are invalidated (TokenVersion+1); resetting one's own
+// password through this endpoint is forbidden — use change-password instead,
+// which requires the current password.
+type ResetUserPasswordRequest struct {
+	Password string `json:"password"`
+}
+
+// ChangeUserRoleRequest is the super-admin role change (Phase 4-5 item 10).
+// Role is the display name: "SuperAdmin" or "Admin".
+type ChangeUserRoleRequest struct {
+	Role string `json:"role"`
+}
+
+// SetUserDisabledRequest is the super-admin suspend/resume of an account
+// (Phase 4-5 item 11). Disabling invalidates the target's sessions
+// (TokenVersion+1); re-enabling does not need to. Disabled is a pointer so
+// a missing field is a 400 instead of silently re-enabling the account.
+type SetUserDisabledRequest struct {
+	Disabled *bool `json:"disabled"`
 }
 
 type LinkCreateRequest struct {
@@ -262,6 +338,12 @@ type LinkCreateRequest struct {
 	Summary     *string      `json:"summary"`
 	Tags        []string     `json:"tags"`
 	SubLinks    []SubLinkDto `json:"subLinks"`
+	// ReplaceID, when set, means "replace this auto-hidden link instead of
+	// creating a new row": the admin confirmed the Phase 3 replace prompt
+	// after the first call came back 409 auto_hidden_exists. The row must
+	// be an auto-hidden match for the same URL (checked in the handler);
+	// anything else is rejected.
+	ReplaceID *int `json:"replaceId"`
 }
 
 type LinkUpdateRequest struct {
@@ -284,6 +366,14 @@ type LinkUpdateRequest struct {
 
 type HiddenDto struct {
 	Hidden bool `json:"hidden"`
+}
+
+// StarredDto is the body of POST /api/admin/links/{id}/star: an explicit
+// value, not a toggle, so a double-click (or a retried request) cannot flip
+// the star twice. Starred is a pointer so a missing field (empty body or
+// {}) is a 400 instead of silently unstarring.
+type StarredDto struct {
+	Starred *bool `json:"starred"`
 }
 
 type BatchIdsDto struct {
@@ -337,6 +427,41 @@ type CategoryBatchDeleteResult struct {
 	Skipped []string `json:"skipped"`
 }
 
+// CategoryEmptyResult is the empty-item scan for one category kind. Empty
+// holds dictionary entries referenced by zero undeleted links (whole-site
+// hidden libraries included); Total is the dictionary size scanned.
+type CategoryEmptyResult struct {
+	Kind       string   `json:"kind"`
+	Label      string   `json:"label"`
+	Total      int      `json:"total"`
+	Empty      []string `json:"empty"`
+	EmptyCount int      `json:"emptyCount"`
+}
+
+type CategoryMergeRequest struct {
+	From    *string  `json:"from"`
+	To      *string  `json:"to"`
+	Sources []string `json:"sources"`
+}
+
+type CategoryMergeResult struct {
+	To      string                    `json:"to"`
+	Moved   int                       `json:"moved"`
+	Details []CategoryCaseMergeDetail `json:"details"`
+}
+
+type CategoryCaseMergeDetail struct {
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Moved int    `json:"moved"`
+}
+
+type CategoryCaseMergeResult struct {
+	MergedGroups int                       `json:"mergedGroups"`
+	Moved        int                       `json:"moved"`
+	Details      []CategoryCaseMergeDetail `json:"details"`
+}
+
 type FilterOptionsDto struct {
 	Groups    []string `json:"groups"`
 	Tags      []string `json:"tags"`
@@ -379,10 +504,36 @@ type LlmModelsResult struct {
 
 // ---------- Excel import ----------
 
+// ReplaceLinkItem is one imported row that matches an auto-hidden failed
+// link (Phase 3). The import skips it as a duplicate and reports it here,
+// so the frontend can offer "replace the old failed link with this
+// content" — never merge. The same shape is what the replace endpoint
+// accepts, so the frontend sends the items back unchanged.
+type ReplaceLinkItem struct {
+	ExistingID    int          `json:"existingId"`
+	ExistingTitle string       `json:"existingTitle"`
+	URL           string       `json:"url"`
+	Title         string       `json:"title"`
+	LinkType      string       `json:"linkType"`
+	GroupName     string       `json:"groupName"`
+	Platform      *string      `json:"platform,omitempty"`
+	Version       *string      `json:"version,omitempty"`
+	ExtractCode   *string      `json:"extractCode,omitempty"`
+	ExpireAt      *string      `json:"expireAt,omitempty"`
+	Remark        *string      `json:"remark,omitempty"`
+	Summary       *string      `json:"summary,omitempty"`
+	SubLinks      []SubLinkDto `json:"subLinks,omitempty"`
+	Tags          []string     `json:"tags,omitempty"`
+}
+
 type ExcelImportStatus struct {
-	Running         bool    `json:"running"`
-	FileName        string  `json:"fileName"`
-	Processed       int     `json:"processed"`
+	Running   bool   `json:"running"`
+	FileName  string `json:"fileName"`
+	Processed int    `json:"processed"`
+	// Total is the number of parsed rows, set once parsing finishes (P3-7):
+	// the progress bar divides processed by it; without it the frontend
+	// fell back to processed/processsed and showed 100% from the start.
+	Total           int     `json:"total"`
 	Imported        int     `json:"imported"`
 	Skipped         int     `json:"skipped"`
 	Failed          int     `json:"failed"`
@@ -390,6 +541,9 @@ type ExcelImportStatus struct {
 	CancelRequested bool    `json:"cancelRequested"`
 	StartedAt       *string `json:"startedAt"`
 	FinishedAt      *string `json:"finishedAt"`
+	// Replaceable lists the skipped rows that match auto-hidden failed
+	// links (Phase 3): the frontend offers to replace them.
+	Replaceable []ReplaceLinkItem `json:"replaceable,omitempty"`
 }
 
 // ---------- AI enrichment ----------
@@ -457,13 +611,32 @@ type LinkQuery struct {
 	ImportSources []ImportSource
 	LibraryID     *int
 	Channel       string
-	Page          int
-	PageSize      int
+	// StarredOnly restricts the query to starred links (the featured channel).
+	// With public=true it is ANDed with the public visibility conditions, so
+	// a starred link that is hidden, pending or in a web-invisible library
+	// still does not appear.
+	StarredOnly bool
+	// HotOnly restricts the query to links with at least one counted click
+	// and orders by click total (the public hot tab). Same visibility
+	// composition as StarredOnly.
+	HotOnly bool
+	// CheckStatus filters by probe status: an exact status value (ok/broken/...),
+	// or the sentinels "failed" (broken set) and "unprobed" (never checked).
+	CheckStatus string
+	Page        int
+	PageSize    int
 }
 
-// APIError is the unified error body: { "message": "..." }
+// APIError is the unified error body: { "message": "..." }.
+// Code is an optional machine-readable marker, omitted when empty, so a
+// client can tell one class of error apart without matching message text
+// (the public frontend uses it to spot invalid-URL 400s).
 type APIError struct {
 	Message string `json:"message"`
+	Code    string `json:"code,omitempty"`
+	// AttemptsLeft is set only on the second-step MFA wrong-code response:
+	// how many more codes this challenge will accept.
+	AttemptsLeft *int `json:"attemptsLeft,omitempty"`
 }
 
 // ---------- Submission batches / IP rules / notification channels ----------
@@ -526,7 +699,8 @@ type SubmissionBatchDto struct {
 	StatusLabel string `json:"statusLabel"`
 	LibraryName string `json:"libraryName"`
 	CreatedAt   string `json:"createdAt"`
-	Preview     string `json:"preview"` // title of the first item, for humans scanning the list
+	CreatedFull string `json:"createdFull"` // "2006-01-02 15:04"，列表时间格悬停显示
+	Preview     string `json:"preview"`     // title of the first item, for humans scanning the list
 }
 
 // SubmissionItemDto is one submitted item within a batch.
@@ -573,7 +747,19 @@ type NotifyConfig struct {
 	MailTo       string
 	UseTLS       bool
 	Template     string
-	UpdatedAt    time.Time
+	// Weekly failed-links digest (Phase 2): DigestEnabled is the switch, DigestCron
+	// the schedule (default "0 9 * * 1", Monday 9:00), DigestLastSentAt the watermark
+	// of the last fire time a digest was recorded for (nil = never sent), and
+	// DigestLastDeliveredAt the fire time of the last digest that was actually
+	// sent successfully (nil = none yet). The two differ when a send fails:
+	// the watermark still advances (no retry), but the delivered time does
+	// not — the admin console shows the delivered time, so a failed week
+	// never looks delivered.
+	DigestEnabled         bool
+	DigestCron            string
+	DigestLastSentAt      *time.Time
+	DigestLastDeliveredAt *time.Time
+	UpdatedAt             time.Time
 }
 
 // NotifyConfigDto is sent to the frontend: password-like fields only return a mask flag,
@@ -592,20 +778,31 @@ type NotifyConfigDto struct {
 	UseTLS       bool   `json:"useTls"`
 	Template     string `json:"template"`
 	HasPassword  bool   `json:"hasPassword"`
+	// Digest display fields (read-only: the frontend never sends them back).
+	// digestLastSentAt is the internal watermark (last fire time claimed);
+	// digestLastDeliveredAt is what the console shows as "上次推送" — the
+	// last fire time whose digest was actually sent.
+	DigestEnabled         bool   `json:"digestEnabled"`
+	DigestCron            string `json:"digestCron"`
+	DigestLastSentAt      string `json:"digestLastSentAt"`
+	DigestLastDeliveredAt string `json:"digestLastDeliveredAt"`
+	DigestNextRun         string `json:"digestNextRun"`
 }
 
 // NotifyConfigRequest saves notification config; an empty password field means "keep unchanged".
 type NotifyConfigRequest struct {
-	DingEnabled  bool   `json:"dingEnabled"`
-	DingWebhook  string `json:"dingWebhook"`
-	DingSecret   string `json:"dingSecret"`
-	MailEnabled  bool   `json:"mailEnabled"`
-	SmtpHost     string `json:"smtpHost"`
-	SmtpPort     int    `json:"smtpPort"`
-	SmtpUser     string `json:"smtpUser"`
-	SmtpPassword string `json:"smtpPassword"`
-	MailFrom     string `json:"mailFrom"`
-	MailTo       string `json:"mailTo"`
-	UseTLS       bool   `json:"useTls"`
-	Template     string `json:"template"`
+	DingEnabled   bool   `json:"dingEnabled"`
+	DingWebhook   string `json:"dingWebhook"`
+	DingSecret    string `json:"dingSecret"`
+	MailEnabled   bool   `json:"mailEnabled"`
+	SmtpHost      string `json:"smtpHost"`
+	SmtpPort      int    `json:"smtpPort"`
+	SmtpUser      string `json:"smtpUser"`
+	SmtpPassword  string `json:"smtpPassword"`
+	MailFrom      string `json:"mailFrom"`
+	MailTo        string `json:"mailTo"`
+	UseTLS        bool   `json:"useTls"`
+	Template      string `json:"template"`
+	DigestEnabled bool   `json:"digestEnabled"`
+	DigestCron    string `json:"digestCron"`
 }

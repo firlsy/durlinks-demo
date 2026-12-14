@@ -1,5 +1,5 @@
 /* ============================================================
-   DurLinks · Link repository (user-facing)
+   DurLinks-demo · Link repository (user-facing)
    One page: fixed top bar → fixed library column on the left → scrolling dlink list on the right
    ============================================================ */
 
@@ -20,19 +20,10 @@
     --link: #1d63d8;
     --sub: #7c3aed;
 
-    --type-bg: #f1f3f6;
-    --type-fg: #4a525d;
-    --group-bg: #e7eefc;
-    --group-fg: #1b4bab;
-    --plat-bg: #fbf0d4;
-    --plat-fg: #8a5a13;
-
-    --ok-bg: #d9f4e3;
-    --ok-fg: #0f7048;
-    --ai-bg: #ebe7fd;
-    --ai-fg: #5a2ec4;
-    --sub-bg: #e0edff;
-    --sub-fg: #1553b8;
+    /* Badges are deliberately one neutral style: link type / group / platform
+       are metadata, not calls to action, so they share a single quiet chip. */
+    --badge-bg: #f1f3f6;
+    --badge-fg: #4a525d;
 
     --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
             "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
@@ -87,7 +78,7 @@ a { color: var(--link); }
     color: var(--ink);
 }
 
-.brand-mark { flex: 0 0 auto; color: #1d2126; }
+.brand-mark { flex: 0 0 auto; width: 36px; height: 36px; object-fit: contain; }
 
 .brand-name {
     margin: 0;
@@ -339,33 +330,56 @@ a { color: var(--link); }
     overflow-wrap: anywhere;
 }
 
+/* The title is the card's main entry: it links to the primary URL. */
+.dl-title-link {
+    color: inherit;
+    text-decoration: none;
+}
+
+.dl-title-link:hover {
+    color: var(--link);
+    text-decoration: underline;
+}
+
+/* Version sits next to the title as quiet grey text, not a coloured badge. */
+.dl-version {
+    margin-left: 6px;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Badges: one neutral chip style, no outer frame around the group. */
 .dl-badges {
     flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    padding: 2px;
-    border: 1px solid #e9edf3;
-    border-radius: 6px;
-    background: var(--fill);
 }
 
 .bd {
     padding: 0 6px;
     border-radius: 4px;
+    background: var(--badge-bg);
+    color: var(--badge-fg);
     font-size: 11.5px;
     line-height: 1.62;
     white-space: nowrap;
 }
 
-.bd-type { background: var(--type-bg); color: var(--type-fg); }
-.bd-group { background: var(--group-bg); color: var(--group-fg); }
-.bd-platform { background: var(--plat-bg); color: var(--plat-fg); }
-.bd-version { background: #fff; border: 1px solid #e8ebf0; color: #5a626d; }
-
-.dl-src {
+/* Top-right slot: check status (what visitors care about) + an explicit Open button.
+   The import source used to live here; it is an internal field and is not shown. */
+.dl-top-right {
     flex: 0 0 auto;
     margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.dl-check {
     padding: 0 9px;
     border-radius: 999px;
     font-size: 11.5px;
@@ -373,9 +387,27 @@ a { color: var(--link); }
     white-space: nowrap;
 }
 
-.dl-src.manual { background: var(--ok-bg); color: var(--ok-fg); }
-.dl-src.ai { background: var(--ai-bg); color: var(--ai-fg); }
-.dl-src.sub { background: var(--sub-bg); color: var(--sub-fg); }
+.dl-check.ok { background: #d9f4e3; color: #0f7048; }
+.dl-check.dead { background: #fdecea; color: #b3261e; }
+.dl-check.other { background: var(--badge-bg); color: var(--badge-fg); }
+
+.dl-open {
+    padding: 1px 11px;
+    border-radius: 999px;
+    background: #333c48;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.75;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.dl-open:hover { background: #232a33; color: #fff; }
+
+/* A link whose last check failed reads as quieter, like the admin's dead rows. */
+.dl-dead { background: #fafbfc; }
+.dl-dead .dl-title-link { color: #6b7280; }
 
 /* Row 2: links + extract code/expiration (cloud-drive links only) */
 .dl-mid {
@@ -395,7 +427,8 @@ a { color: var(--link); }
 }
 
 .url-chip {
-    display: block;
+    display: inline-flex;
+    align-items: center;
     flex: 0 1 auto;
     min-width: 0;
     max-width: 100%;
@@ -411,6 +444,17 @@ a { color: var(--link); }
     overflow: hidden;
     text-overflow: ellipsis;
     transition: border-color .12s ease, background .12s ease;
+}
+
+/* Site favicon inside the URL chip (same source as the admin's linkIconBadge);
+   the <img> removes itself onerror, so a missing icon never leaves a broken image. */
+.url-favicon {
+    flex: 0 0 auto;
+    width: 14px;
+    height: 14px;
+    margin-right: 5px;
+    border-radius: 3px;
+    object-fit: contain;
 }
 
 .url-chip:hover {
@@ -453,20 +497,21 @@ a { color: var(--link); }
 
 .copy-btn:hover { border-color: #c3cad6; color: var(--ink-2); }
 
-/* Row 3: summary + sub links + tags */
+/* Row 3: a vertical stack. The summary gets its own full-width line, and the
+   sub links + tags live on a separate meta row below it. The old flex-row
+   layout squeezed the sub links and tags into the summary's first line and cut
+   sentences in half; it also left a summary-less card with one stretched,
+   floating meta line. */
 .dl-foot {
     display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 3px 18px;
+    flex-direction: column;
+    gap: 4px;
     margin-top: 6px;
     padding-top: 6px;
     border-top: 1px dashed #eceff4;
 }
 
 .dl-summary {
-    flex: 1 1 260px;
-    min-width: 0;
     margin: 0;
     font-size: 13px;
     line-height: 1.45;
@@ -474,16 +519,19 @@ a { color: var(--link); }
     overflow-wrap: anywhere;
 }
 
+/* Meta row: sub links on the left, tags on the right; wraps on narrow cards. */
 .dl-right {
-    margin-left: auto;
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    justify-content: flex-end;
+    justify-content: space-between;
     gap: 2px 14px;
+    min-width: 0;
 }
 
 .dl-subs {
+    flex: 1 1 auto;
+    min-width: 0;
     display: inline-flex;
     flex-wrap: wrap;
     align-items: baseline;
@@ -504,6 +552,7 @@ a { color: var(--link); }
 .dl-subs a:hover { text-decoration: underline; }
 
 .dl-tags {
+    flex: 0 0 auto;
     display: inline-flex;
     flex-wrap: wrap;
     gap: 2px 8px;
@@ -585,10 +634,13 @@ body.dlg-open { overflow: hidden; }
 .dlg {
     border: 0;
     padding: 0;
-    /* width:auto would stretch the dialog across the whole row under inset:0, pinning the card to the left;
-       use fit-content to keep it shrunk, with the UA's margin:auto doing the centering. */
-    width: fit-content;
+    /* The dialog itself carries the width (not fit-content): fit-content made the
+       card shrink-to-fit its grid content and the UA's margin:auto could not
+       centre it reliably, which is how the dialog ended up off-centre on narrow
+       screens. The card below simply fills the dialog at width:100%. */
+    width: min(1180px, calc(100vw - 24px));
     max-width: calc(100vw - 24px);
+    margin: auto;
     max-height: none;
     background: transparent;
     color: var(--ink);
@@ -604,7 +656,7 @@ body.dlg-open { overflow: hidden; }
 .dlg-card {
     display: flex;
     flex-direction: column;
-    width: min(600px, calc(100vw - 32px));
+    width: 100%;
     max-height: min(88dvh, 760px);
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -1003,9 +1055,7 @@ body.dlg-open { overflow: hidden; }
 
     .dl { padding: 9px 11px 8px; }
 
-    .dl-title { flex: 1 1 100%; font-size: 15px; padding-right: 80px; }
-
-    .dl-top { position: relative; }
+    .dl-title { flex: 1 1 100%; font-size: 15px; }
 
     .dl-badges {
         flex: 0 1 auto;
@@ -1013,21 +1063,19 @@ body.dlg-open { overflow: hidden; }
         min-width: 0;
     }
 
-    /* No inline room on mobile, so the source badge is pinned to the card's top-right (aligned with row 1's right side) */
-    .dl-src {
-        position: absolute;
-        top: 1px;
-        right: 0;
-        margin-left: 0;
-    }
+    /* On mobile the top-right slot (check pill + Open button) flows onto its own
+       line, right-aligned, instead of being pinned over the title. */
+    .dl-top-right { margin-left: auto; }
 
     .dl-links { flex: 1 1 100%; min-width: 0; }
     .url-chip { max-width: 100%; }
 
     .dl-code { flex: 1 1 100%; flex-wrap: wrap; }
 
-    .dl-summary { flex: 1 1 100%; }
-    .dl-right { justify-content: flex-start; margin-left: 0; width: 100%; }
+    /* The foot is a vertical stack at every width; on mobile the meta row
+       stacks its parts, sub links full-width with tags on their own line. */
+    .dl-right { justify-content: flex-start; }
+    .dl-subs { flex: 1 1 100%; }
     .dl-subs a { max-width: 100%; }
 }
 
@@ -1083,7 +1131,7 @@ body.dlg-open { overflow: hidden; }
 }
 
 /* ===== Submission dialog: multi-row drafts (same horizontal layout as "New Link") ===== */
-.dlg-submit .dlg-card { width: min(1180px, calc(100vw - 32px)); }
+.dlg-submit .dlg-card { width: 100%; }
 .dlg-form-wide { grid-template-columns: 1fr; gap: 10px; }
 .sub-toolbar { flex-direction: row; align-items: center; gap: 10px; }
 .sub-add {
@@ -1104,6 +1152,9 @@ body.dlg-open { overflow: hidden; }
     padding: 8px; border: 1px solid var(--line-soft); border-radius: 10px;
     background: #fbfcfe; align-items: start;
 }
+/* Bounce restore: rows whose URL was invalid come back highlighted until edited */
+.sub-draft.is-bad { border-color: #d4380d; background: #fff7f5; }
+.sub-draft.is-bad textarea.sd-url { border-color: #d4380d; }
 .sub-draft textarea.sd {
     width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 7px;
     padding: 6px 8px; font: 400 12.5px/1.5 var(--font); color: var(--ink); background: #fff;
@@ -1157,7 +1208,15 @@ body.dlg-open { overflow: hidden; }
     background: #fff; border-radius: 6px; cursor: pointer; color: var(--ink-2);
 }
 .sub-draft-ops button:hover { border-color: #c7d2de; }
-.sub-draft-ops .sd-del { color: #d4380d; }
+/* The delete-row "×" was a 10.5px grey glyph in a shared-width button and was
+   nearly invisible: give it its own width, a larger bold glyph and a red-tinted
+   button so it reads as a destructive action at a glance. */
+.sub-draft-ops .sd-del {
+    flex: 0 0 auto; min-width: 38px; padding: 6px 8px;
+    font-size: 15px; font-weight: 700; line-height: 1;
+    border-color: #f0c4bd; background: #fdf3f2; color: #b3261e;
+}
+.sub-draft-ops .sd-del:hover { border-color: #e8a49d; background: #fdecea; color: #8f1d16; }
 .sub-draft-ops button:disabled { opacity: .4; cursor: not-allowed; }
 .sub-draft-sub { grid-column: 2 / -1; display: flex; gap: 8px; align-items: flex-start; }
 .sub-draft-sub > span { font-size: 11px; color: var(--muted); white-space: nowrap; padding-top: 8px; }

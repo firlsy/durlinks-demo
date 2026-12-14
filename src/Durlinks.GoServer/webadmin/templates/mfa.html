@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DurLinks-demo · 两步验证</title>
+<link rel="icon" href="/console/assets/favicon.ico" type="image/x-icon" sizes="16x16 32x32 48x48 64x64">
+<link rel="icon" type="image/png" sizes="32x32" href="/console/assets/favicon-32x32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/console/assets/favicon-16x16.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/console/assets/apple-touch-icon.png">
+<link rel="manifest" href="/console/assets/site.webmanifest">
+<meta name="theme-color" content="#102542">
+<style>
+  :root { color-scheme: light;
+    --ink-900:#101828; --ink-700:#344054; --ink-600:#475467; --ink-500:#667085; --ink-400:#98a2b3; --ink-300:#c4cddb;
+    --line:#e6ecf4; --brand:#2563eb; --brand-600:#1d4ed8; --brand-050:#eff4ff; --brand-line:#c9dbff;
+    --rose:#e11d48; --green:#047857;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; min-height: 100%; }
+  body {
+    font-family: -apple-system, "SF Pro SC", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: var(--ink-900);
+    background: #fff;
+    -webkit-font-smoothing: antialiased;
+  }
+  .login-body { min-height: 100vh; display: grid; grid-template-columns: 1.05fr .95fr; }
+
+  /* ---- 品牌区（与登录页一致） ---- */
+  .login-brand {
+    position: relative; overflow: hidden; color: #fff;
+    padding: 44px 56px; display: flex; flex-direction: column;
+    background: radial-gradient(circle at 74% 14%, rgba(59,130,246,.62) 0%, transparent 44%),
+                linear-gradient(150deg, #08152a 0%, #102542 46%, #1a3a63 100%);
+  }
+  .login-brand::after {
+    content: ""; position: absolute; right: -140px; bottom: -160px;
+    width: 460px; height: 460px; border-radius: 50%;
+    background: rgba(96,165,250,.12);
+    box-shadow: 0 0 0 60px rgba(96,165,250,.05);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-logo {
+    width: 36px; height: 36px; border-radius: 11px;
+    display: grid; place-items: center;
+    background: #fdf5de; border: 1px solid rgba(255,255,255,.22); overflow: hidden;
+  }
+  .brand-logo img { width: 32px; height: 32px; object-fit: contain; display: block; }
+  .brand-name { font-size: 14px; font-weight: 700; }
+  .brand-sub { font-size: 10.5px; letter-spacing: .4px; color: rgba(255,255,255,.55); margin-top: 1px; }
+
+  .login-hero { margin-top: auto; margin-bottom: auto; position: relative; z-index: 2; }
+  .login-hero h1 { font-size: 34px; line-height: 1.32; font-weight: 650; margin: 0; letter-spacing: .01em; }
+  .login-hero h1 em { font-style: normal; color: #7dd3fc; }
+  .login-hero p { margin: 14px 0 0; font-size: 13.5px; line-height: 1.9; color: rgba(255,255,255,.66); max-width: 400px; }
+  .login-feats { display: flex; flex-direction: column; gap: 10px; margin-top: 30px; font-size: 12.5px; color: rgba(255,255,255,.8); }
+  .login-feats span { display: flex; align-items: center; gap: 9px; }
+  .login-feats i {
+    width: 18px; height: 18px; border-radius: 6px; flex: none;
+    display: grid; place-items: center; font-style: normal; font-size: 10px;
+    background: rgba(125,211,252,.16); color: #7dd3fc;
+  }
+  .login-foot { font-size: 11px; color: rgba(255,255,255,.34); position: relative; z-index: 2; }
+
+  /* ---- 表单区 ---- */
+  .login-pane { display: flex; align-items: center; justify-content: center; padding: 40px 24px; position: relative; }
+  .login-lang { position: absolute; top: 24px; right: 28px; display: flex; gap: 4px; }
+  .login-lang button {
+    border: 1px solid var(--line); background: #fff; color: var(--ink-400);
+    border-radius: 6px; padding: 2px 9px; font-size: 11px; cursor: default;
+  }
+  .login-lang button.on { background: var(--brand-050); border-color: var(--brand-line); color: var(--brand-600); font-weight: 600; }
+
+  .login-form { width: 356px; max-width: 100%; }
+  .login-form h2 { font-size: 21px; margin: 0; letter-spacing: .01em; }
+  .login-form .lead { font-size: 12.5px; color: var(--ink-400); margin: 4px 0 26px; }
+  .login-form .lead b { color: var(--ink-700); }
+
+  .field { margin-bottom: 15px; }
+  .field label { display: block; font-size: 12px; font-weight: 600; color: var(--ink-600); margin-bottom: 6px; }
+  .field input {
+    width: 100%; height: 48px; padding: 0 12px;
+    border: 1px solid var(--line); border-radius: 10px;
+    background: #fff; color: var(--ink-900);
+    font-size: 22px; letter-spacing: .45em; text-align: center; font-family: inherit; outline: none;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .field input:focus { border-color: #94b6ff; box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
+  .field input::placeholder { color: var(--ink-300); letter-spacing: .2em; font-size: 14px; }
+
+  #submitBtn {
+    width: 100%; height: 44px; margin-top: 6px;
+    border: 0; border-radius: 10px; cursor: pointer;
+    background: linear-gradient(135deg, #1d4ed8, #3b82f6);
+    color: #fff; font-size: 14px; font-weight: 650; letter-spacing: .08em;
+    font-family: inherit;
+    box-shadow: 0 10px 22px -12px rgba(37,99,235,.9);
+    transition: filter .15s, transform .05s;
+  }
+  #submitBtn:hover { filter: brightness(1.05); }
+  #submitBtn:active { transform: translateY(1px); }
+  #submitBtn[disabled] { opacity: .7; cursor: default; }
+
+  .msg { margin-top: 12px; min-height: 18px; font-size: 12.5px; color: var(--rose); text-align: center; word-break: break-word; }
+  .msg.ok { color: var(--green); }
+  .foot {
+    margin-top: 20px; padding-top: 14px;
+    border-top: 1px dashed var(--line);
+    font-size: 11px; color: var(--ink-300); text-align: center;
+  }
+  .foot a { color: var(--ink-400); text-decoration: none; }
+  .foot a:hover { color: var(--brand-600); }
+  .note {
+    margin-top: 18px; padding: 9px 12px;
+    background: #fafcff; border: 1px solid #eff3f9; border-left: 3px solid var(--brand-line);
+    border-radius: 0 8px 8px 0;
+    font-size: 11.5px; color: var(--ink-500); line-height: 1.7;
+  }
+
+  @media (max-width: 900px) {
+    .login-body { grid-template-columns: 1fr; }
+    .login-brand { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="login-body">
+  <section class="login-brand">
+    <div class="brand">
+      <div class="brand-logo"><img src="/console/assets/logo.png" alt="" width="32" height="32"></div>
+      <div>
+        <div class="brand-name">DurLinks-demo</div>
+        <div class="brand-sub">链接仓库 · 管理控制台</div>
+      </div>
+    </div>
+
+    <div class="login-hero">
+      <h1>把散落的链接<br>收进一个<em>可检索</em>的仓库</h1>
+      <p>发布库、AI 识别、投稿审核与多端分发，一套后台管完。前台只展示你希望被看到的那部分。</p>
+      <div class="login-feats">
+        <span><i>1</i>AI 识别链接标题、摘要与标签，支持批量补料</span>
+        <span><i>2</i>投稿经审核后入库，支持 IP 白名单与频率限制</span>
+        <span><i>3</i>按发布库控制网页端 / 客户端可见性</span>
+      </div>
+    </div>
+
+    <div class="login-foot">DurLinks-demo · Go 版管理控制台</div>
+  </section>
+
+  <section class="login-pane">
+    <div class="login-lang">
+      <button class="on" type="button">中文</button>
+      <button type="button" disabled>EN</button>
+    </div>
+
+    <form class="login-form" id="mfaForm" autocomplete="off">
+      <h2>两步验证</h2>
+      <p class="lead">账号 <b id="mfaUser">—</b> 已开启 MFA，请输入验证器 App 中的 6 位动态码。</p>
+
+      <div class="field">
+        <label for="code">动态码</label>
+        <input id="code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code"
+               maxlength="6" placeholder="6 位数字" autofocus required>
+      </div>
+
+      <button type="submit" id="submitBtn">验 证 并 进 入</button>
+      <div class="msg" id="msg" role="status" aria-live="polite"></div>
+      <div class="note">动态码每 30 秒刷新一次；本页验证有效期 5 分钟，超时或输错 5 次后需返回登录页重新验证账密。<span id="countdown"></span></div>
+      <div class="foot"><a href="/" id="backLink">← 返回登录页</a></div>
+    </form>
+  </section>
+</div>
+
+<script>
+(function () {
+  var token = '';
+  var username = '';
+  try {
+    token = sessionStorage.getItem('mfaToken') || '';
+    username = sessionStorage.getItem('mfaUsername') || '';
+  } catch (e) {}
+  // 没有挑战令牌就没有可验证的东西：先说明，再回登录页重新走账密。
+  if (!token) {
+    var msgEl = document.getElementById('msg');
+    if (msgEl) { msgEl.textContent = '验证信息缺失，正在返回登录页…'; }
+    setTimeout(function () { location.replace('/'); }, 1500);
+    return;
+  }
+  if (username) { document.getElementById('mfaUser').textContent = username; }
+
+  var msg = document.getElementById('msg');
+  var form = document.getElementById('mfaForm');
+  var btn = document.getElementById('submitBtn');
+  var input = document.getElementById('code');
+
+  function show(text, ok) {
+    msg.textContent = text || '';
+    msg.className = 'msg' + (ok ? ' ok' : '');
+  }
+
+  function clearChallenge() {
+    try {
+      sessionStorage.removeItem('mfaToken');
+      sessionStorage.removeItem('mfaUsername');
+    } catch (e) {}
+  }
+
+  function backToLogin(text) {
+    // 挑战已死：立刻禁用表单，避免 2.5 秒等待期内再提交一次。
+    btn.disabled = true;
+    input.disabled = true;
+    clearChallenge();
+    show(text, false);
+    setTimeout(function () { location.replace('/'); }, 2500);
+  }
+
+  // 挑战有效期 5 分钟：显示剩余时间，超时后直接回登录页，不必等一次提交失败。
+  var remain = 300;
+  var countdownEl = document.getElementById('countdown');
+  function tick() {
+    remain -= 1;
+    if (remain <= 0) {
+      backToLogin('验证已过期，请重新登录');
+      return;
+    }
+    var m = Math.floor(remain / 60);
+    var s = remain % 60;
+    countdownEl.textContent = '本页验证剩余 ' + m + ':' + (s < 10 ? '0' : '') + s;
+  }
+  countdownEl.textContent = '本页验证剩余 5:00';
+  setInterval(tick, 1000);
+
+  // 点「返回登录页」即作废本次挑战（与 backToLogin 一致）。
+  document.getElementById('backLink').addEventListener('click', function () {
+    clearChallenge();
+  });
+
+  // 只留数字；满 6 位后可直接提交。
+  input.addEventListener('input', function () {
+    var v = input.value.replace(/\D/g, '').slice(0, 6);
+    if (v !== input.value) { input.value = v; }
+  });
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var code = input.value.trim();
+    if (!/^\d{6}$/.test(code)) { show('请输入 6 位动态码'); return; }
+
+    btn.disabled = true;
+    show('验证中…', true);
+    fetch('/api/auth/mfa/login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mfaToken: token, code: code })
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        return { ok: r.ok, status: r.status, data: d };
+      });
+    }).then(function (res) {
+      if (res.ok && res.data && res.data.token) {
+        clearChallenge();
+        try { localStorage.setItem('durlinks_token', res.data.token); } catch (e) {}
+        show('验证通过，正在进入…', true);
+        location.replace('/console');
+        return;
+      }
+      btn.disabled = false;
+      input.value = '';
+      input.focus();
+      var text = (res.data && res.data.message) || ('验证失败（' + res.status + '）');
+      // 挑战已死（过期、次数用尽、账号状态变化）：以后端机器码为准，
+      // 不依赖文案子串，回登录页重走账密。
+      if (res.data && res.data.code === 'challenge_dead') { backToLogin(text); return; }
+      if (res.data && typeof res.data.attemptsLeft === 'number') {
+        text += '，还可尝试 ' + res.data.attemptsLeft + ' 次';
+      }
+      show(text);
+    }).catch(function () {
+      btn.disabled = false;
+      show('网络异常，请稍后重试');
+    });
+  });
+})();
+</script>
+</body>
+</html>

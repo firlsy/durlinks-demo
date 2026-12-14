@@ -158,7 +158,7 @@ func TestParseLinksVerificationWordingIsScrubbed(t *testing.T) {
 }
 
 // Without an LLM the task path fills rows from page metadata; a challenge page
-// must be skipped there too, leaving the domain fallback instead of "安全验证".
+// must be skipped there too, leaving the fallback title instead of "安全验证".
 func TestRecognizeTaskLineDropsVerificationMetaWithoutLLM(t *testing.T) {
 	withPageMetaStub(t, `<html><head><title>安全验证</title>
 		<meta name="description" content="请完成安全验证后继续访问"></head></html>`)
@@ -168,8 +168,10 @@ func TestRecognizeTaskLineDropsVerificationMetaWithoutLLM(t *testing.T) {
 	if looksLikeVerificationText(item.Title) || looksLikeVerificationText(item.Summary) {
 		t.Errorf("验证页内容不应进入任务行: %+v", item)
 	}
-	if item.Title != "blocked-verify.example" {
-		t.Errorf("title = %q, want 域名回退", item.Title)
+	// P3-5 (global review 2026-12-10): the fallback is the full URL, not
+	// the bare domain — the intent (no verification text) is unchanged.
+	if item.Title != "https://blocked-verify.example/download" {
+		t.Errorf("title = %q, want 完整 URL 回退", item.Title)
 	}
 	if item.Summary != "" {
 		t.Errorf("summary = %q, want 空（无可信来源）", item.Summary)

@@ -1,0 +1,26 @@
+[Unit]
+Description=Durlinks Demo Server (public 8789 / admin 8788)
+# postgresql.service is listed for deployments that use PostgreSQL; with the
+# default SQLite setup it simply does not exist, and After= does not require
+# the unit, so the line is a no-op there.
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/durlinks-demo
+# The leading "-" makes a missing env file non-fatal: without it systemd
+# refuses to start the service when durlinks.env has not been created yet.
+EnvironmentFile=-/opt/durlinks-demo/durlinks.env
+ExecStart=/opt/durlinks-demo/durlinks-server
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+# NOTE: the service intentionally runs as root for now. There is no
+# durlinks-demo user on the server; adding User=/Group= before creating one
+# and chowning /opt/durlinks-demo (including the database file) to it would
+# leave the service unable to start after the next deploy. Tighten this only
+# together with that user/directory setup.
+
+[Install]
+WantedBy=multi-user.target

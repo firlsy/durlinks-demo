@@ -229,6 +229,12 @@ func (a *App) restoreBackup(name string) (backupInfo, error) {
 		}
 		return safety, fmt.Errorf("恢复失败（数据库未被修改，安全备份：%s）：%s", safety.Name, truncateRunes(msg, 300))
 	}
+	// The restored dump may predate newer columns (e.g. IsSiteHidden):
+	// re-run schema/migrate/seed so the running process does not query
+	// columns the restored database does not have yet.
+	if err := a.db.Init(a.logf); err != nil {
+		return safety, fmt.Errorf("恢复后迁移失败（请重启服务）：%v", err)
+	}
 	return safety, nil
 }
 

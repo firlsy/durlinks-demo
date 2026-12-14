@@ -34,9 +34,9 @@ services:
         condition: service_healthy
     environment:
       DURLINKS_DB_PROVIDER: postgres
-      DURLINKS_POSTGRES: "Host=db;Port=5432;Database=${PG_DATABASE:-durlinks_demo};Username=${PG_USER:-durlinks_demo};Password=${PG_PASSWORD}"
+      DURLINKS_POSTGRES: "Host=db;Port=5432;Database=${PG_DATABASE:-durlinks_demo};Username=${PG_USER:-durlinks_demo};Password=${PG_PASSWORD:?set PG_PASSWORD in .env}"
       DURLINKS_HOST: "0.0.0.0"
-      DURLINKS_JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET in .env}"
+      DURLINKS_JWT_SECRET: "${JWT_SECRET:?set JWT_SECRET in .env}"
       # Listens on 127.0.0.1 only; a reverse proxy is mandatory in front: trust X-Forwarded-Proto and mark the login cookie Secure
       DURLINKS_BEHIND_PROXY: "true"
       DURLINKS_COOKIE_SECURE: "true"

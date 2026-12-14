@@ -40,11 +40,11 @@ func TestResolveProbeKeyOnlyUsesStoredKeyOnOriginalHost(t *testing.T) {
 	id := insertTestLlmConfig(t, a, "https://api.good.example/v1", "sk-stored-secret")
 
 	// A masked key means "keep the stored one"; pointing at another host must fail.
-	if _, err := a.resolveProbeKey(LlmConfigDto{ID: id, ApiEndpoint: "https://evil.example/v1", ApiKey: "****cret"}); err == nil {
+	if _, err := a.resolveProbeKey(LlmConfigDto{ID: id, ApiEndpoint: "https://evil.example/v1", ApiKey: "********"}); err == nil {
 		t.Fatal("把已保存的密钥发往新域名必须被拒绝")
 	}
 	// Same host, different path: still the same server, allowed.
-	key, err := a.resolveProbeKey(LlmConfigDto{ID: id, ApiEndpoint: "https://api.good.example/v1/other", ApiKey: "****cret"})
+	key, err := a.resolveProbeKey(LlmConfigDto{ID: id, ApiEndpoint: "https://api.good.example/v1/other", ApiKey: "********"})
 	if err != nil || key != "sk-stored-secret" {
 		t.Fatalf("同主机应复用已保存密钥，key=%q err=%v", key, err)
 	}
@@ -82,10 +82,10 @@ func TestSaveLlmConfigRejectsEndpointChangeWithoutNewKey(t *testing.T) {
 		a.handleSaveLlmConfig(rec, req)
 		return rec.Code
 	}
-	if code := do("https://evil.example/v1", "****cret"); code != http.StatusBadRequest {
+	if code := do("https://evil.example/v1", "********"); code != http.StatusBadRequest {
 		t.Fatalf("改地址且沿用旧密钥应返回 400，实际 %d", code)
 	}
-	if code := do("https://api.good.example/v1/other", "****cret"); code != http.StatusOK {
+	if code := do("https://api.good.example/api/v1", "********"); code != http.StatusOK {
 		t.Fatalf("同主机改路径应允许保存，实际 %d", code)
 	}
 	var key string
@@ -439,14 +439,14 @@ func TestImportCommitFailureDoesNotPoisonSeen(t *testing.T) {
 	}
 	original := importCommit
 	importCommit = func(*sql.Tx) error { return errors.New("forced commit failure") }
-	imported, skipped, failed := a.importParsedLinks(links, *libID, ImportManual, nil, nil)
+	imported, skipped, failed, _ := a.importParsedLinks(links, *libID, ImportManual, nil, nil)
 	importCommit = original
 	if imported != 0 || skipped != 1 || failed != 2 {
 		t.Fatalf("提交失败后 imported=%d skipped=%d failed=%d，期望 0/1/2", imported, skipped, failed)
 	}
 	// Nothing was committed, so a retry must actually import the rows instead of
 	// treating them as already present in the repository.
-	imported2, skipped2, failed2 := a.importParsedLinks(links, *libID, ImportManual, nil, nil)
+	imported2, skipped2, failed2, _ := a.importParsedLinks(links, *libID, ImportManual, nil, nil)
 	if imported2 != 2 || skipped2 != 1 || failed2 != 0 {
 		t.Fatalf("提交失败后的重试 imported=%d skipped=%d failed=%d，期望 2/1/0", imported2, skipped2, failed2)
 	}

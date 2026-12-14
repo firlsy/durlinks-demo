@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha1"
 	"embed"
+	"encoding/hex"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -13,9 +15,23 @@ import (
 //go:embed web/templates/*.html web/static
 var webAssets embed.FS
 
+// webAssetVersion derives a short content hash of the public CSS, the same
+// cache-busting approach as the admin console's assetVersion: editing app.css
+// changes the ?v= query on the next build, so visitors never keep a stale
+// stylesheet after a UI change ships.
+func webAssetVersion() string {
+	data, err := webAssets.ReadFile("web/static/css/app.css")
+	if err != nil {
+		return "0"
+	}
+	sum := sha1.Sum(data)
+	return hex.EncodeToString(sum[:])[:10]
+}
+
 var indexTemplate = template.Must(template.New("index.html").Funcs(template.FuncMap{
-	"short": shortURL,
-	"head":  headStrings,
+	"short":  shortURL,
+	"domain": domainOrShort,
+	"head":   headStrings,
 }).ParseFS(webAssets, "web/templates/index.html"))
 
 // Public page-size options; the first is the default. Sync with publicMaxPageSize
@@ -40,6 +56,16 @@ func shortURL(u string) string {
 	return u
 }
 
+// domainOrShort shows only the host of a link in the URL chip (the full address
+// stays in href and in the title attribute); non-web schemes have no host, so
+// they fall back to the truncated full address instead of rendering empty.
+func domainOrShort(u string) string {
+	if d := extractDomain(u); d != "" {
+		return d
+	}
+	return shortURL(u)
+}
+
 // headStrings truncates the candidate list: groups/platforms can hold thousands of
 // entries, and stuffing them all into a datalist would bloat the first-screen HTML.
 func headStrings(items []string, n int) []string {
@@ -52,20 +78,33 @@ func headStrings(items []string, n int) []string {
 // linkView is the flattened structure for templates: LinkDto contains many *string
 // fields, and feeding them into a template outputs pointer addresses.
 type linkView struct {
-	Title             string
-	LinkType          string
-	GroupName         string
-	Platform          string
-	Version           string
-	Summary           string
-	ExtractCode       string
-	ExpireAt          string
-	AllURLs           []string
-	SubLinks          []SubLinkDto
-	Tags              []string
-	IsAI              bool
-	IsSub             bool
-	ImportSourceLabel string
+	// ID is carried only for the click beacon (data-click-id on main-URL
+	// anchors); nothing else on the card needs it.
+	ID          int
+	Title       string
+	LinkType    string
+	GroupName   string
+	Platform    string
+	Version     string
+	Summary     string
+	ExtractCode string
+	ExpireAt    string
+	PrimaryURL  string
+	AllURLs     []string
+	SubLinks    []SubLinkDto
+	Tags        []string
+	// IconURL is the site favicon resolved when the link was saved (site_icon.go);
+	// empty when no usable icon was found, and the template then shows no icon.
+	IconURL string
+	// CheckStatus / CheckStatusLabel carry the latest link check into the public
+	// list (populated for public queries in store.go); empty means never checked.
+	CheckStatus      string
+	CheckStatusLabel string
+	// IsDead marks a link whose last check failed (broken / blocked / warn /
+	// unreachable / timeout — the same 5-state set as checkFailedStatuses),
+	// so the public card greys out. The pill text keeps the per-status label
+	// for blocked ("受限"); the other dead statuses share the "已失效" pill.
+	IsDead bool
 }
 
 // webData is the rendering context of the public home page. Link() builds URLs while
@@ -91,9 +130,24 @@ type webData struct {
 	Libraries  []LibraryDto
 	SelLibrary int
 	LibName    string
+	// Featured is the "精选" tab: only starred links, across all libraries.
+	// It clears the library filter — a featured link is featured wherever
+	// it lives — but composes with the search filters (q/group/tag/platform).
+	Featured bool
+	// Hot is the "热门" tab: clicked links ranked by click total, across
+	// all libraries, same composition rules as Featured. The two tabs are
+	// mutually exclusive; featured wins a hand-made ?featured=1&hot=1.
+	Hot bool
+	// DefaultLibrary is the ID of the default publish library: the first entry
+	// of Libraries, which publicLibraries returns ordered by SortOrder, Id
+	// (the seeded "默认发布库" has SortOrder 0). The submission dialog defaults
+	// to it instead of following the library currently being browsed.
+	DefaultLibrary int
 	// Dropdown candidates for the submission dialog: same source as the admin "new link"
 	// form; users can only pick, not create.
 	Cats CategoryOptionsDto
+	// AssetCSS is the content hash of the public stylesheet (?v= cache busting).
+	AssetCSS string
 
 	base url.Values
 }
@@ -110,13 +164,18 @@ func (d webData) Link(kv ...any) string {
 
 func toLinkView(it LinkDto) linkView {
 	v := linkView{
+		ID:    it.ID,
 		Title: it.Title, LinkType: it.LinkType, GroupName: it.GroupName,
 		Platform: ptrStr(it.Platform), Version: ptrStr(it.Version),
 		Summary: ptrStr(it.Summary), ExtractCode: ptrStr(it.ExtractCode), ExpireAt: ptrStr(it.ExpireAt),
 		SubLinks: it.SubLinks, Tags: it.Tags,
-		IsAI:              it.ImportSource == ImportAI,
-		IsSub:             it.ImportSource == ImportSubmission,
-		ImportSourceLabel: it.ImportSourceLabel,
+		IconURL: it.IconURL,
+		// The import source is deliberately not carried to the public list: it is
+		// an internal field, and the card's top-right slot now shows the link's
+		// check status instead.
+		CheckStatus:      it.CheckStatus,
+		CheckStatusLabel: it.CheckStatusLabel,
+		IsDead:           checkFailed(it.CheckStatus),
 	}
 	// Show the primary URL and LinkUrls together, deduplicated
 	seen := map[string]bool{}
@@ -129,6 +188,9 @@ func toLinkView(it LinkDto) linkView {
 			v.AllURLs = append(v.AllURLs, u)
 			seen[u] = true
 		}
+	}
+	if len(v.AllURLs) > 0 {
+		v.PrimaryURL = v.AllURLs[0]
 	}
 	return v
 }
@@ -151,19 +213,46 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	lq := LinkQuery{
-		Q:         strings.TrimSpace(qs.Get("q")),
-		Group:     strings.TrimSpace(qs.Get("group")),
-		Tag:       strings.TrimSpace(qs.Get("tag")),
-		Platform:  strings.TrimSpace(qs.Get("platform")),
-		Channel:   "web",
-		Page:      page,
-		PageSize:  size,
-		LibraryID: queryIntPtr(r, "libraryId"),
+		Q:           strings.TrimSpace(qs.Get("q")),
+		Group:       strings.TrimSpace(qs.Get("group")),
+		Tag:         strings.TrimSpace(qs.Get("tag")),
+		Platform:    strings.TrimSpace(qs.Get("platform")),
+		Channel:     "web",
+		Page:        page,
+		PageSize:    size,
+		LibraryID:   queryIntPtr(r, "libraryId"),
+		StarredOnly: qs.Get("featured") == "1",
+		HotOnly:     qs.Get("hot") == "1",
+	}
+	// Featured is cross-library: a library filter would only narrow the
+	// featured set, so it is dropped when the tab is on. Same for hot.
+	if lq.StarredOnly {
+		lq.LibraryID = nil
+		lq.HotOnly = false
+	} else if lq.HotOnly {
+		lq.LibraryID = nil
 	}
 	if source == "0" || source == "1" || source == "2" {
 		if n, err := strconv.Atoi(source); err == nil {
 			s := ImportSource(n)
 			lq.ImportSource = &s
+		}
+	}
+
+	// A stale ?libraryId= naming a site-hidden (or deleted / web-hidden)
+	// library normalizes to the unfiltered view instead of an empty page
+	// with a blank library name.
+	libs, _ := a.publicLibraries("web")
+	if lq.LibraryID != nil {
+		found := false
+		for _, l := range libs {
+			if l.ID == *lq.LibraryID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			lq.LibraryID = nil
 		}
 	}
 
@@ -187,7 +276,6 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 		maxPage = 1
 	}
 
-	libs, _ := a.publicLibraries("web")
 	filters, _ := a.publicFilterOptions("web")
 	cats, _ := a.categoryOptions()
 	// Submissions only allow link types from the backend whitelist, so a custom type shown
@@ -200,7 +288,13 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 		PrevPage: page - 1, NextPage: page + 1,
 		PageSize: size, PageSizes: webPageSizes,
 		Filters: filters, Libraries: libs, Cats: cats,
-		base: qs,
+		AssetCSS: webAssetVersion(),
+		Featured: lq.StarredOnly,
+		Hot:      lq.HotOnly,
+		base:     qs,
+	}
+	if len(libs) > 0 {
+		data.DefaultLibrary = libs[0].ID
 	}
 	if lq.LibraryID != nil {
 		data.SelLibrary = *lq.LibraryID

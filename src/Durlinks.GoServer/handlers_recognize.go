@@ -37,6 +37,11 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 	// "https://www.kuakeq.com" into a real title and summary instead of a blank row.
 	var page *pageMeta
 	verificationBlocked := false
+	// urlInference: the page gave nothing usable (download-trigger page,
+	// binary direct link, fetch failure, magnet/ed2k), so the model must
+	// infer from the URL itself — domain, path and query parameters often
+	// encode the product, platform and build (dv=win, build=stable).
+	urlInference := false
 	if about == nil {
 		page = a.pageMetaFor(ctx, rawText)
 		if page.isSecurityVerification() {
@@ -48,13 +53,27 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 			a.logf("页面触发安全验证，改用 AI 站点知识识别：%s", extractURL(rawText))
 			page = nil
 			verificationBlocked = true
+		} else if page.isDownloadInterstitial() {
+			// A download-trigger page ("Thanks for downloading…") describes
+			// the act of downloading, not the file. Drop it like a challenge
+			// page; the URL parameters are the real information.
+			a.logf("下载触发页无有用信息，改用 URL 推断识别：%s", extractURL(rawText))
+			page = nil
+			urlInference = true
+		} else if page == nil {
+			// Fetch failed, non-HTML (binary direct link), or a scheme with
+			// no page at all (magnet/ed2k/thunder): same URL-inference path.
+			urlInference = true
 		}
 	}
 	blurbFromSource := func() (string, string) {
 		if about != nil {
 			return githubRepoBlurb(about), "github"
 		}
-		return pageMetaBlurb(page), "page"
+		if b := pageMetaBlurb(page); b != "" {
+			return b, "page"
+		}
+		return "", ""
 	}
 	// A failed model call still knows the repository name / page title and About;
 	// returning them turns "github.com" with no summary into a usable row.
@@ -71,7 +90,7 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 	schema := `{"title":"标题","linkType":"下载直链|普通网址|网盘|磁力","groupName":"分类","platform":"平台(Windows/Android/iOS/Mac/Linux/Web/跨平台等,不确定留空)","tags":["标签1","标签2"],"summary":"一句话摘要"}`
 	prompt := "你是链接信息整理助手。根据下面的文本，输出 JSON（只输出 JSON，不要解释）：\n" +
 		schema + "\n" + githubAboutContext(about) + pageMetaContext(page) + "\n文本：\n" + rawText +
-		"\n规则：无法确定的字段留空字符串，tags 最多 5 个。若文本里没有任何可判断信息，title 用 URL 域名。" +
+		"\n规则：无法确定的字段留空字符串，tags 最多 5 个。若文本里没有任何可判断信息，title 用完整 URL。" +
 		"提供了 GitHub 仓库信息时，summary 必须优先采用其中的 About（可译成中文），不得写「无法确认」「未知」。" +
 		"提供了网页源码信息时，title 必须优先采用页面标题（去掉站点后缀），summary 必须采用页面简介（可浓缩成一句话），" +
 		"并据此推断 linkType、groupName 与 tags；不得写「无法确认」「未知」「无法获取内容」。"
@@ -80,8 +99,20 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 		// knows about the site; the wording "用途/功能" keeps the answer about
 		// the site itself instead of the unreachable page.
 		prompt += "该链接的页面启用了安全验证/反爬，无法提供网页源码信息。请根据你对该网站的了解说明它的用途/功能：" +
-			"认识这个站点时必须给出真实的 title 与 summary；确实不了解时 title 用 URL 域名、其余字段留空，" +
+			"认识这个站点时必须给出真实的 title 与 summary；确实不了解时 title 用完整 URL、其余字段留空，" +
 			"不得编造细节，也不得把 title/summary 写成「安全验证」「验证码」这类验证页内容。"
+	}
+	if urlInference {
+		// The page said nothing (or there is no page): the URL itself is the
+		// information. Without this the model either echoes the thank-you
+		// page or gives up with the bare URL as the title.
+		prompt += "该链接的页面没有提供有用信息（下载直链、下载触发页或页面无法抓取）。请根据 URL 本身推断：" +
+			"解析域名、路径与查询参数的语义（例如 dv=win 表示 Windows 版、build=stable 表示稳定版、文件名中的版本号与架构、magnet 的 dn 参数），" +
+			"结合你对该站点/产品的了解给出 title、linkType、groupName、platform、tags 与 summary。" +
+			"若是下载直链或点击即触发下载的链接，linkType 填「下载直链」，title 写成可辨识的名称（产品名 + 平台/版本，如「Visual Studio Code Windows 版安装包」），" +
+			"platform 按参数推断，summary 说明点击后会下载什么；magnet 链接 linkType 填「磁力」，ed2k 填「电驴」。" +
+			"不得把 title 写成「Thanks for downloading」「感谢下载」这类感谢页文案；不得编造 URL 里没有的版本号等细节；" +
+			"不认识该站点时 groupName 与 platform 留空，不要猜；确实推断不出时 title 用完整 URL、其余字段留空。"
 	}
 
 	text, err := a.callChat(ctx, cfg, "你是信息抽取助手，只输出合法 JSON。", prompt, 700)
@@ -129,17 +160,19 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 		out.Title = page.Title
 	}
 	// Even with the challenge page dropped, the model can still echo it
-	// ("安全验证" as the title). That wording must never reach a stored row:
-	// fall back to the domain title / empty summary instead.
-	if verificationBlocked {
-		if looksLikeVerificationText(out.Title) {
+	// ("安全验证" as the title); the same holds for a thank-you page. That
+	// wording must never reach a stored row. Both guards run whenever the
+	// page was dropped — a page can be both a challenge and a thank-you
+	// page, and the branch taken must not decide which echo survives.
+	if verificationBlocked || urlInference {
+		if looksLikeVerificationText(out.Title) || looksLikeInterstitialText(out.Title, false) {
 			out.Title = ""
 		}
-		if looksLikeVerificationText(out.Summary) {
+		if looksLikeVerificationText(out.Summary) || looksLikeInterstitialText(out.Summary, true) {
 			out.Summary = ""
 		}
 		if out.Summary != "" {
-			out.SummaryFrom = "ai" // 站点用途来自模型自身知识，而非页面抓取
+			out.SummaryFrom = "ai" // 来自模型自身知识/URL 推断，而非页面抓取
 		}
 	}
 	seen := map[string]bool{}
@@ -212,10 +245,7 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 		if urlText == "" {
 			urlText = raw
 		}
-		title := extractDomain(urlText)
-		if title == "" {
-			title = raw
-		}
+		title := fallbackTitle(urlText)
 		return map[string]any{
 			"rawText": raw, "title": title, "linkType": "普通网址",
 			"groupName": "未分类", "platform": "", "summary": "",
@@ -233,6 +263,12 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The serial version takes several minutes for 100 lines; run 4 concurrent workers and refill in original order
+	// L1 (global logic 2026-12-10): the whole request is bounded by the same
+	// total budget as the submission recognizer — without it, 100 slow lines
+	// take ~15 minutes behind a proxy that cuts at ~30s. Unfinished lines
+	// fall back, the request itself still returns 200.
+	totalCtx, totalCancel := context.WithTimeout(r.Context(), recognizeTotalBudget)
+	defer totalCancel()
 	const workers = 4
 	sem := make(chan struct{}, workers)
 	results := make([]linkInfo, len(cleaned))
@@ -246,7 +282,7 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 			// Bound each line: the reverse proxy in front drops the connection at
 			// ~30s, so an unbounded call would surface as a bare proxy error with
 			// no reason at all. Timing out here still lets the reason travel back.
-			ctx, cancel := context.WithTimeout(r.Context(), recognizeBudget)
+			ctx, cancel := context.WithTimeout(totalCtx, recognizeBudget)
 			defer cancel()
 			results[i] = a.recognizeLink(ctx, cfg, cleaned[i])
 		}(i)

@@ -3,27 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>DurLinks 链接仓库 · 搜索</title>
-<link rel="stylesheet" href="/assets/css/app.css?v=15">
-<link rel="icon" type="image/png" href="/assets/favicon.png">
+<title>DurLinks-demo 链接仓库 · 搜索</title>
+<link rel="stylesheet" href="/assets/css/app.css?v={{ .AssetCSS }}">
+<link rel="icon" href="/assets/favicon.ico" type="image/x-icon" sizes="16x16 32x32 48x48 64x64">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32x32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16x16.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
+<link rel="manifest" href="/assets/site.webmanifest">
+<meta name="theme-color" content="#fdf5de">
 </head>
 <body>
 
 <header class="top">
   <div class="top-inner">
     <div class="brand">
-      <svg class="brand-mark" viewBox="0 0 24 24" width="21" height="21" fill="none"
-           stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true">
-        <path d="M9.6 14.4l4.8-4.8"/>
-        <path d="M12.9 6.6l1.5-1.5a3.6 3.6 0 0 1 5.1 5.1l-1.6 1.6"/>
-        <path d="M11.1 17.4l-1.5 1.5a3.6 3.6 0 0 1-5.1-5.1l1.6-1.6"/>
-      </svg>
-      <h1 class="brand-name">DurLinks<span>链接仓库</span></h1>
+      <img class="brand-mark" src="/assets/logo.png" alt="" width="36" height="36">
+      <h1 class="brand-name">DurLinks-demo<span>链接仓库</span></h1>
     </div>
-    <p class="tagline">搜索、筛选、收藏 —— 所有链接一目了然</p>
+    <p class="tagline">搜索、筛选 —— 所有链接一目了然</p>
 
     <form class="search-row" method="get" action="/" role="search">
       {{ if .SelLibrary }}<input type="hidden" name="libraryId" value="{{ .SelLibrary }}">{{ end }}
+      {{ if .Featured }}<input type="hidden" name="featured" value="1">{{ end }}
       <input class="search-input" type="search" name="q" value="{{ .Q }}"
              placeholder="搜索名称、链接、摘要…（回车）" autocomplete="off" aria-label="搜索关键词">
       <select class="filter-select" name="group" onchange="this.form.submit()" aria-label="分组">
@@ -38,12 +39,10 @@
         <option value="">全部平台</option>
         {{ range .Filters.Platforms }}<option value="{{ . }}"{{ if eq $.Platform . }} selected{{ end }}>{{ . }}</option>{{ end }}
       </select>
-      <select class="filter-select" name="source" onchange="this.form.submit()" aria-label="来源">
-        <option value="">全部来源</option>
-        <option value="0"{{ if eq .Source "0" }} selected{{ end }}>人工导入</option>
-        <option value="1"{{ if eq .Source "1" }} selected{{ end }}>AI接入</option>
-        <option value="2"{{ if eq .Source "2" }} selected{{ end }}>投稿</option>
-      </select>
+      {{/* The "source" query parameter is still accepted by the backend for
+           compatibility (old bookmarks / shared links), but the filter is no
+           longer shown: import source is an internal field, not a visitor
+           concern. */}}
       <button type="submit" class="search-go">搜索</button>
       {{ if .Libraries }}
       <button type="button" class="contribute-btn" id="openSubmit" aria-haspopup="dialog">
@@ -54,7 +53,7 @@
       {{ end }}
     </form>
 
-    <p class="count">共 <b>{{ .Total }}</b> 条结果 · 第 {{ .Page }}/{{ .MaxPage }} 页{{ if .SelLibrary }}<span class="count-x">{{ .LibName }}</span>{{ end }}{{ if .Q }}<span class="count-x">关键词「{{ .Q }}」</span>{{ end }}</p>
+    <p class="count">共 <b>{{ .Total }}</b> 条结果 · 第 {{ .Page }}/{{ .MaxPage }} 页{{ if .Featured }}<span class="count-x">精选</span>{{ end }}{{ if .SelLibrary }}<span class="count-x">{{ .LibName }}</span>{{ end }}{{ if .Q }}<span class="count-x">关键词「{{ .Q }}」</span>{{ end }}</p>
   </div>
 </header>
 
@@ -63,9 +62,11 @@
   <aside class="libbar" aria-label="发布库">
     <p class="libbar-title">发布库</p>
     <nav class="lib-list">
-      <a class="lib{{ if not .SelLibrary }} on{{ end }}" href="{{ .Link "libraryId" 0 }}">全部链接</a>
+      <a class="lib{{ if not .SelLibrary }}{{ if not .Featured }}{{ if not .Hot }} on{{ end }}{{ end }}{{ end }}" href="{{ .Link "libraryId" 0 "featured" 0 "hot" 0 }}">全部链接</a>
+      <a class="lib{{ if .Featured }} on{{ end }}" href="{{ .Link "featured" 1 "libraryId" 0 "hot" 0 }}">⭐ 精选</a>
+      <a class="lib{{ if .Hot }} on{{ end }}" href="{{ .Link "hot" 1 "libraryId" 0 "featured" 0 }}">🔥 热门</a>
       {{ range .Libraries }}
-      <a class="lib{{ if eq $.SelLibrary .ID }} on{{ end }}" href="{{ $.Link "libraryId" .ID }}"><span class="lib-name">{{ .Name }}</span></a>
+      <a class="lib{{ if eq $.SelLibrary .ID }} on{{ end }}" href="{{ $.Link "libraryId" .ID "featured" 0 "hot" 0 }}"><span class="lib-name">{{ .Name }}</span></a>
       {{ end }}
     </nav>
   </aside>
@@ -73,24 +74,26 @@
   <main class="list">
     {{ if .Items }}
     <div class="rows">
-      {{ range .Items }}
-      <article class="dl">
+      {{ range .Items }}{{ $icon := .IconURL }}{{ $id := .ID }}
+      <article class="dl{{ if .IsDead }} dl-dead{{ end }}">
         <div class="dl-top">
-          <h2 class="dl-title">{{ .Title }}</h2>
-          {{ if or .LinkType .GroupName .Platform .Version }}
+          <h2 class="dl-title">{{ if .PrimaryURL }}<a class="dl-title-link" data-click-id="{{ .ID }}" href="{{ .PrimaryURL }}" target="_blank" rel="noopener noreferrer">{{ .Title }}</a>{{ else }}{{ .Title }}{{ end }}{{ if .Version }}<span class="dl-version">{{ .Version }}</span>{{ end }}</h2>
+          {{ if or .LinkType .GroupName .Platform }}
           <div class="dl-badges">
-            {{ if .LinkType }}<span class="bd bd-type">{{ .LinkType }}</span>{{ end }}
-            {{ if .GroupName }}<span class="bd bd-group">{{ .GroupName }}</span>{{ end }}
-            {{ if .Platform }}<span class="bd bd-platform">{{ .Platform }}</span>{{ end }}
-            {{ if .Version }}<span class="bd bd-version">{{ .Version }}</span>{{ end }}
+            {{ if .LinkType }}<span class="bd">{{ .LinkType }}</span>{{ end }}
+            {{ if .GroupName }}<span class="bd">{{ .GroupName }}</span>{{ end }}
+            {{ if .Platform }}<span class="bd">{{ .Platform }}</span>{{ end }}
           </div>
           {{ end }}
-          <span class="dl-src {{ if .IsAI }}ai{{ else if .IsSub }}sub{{ else }}manual{{ end }}">{{ .ImportSourceLabel }}</span>
+          <span class="dl-top-right">
+            {{ if .CheckStatus }}{{ if .IsDead }}{{ if eq .CheckStatus "blocked" }}<span class="dl-check dead" title="最近一次检测未通过，该链接可能已失效">{{ .CheckStatusLabel }}</span>{{ else }}<span class="dl-check dead" title="最近一次检测未通过，该链接可能已失效">已失效</span>{{ end }}{{ else if eq .CheckStatus "ok" }}<span class="dl-check ok" title="最近一次检测可用">检测可用</span>{{ else }}<span class="dl-check other" title="最近一次检测：{{ .CheckStatusLabel }}">{{ .CheckStatusLabel }}</span>{{ end }}{{ end }}
+            {{ if .PrimaryURL }}<a class="dl-open" data-click-id="{{ .ID }}" href="{{ .PrimaryURL }}" target="_blank" rel="noopener noreferrer">打开</a>{{ end }}
+          </span>
         </div>
 
         <div class="dl-mid">
           <div class="dl-links">
-            {{ range .AllURLs }}<a class="url-chip" href="{{ . }}" target="_blank" rel="noopener noreferrer">{{ short . }}</a>{{ end }}
+            {{ range .AllURLs }}<a class="url-chip" data-click-id="{{ $id }}" href="{{ . }}" target="_blank" rel="noopener noreferrer" title="{{ . }}">{{ if $icon }}<img class="url-favicon" src="{{ $icon }}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">{{ end }}{{ domain . }}</a>{{ end }}
           </div>
           {{ if or .ExtractCode .ExpireAt }}
           <div class="dl-code">
@@ -104,19 +107,21 @@
         {{ if or .Summary .SubLinks .Tags }}
         <div class="dl-foot">
           {{ if .Summary }}<p class="dl-summary">{{ .Summary }}</p>{{ end }}
+          {{ if or .SubLinks .Tags }}
           <div class="dl-right">
             {{ if .SubLinks }}
-            <span class="dl-subs"><span class="dl-k">附属链接：</span>{{ range .SubLinks }}<a href="{{ .URL }}" target="_blank" rel="noopener noreferrer">{{ if .Title }}{{ .Title }}{{ else }}{{ short .URL }}{{ end }}</a>{{ end }}</span>
+            <span class="dl-subs"><span class="dl-k">附属链接：</span>{{ range .SubLinks }}<a href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .URL }}">{{ if .Title }}{{ .Title }}{{ else }}{{ short .URL }}{{ end }}</a>{{ end }}</span>
             {{ end }}
             {{ if .Tags }}<span class="dl-tags">{{ range .Tags }}<span class="htag">#{{ . }}</span>{{ end }}</span>{{ end }}
           </div>
+          {{ end }}
         </div>
         {{ end }}
       </article>
       {{ end }}
     </div>
     {{ else }}
-    <p class="empty">没有匹配的链接，换个关键词试试。</p>
+    <p class="empty">{{ if and .Featured (not (or .Q .Group .Tag .Platform)) }}还没有精选链接，管理员可以在管理端给链接加星。{{ else if and .Hot (not (or .Q .Group .Tag .Platform)) }}还没有链接被点击过，热门榜会按点击量自动生成。{{ else }}没有匹配的链接，换个关键词试试。{{ end }}</p>
     {{ end }}
 
     {{ if gt .TotalPages 1 }}
@@ -142,11 +147,11 @@
     <div class="dlg-head">
       <div>
         <h2 class="dlg-title" id="submitTitle">投稿链接</h2>
-        <p class="dlg-sub" id="submitSub">一次最多 10 条。每行一条，字段与「新建链接」一致，输入框可以换行。</p>
+        <p class="dlg-sub" id="submitSub">一次最多 10 条。每行粘贴一个链接，链接后可跟一段介绍；分组、平台、标签由管理员审核时分类。</p>
         <p class="dlg-warn">请勿投稿违法或侵权内容</p>
       </div>
       <div class="dlg-head-right">
-        <button type="button" class="quick-link" id="quickToggle" aria-pressed="false">只想写链接，点击这里</button>
+        <button type="button" class="quick-link" id="quickToggle" aria-pressed="true">更多字段：逐条填写</button>
         <button type="button" class="dlg-x" data-close aria-label="关闭投稿窗口">
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
                stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
@@ -160,7 +165,7 @@
       <datalist id="sd-groups">{{ range .Cats.Groups }}<option value="{{ . }}"></option>{{ end }}</datalist>
       <datalist id="sd-platforms">{{ range .Cats.Platforms }}<option value="{{ . }}"></option>{{ end }}</datalist>
       <datalist id="sd-tags">{{ range .Cats.Tags }}<option value="{{ . }}"></option>{{ end }}</datalist>
-      <div class="quick-mode" id="quickMode" hidden>
+      <div class="quick-mode" id="quickMode">
         <label class="fg-label" for="quickInput">粘贴链接，每行一条（最多 10 条）</label>
         <textarea class="quick-input" id="quickInput" rows="11" maxlength="6000" spellcheck="false"
                   placeholder="https://example.com/share/abc  资源介绍可写在链接后面&#10;https://example.com/share/def&#10;&#10;每行一个链接，链接后可跟一段介绍；分组/平台/标签由管理员审核时设置。"></textarea>
@@ -170,7 +175,7 @@
         </div>
       </div>
 
-      <div id="draftMode">
+      <div id="draftMode" hidden>
       <div class="fg fg-full sub-toolbar">
         <button type="button" class="sub-add" id="addDraftBtn">＋ 再加一条</button>
         <span class="sub-hint">先点「克隆」复制上一行，再改链接和名称更快</span>
@@ -189,7 +194,7 @@
       <div class="fg fg-full">
         <label class="fg-label" for="sf-lib">发布到</label>
         <select class="fg-input fg-select" id="sf-lib" name="libraryId">
-          {{ range .Libraries }}<option value="{{ .ID }}"{{ if eq .ID $.SelLibrary }} selected{{ end }}>{{ .Name }}</option>{{ end }}
+          {{ range .Libraries }}<option value="{{ .ID }}"{{ if eq .ID $.DefaultLibrary }} selected{{ end }}>{{ .Name }}</option>{{ end }}
         </select>
       </div>
 
@@ -223,6 +228,20 @@
 {{ end }}
 
 <script>
+// Click beacon for the hot list: main-URL clicks (title / 打开 / URL chips,
+// marked with data-click-id) count once per click; sub-links do not count.
+// sendBeacon survives the new tab opening; the link itself stays direct.
+// auxclick covers middle-click open-in-new-tab, which fires no click event.
+function countClick(e) {
+  var a = e.target.closest ? e.target.closest('a[data-click-id]') : null;
+  if (!a) return;
+  var url = '/api/links/' + a.getAttribute('data-click-id') + '/click';
+  if (navigator.sendBeacon) { navigator.sendBeacon(url); }
+  else { fetch(url, { method: 'POST', keepalive: true }).catch(function () {}); }
+}
+document.addEventListener('click', countClick);
+document.addEventListener('auxclick', function (e) { if (e.button === 1) countClick(e); });
+
 // Write the top bar height into a CSS variable so the library sidebar can stick right below it
 (function () {
   var top = document.querySelector('.top');
@@ -281,7 +300,7 @@ document.addEventListener('click', function (e) {
   var submitSub = document.getElementById('submitSub');
   var opener = null;
   var busy = false;
-  var quickActive = false;
+  var quickActive = true;
   var MAX = 10;
   var QUICK_MAX_CHARS = 6000;
 
@@ -471,6 +490,9 @@ document.addEventListener('click', function (e) {
       })(areas[i]);
     }
     bindRowMulti(row);
+    // A bad-row highlight clears as soon as its URL is edited.
+    var urlEl = row.querySelector('.sd-url');
+    if (urlEl) urlEl.addEventListener('input', function () { row.classList.remove('is-bad'); });
   }
 
   function addDraft(opt, before) {
@@ -500,14 +522,27 @@ document.addEventListener('click', function (e) {
     };
   }
 
-  function collect() {
+  // All visible draft rows, in order (empty rows included, so saved row
+  // numbers still match what the user sees after a restore).
+  function readDraftRows() {
     var list = rows(), out = [];
+    for (var i = 0; i < list.length; i++) out.push(readRow(list[i]));
+    return out;
+  }
+
+  // Draft-mode submit prep: kept rows skip fully empty rows (as collect did),
+  // each tagged with its visible row number; bad lists the visible row
+  // numbers whose URL is empty — the invalid-domain rows that bounce home
+  // and need marking on restore.
+  function draftForSubmit() {
+    var list = rows(), kept = [], bad = [];
     for (var i = 0; i < list.length; i++) {
       var it = readRow(list[i]);
       if (!it.title && !it.url) continue; // skip empty rows
-      out.push(it);
+      kept.push({ item: it, row: i + 1 });
+      if (!it.url) bad.push(i + 1);
     }
-    return out;
+    return { kept: kept, bad: bad };
   }
 
   function showError(msg) {
@@ -519,8 +554,25 @@ document.addEventListener('click', function (e) {
     errBox.textContent = '';
   }
 
+  // Invalid domain input anywhere in the public submission dialog bounces to
+  // the frontend homepage: quick mode, draft mode, local checks and backend
+  // 400s all land here, so no entry is left showing an inline error while
+  // another redirects. Legal submissions and non-URL failures (title too
+  // long, too many items, rate limit, duplicates) are unaffected and stay in
+  // the dialog with an inline error. An empty URL counts as invalid input:
+  // the URL field is the dialog's only domain input. The entered content is
+  // saved to sessionStorage before the jump (see saveQuickRestore /
+  // saveDraftRestore), so the bounce itself loses nothing.
+  function goHomeOnInvalidURL() {
+    window.location.href = '/';
+  }
+
   // ---------- Quick mode: paste a big batch of links, auto-split into rows ----------
-  // One per line: the first http/https fragment in a line becomes the URL, the remaining text becomes the description (title).
+  // One per line: the first http/https URL in a line becomes the URL — or a bare
+  // domain (example.com/share/abc), which the backend auto-completes with
+  // https:// just like draft mode does. A line with no URL-like token at all
+  // is invalid input (see fromQuick: it bounces to the homepage).
+  // The remaining text becomes the description (title).
   // Group/platform/tags are always left empty and categorized by the admin during review; link count, dedup and rate
   // limits all follow the backend rules of regular submissions; the frontend only does splitting and count hints.
   function parseQuick(text) {
@@ -529,14 +581,16 @@ document.addEventListener('click', function (e) {
     for (var i = 0; i < lines.length; i++) {
       var raw = lines[i].trim();
       if (!raw) continue;
-      var m = raw.match(/https?:\/\/[^\s<>"'`]+/i);
+      var m = raw.match(/https?:\/\/[^\s<>"'`]+|(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?::\d+)?(?:\/[^\s<>"'`]*)?)/i);
       if (!m) { bad.push(i + 1); continue; }
       var url = m[0].replace(/[)\]】」』，。、；;:!?！？"'`]+$/, '');
       var tail = raw.slice(m.index + m[0].length);
       var title = (raw.slice(0, m.index) + ' ' + tail)
         .replace(/[|｜·•\-–—:：,，、]+/g, ' ')
         .replace(/\s+/g, ' ').trim();
-      if (title.length > 200) title = title.slice(0, 200);
+      // P3-10: truncate by runes, not UTF-16 code units — slicing a
+      // surrogate pair in half corrupts emoji titles (backend caps by rune).
+      if (Array.from(title).length > 200) title = Array.from(title).slice(0, 200).join('');
       items.push({
         linkType: '', title: title, url: url,
         groupName: '', platform: '', tags: [], version: '', remark: '', subLinks: []
@@ -558,7 +612,7 @@ document.addEventListener('click', function (e) {
     if (quickMode) quickMode.hidden = !quickActive;
     if (draftMode) draftMode.hidden = quickActive;
     if (quickToggle) {
-      quickToggle.textContent = quickActive ? '返回逐条填写' : '只想写链接，点击这里';
+      quickToggle.textContent = quickActive ? '更多字段：逐条填写' : '只想写链接，点击这里';
       quickToggle.setAttribute('aria-pressed', quickActive ? 'true' : 'false');
     }
     if (submitSub) {
@@ -573,13 +627,120 @@ document.addEventListener('click', function (e) {
     }
   }
 
+  // Bounce restore (quick + draft share one mechanism): a bad URL bounces to
+  // the homepage (stage-1 rule), but the entered content is kept in
+  // sessionStorage so the homepage can offer it back — the good rows no
+  // longer die with the bad one. The backend batch stays atomic (nothing
+  // here changes what is submitted), and the jump itself is unchanged.
+  // Only one pending restore exists at a time: saving one mode drops the
+  // other. `fresh` marks a restore that has not been shown yet — only a
+  // fresh one auto-reopens the dialog on page load. Either way the key is
+  // NOT consumed on restore: it stays until a submit succeeds (see
+  // clearRestore), so closing the dialog unsubmitted keeps the content for
+  // the next open.
+  var QUICK_RESTORE_KEY = 'durlinks_quick_restore';
+  var DRAFT_RESTORE_KEY = 'durlinks_draft_restore';
+  function saveQuickRestore(text, bad) {
+    try {
+      if (String(text || '').trim()) {
+        sessionStorage.setItem(QUICK_RESTORE_KEY, JSON.stringify({ text: text, bad: bad || [], fresh: true }));
+        sessionStorage.removeItem(DRAFT_RESTORE_KEY);
+      }
+    } catch (e) { /* storage unavailable: the jump still happens, text is just lost */ }
+  }
+
+  // Draft-mode restore: every visible row's fields (URL/title/group/...) in
+  // order, plus the 1-based numbers of the rows whose URL was invalid.
+  // Empty rows are saved too, so the bad numbers still match the rows the
+  // user sees after the restore. Nothing is saved when all rows are empty.
+  function saveDraftRestore(bad) {
+    try {
+      var rows = readDraftRows();
+      var any = rows.some(function (it) { return it.title || it.url; });
+      if (!any) return;
+      sessionStorage.setItem(DRAFT_RESTORE_KEY, JSON.stringify({ rows: rows, bad: bad || [], fresh: true }));
+      sessionStorage.removeItem(QUICK_RESTORE_KEY);
+    } catch (e) { /* storage unavailable: the jump still happens, content is just lost */ }
+  }
+
+  function readPendingRestore() {
+    var keys = [DRAFT_RESTORE_KEY, QUICK_RESTORE_KEY];
+    for (var i = 0; i < keys.length; i++) {
+      var raw = null;
+      try { raw = sessionStorage.getItem(keys[i]); } catch (e) { return null; }
+      if (!raw) continue;
+      var saved = null;
+      try { saved = JSON.parse(raw); } catch (e) { continue; }
+      if (!saved || !(saved.text || (saved.rows && saved.rows.length))) continue;
+      saved._key = keys[i];
+      return saved;
+    }
+    return null;
+  }
+
+  // Mark a fresh restore as seen (keeps the data, stops the auto-reopen on
+  // the next page load — the content still comes back on a manual open).
+  function markRestoreSeen(saved) {
+    if (!saved || !saved._key) return;
+    try {
+      var copy = {};
+      for (var k in saved) if (k !== '_key') copy[k] = saved[k];
+      copy.fresh = false;
+      sessionStorage.setItem(saved._key, JSON.stringify(copy));
+    } catch (e) { /* keep going: worst case the dialog reopens once more */ }
+  }
+
+  function clearRestore() {
+    try { sessionStorage.removeItem(DRAFT_RESTORE_KEY); sessionStorage.removeItem(QUICK_RESTORE_KEY); } catch (e) { /* ignore */ }
+  }
+
+  // Apply a pending bounce restore to the freshly reset dialog. Quick mode
+  // refills the paste box; draft mode rebuilds the rows and marks the bad
+  // ones. Returns the element to focus, or null when nothing was restored.
+  function applyPendingRestore() {
+    var saved = readPendingRestore();
+    if (!saved) return null;
+    var focusEl = null;
+    if (saved.rows) {
+      setQuick(false);
+      draftsBox.innerHTML = '';
+      for (var i = 0; i < saved.rows.length; i++) addDraft(saved.rows[i]);
+      if (!rows().length) addDraft();
+      var bad = saved.bad || [], j, row;
+      for (j = 0; j < bad.length; j++) {
+        row = rows()[bad[j] - 1];
+        if (row) {
+          row.classList.add('is-bad');
+          if (!focusEl) focusEl = row.querySelector('.sd-url');
+        }
+      }
+      if (bad.length) showError('第 ' + bad.join('、') + ' 行 URL 无效，请修改或删除这些行后重新提交；其余内容已保留。');
+      else showError('上次提交因链接无效被退回，内容已保留，请检查后重新提交。');
+    } else if (saved.text) {
+      if (quickInput) quickInput.value = saved.text;
+      updateQuick();
+      if (saved.bad && saved.bad.length) {
+        showError('第 ' + saved.bad.join('、') + ' 行无有效链接，请修改或删除这些行后重新提交；其余链接已保留。');
+      } else {
+        showError('上次提交因链接无效被退回，原文已保留，请检查后重新提交。');
+      }
+    } else {
+      return null;
+    }
+    return focusEl;
+  }
+
   function fromQuick() {
     var parsed = parseQuick(quickInput.value);
     if (parsed.bad.length) {
-      showError('第 ' + parsed.bad.join('、') + ' 行没识别到 http/https 链接，请检查或删掉该行');
+      // Lines with no URL-like token are invalid domain input: bounce to the
+      // homepage instead of an inline error. The original text is saved first
+      // so it can be restored for a fix (see restoreQuick below).
+      saveQuickRestore(quickInput.value, parsed.bad);
+      goHomeOnInvalidURL();
       return null;
     }
-    if (!parsed.items.length) { showError('请至少粘贴一条链接'); return null; }
+    if (!parsed.items.length) { goHomeOnInvalidURL(); return null; }
     if (parsed.items.length > MAX) {
       showError('一次最多提交 ' + MAX + ' 条，当前识别到 ' + parsed.items.length + ' 条，请删减后再提交');
       return null;
@@ -605,7 +766,7 @@ document.addEventListener('click', function (e) {
     busy = false;
     submitBtn.disabled = false;
     submitBtn.textContent = '提交投稿';
-    setQuick(false);
+    setQuick(true);
     if (quickInput) quickInput.value = '';
     updateQuick();
     draftsBox.innerHTML = '';
@@ -617,7 +778,16 @@ document.addEventListener('click', function (e) {
     resetForm();
     dlg.showModal();
     document.body.classList.add('dlg-open');
+    // A pending bounce restore (if any) refills the dialog here, so closing
+    // it unsubmitted keeps the content for the next open as well.
+    var focusEl = applyPendingRestore();
     window.setTimeout(function () {
+      if (focusEl) { focusEl.focus(); return; }
+      // Quick mode is the default: focus the paste box; draft mode focuses the URL field
+      if (quickActive) {
+        if (quickInput) quickInput.focus();
+        return;
+      }
       var f = draftsBox.querySelector('.sd-url');
       if (f) f.focus();
     }, 40);
@@ -661,30 +831,32 @@ document.addEventListener('click', function (e) {
 
   document.getElementById('againBtn').addEventListener('click', function () {
     resetForm();
-    var f = draftsBox.querySelector('.sd-url');
-    if (f) f.focus();
+    if (quickInput) quickInput.focus();
   });
 
   document.getElementById('submitBtn').addEventListener('click', function () {
     if (busy) return;
     clearError();
 
-    var items;
+    var items, draftKept = null;
     if (quickActive) {
       items = fromQuick();
       if (!items) return;
     } else {
-      items = collect();
-      if (!items.length) { showError('请至少填写一条链接'); return; }
+      var pre = draftForSubmit();
+      draftKept = pre.kept;
+      items = pre.kept.map(function (k) { return k.item; });
+      if (!items.length) { goHomeOnInvalidURL(); return; }
       if (items.length > MAX) { showError('一次最多提交 ' + MAX + ' 条'); return; }
-      for (var i = 0; i < items.length; i++) {
-        if (!items[i].url) { showError('第 ' + (i + 1) + ' 行还没填链接'); return; }
-        if (!items[i].title) { showError('第 ' + (i + 1) + ' 行还没填名称'); return; }
+      if (pre.bad.length) { saveDraftRestore(pre.bad); goHomeOnInvalidURL(); return; }
+      for (var i = 0; i < pre.kept.length; i++) {
+        if (!pre.kept[i].item.title) { showError('第 ' + pre.kept[i].row + ' 行还没填名称'); return; }
       }
     }
     for (var k = 0; k < items.length; k++) {
       if (/^(javascript|data|vbscript):/i.test(items[k].url.replace(/[\s\u0000-\u001f]/g, ''))) {
-        showError('第 ' + (k + 1) + ' 条链接不支持投稿');
+        if (!quickActive && draftKept) saveDraftRestore([draftKept[k].row]);
+        goHomeOnInvalidURL();
         return;
       }
     }
@@ -705,10 +877,15 @@ document.addEventListener('click', function (e) {
       body: JSON.stringify(payload)
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
-        if (!res.ok) throw new Error((data && data.message) || '提交失败，请稍后再试');
+        if (!res.ok) {
+          var err = new Error((data && data.message) || '提交失败，请稍后再试');
+          if (data && data.code) err.code = data.code;
+          throw err;
+        }
         return data;
       });
     }).then(function (data) {
+      clearRestore();
       form.hidden = true;
       donePanel.hidden = false;
       var skipped = (data && data.skipped && data.skipped.length) || 0;
@@ -721,6 +898,16 @@ document.addEventListener('click', function (e) {
       var t = document.getElementById('doneTitle');
       if (t) t.focus();
     }).catch(function (err) {
+      // Backend 400 with code "invalid_url": the URL value itself was bad
+      // (empty, malformed, wrong scheme, overlong) — bounce to the homepage
+      // like every other invalid-domain entry. All other failures stay here.
+      // The entered content is saved first for a fix, same as the local
+      // bad-line/row checks (quick keeps its text, draft keeps its rows).
+      if (err && err.code === 'invalid_url') {
+        if (quickActive && quickInput) saveQuickRestore(quickInput.value, []);
+        else saveDraftRestore([]);
+        goHomeOnInvalidURL(); return;
+      }
       showError(err && err.message ? err.message : '网络异常，请稍后再试');
     }).then(function () {
       busy = false;
@@ -733,6 +920,19 @@ document.addEventListener('click', function (e) {
 
   // Lay out one empty draft row when the dialog opens
   addDraft();
+
+  // Restore a bounce that just landed on the homepage: a fresh pending
+  // restore reopens the dialog with the original content so only the bad
+  // lines/rows need fixing. Runs last: open() resets the form (including
+  // one fresh draft row) and applies the restore (see applyPendingRestore).
+  // A restore that was already seen does NOT auto-reopen — it only comes
+  // back when the user opens the dialog again.
+  (function restorePending() {
+    var saved = readPendingRestore();
+    if (!saved || !saved.fresh) return;
+    markRestoreSeen(saved);
+    open();
+  })();
 })();
 </script>
 </body>

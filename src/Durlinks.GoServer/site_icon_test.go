@@ -261,7 +261,7 @@ func TestIconCandidatesSkipRowsWithIcon(t *testing.T) {
 	}
 	a.saveLinkIcon(withIcon, "https://a.example.com/", "https://a.example.com/favicon.ico")
 
-	targets, err := a.iconCandidates(nil, "all", 100)
+	targets, err := a.iconCandidates(nil, "all", 100, true)
 	if err != nil {
 		t.Fatalf("取候选失败: %v", err)
 	}

@@ -222,7 +222,9 @@ func persistJWTSecret(cfgPath, baseDir, secret string) (string, error) {
 		// First run: write a copy with appsettings.example.json defaults so the user
 		// has a reference to edit
 		conf["database"] = map[string]any{"provider": "sqlite", "path": "data/durlinks.db"}
-		conf["kestrel"] = map[string]any{"host": "0.0.0.0"}
+		// Default loopback only (same as LoadConfig defaults): exposing the
+		// admin port publicly must be an explicit operator choice.
+		conf["kestrel"] = map[string]any{"host": "localhost"}
 		conf["ports"] = map[string]any{"public": 8789, "admin": 8788}
 		conf["web"] = map[string]any{"mode": "go", "adminMode": "go"}
 	default:

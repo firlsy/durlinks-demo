@@ -36,8 +36,8 @@
 
 | 现象 | 事实依据 | 风险 |
 | --- | --- | --- |
-| 单文件过大 | `db.go` 39 KB、`handlers_ai.go` 39 KB、`handlers_links.go` 38 KB、`main.go` 25 KB | 认知负荷高，改动互相踩踏，review 只能看 diff 无法看全貌 |
-| 全部代码在 `package main` | 41 个非测试 `.go` 文件同包 | 无编译期边界，隐式耦合，命名冲突靠前缀规避 |
+| 单文件过大 | 已拆分（2026-12，id6/id7）：`db.go` 1228→133 行、`handlers_ai.go` 已删（拆成 llm_client/llm_tags/llm_enrich）、`handlers_links.go` 1617→1130 行；最大单文件现为 `handlers_links.go` 1130 行，低于 1500 行上限 | 认知负荷高，改动互相踩踏，review 只能看 diff 无法看全貌 |
+| 全部代码在 `package main` | 60 个非测试 `.go` 文件同包 | 无编译期边界，隐式耦合，命名冲突靠前缀规避 |
 | 测试集中在"修复回归" | 17 个测试文件里 4 个是 `fixes_*.go` | 测试是事后补的，新功能缺少设计期测试 |
 | 无 CI | 仓库无 `.github/workflows` | 门禁靠人肉，标准随心情漂移 |
 | 部署链路手工 | 远端 docker 构建 → 备份 → 原子 mv → `systemctl restart durlinks-demo` | 一次疏忽就是线上事故，且回滚依赖个人记忆 |
@@ -103,7 +103,7 @@
 
 | 检查项 | 标准 |
 | --- | --- |
-| 文件规模 | 单文件 ≤ 1500 行；已有超标文件（`db.go` / `handlers_ai.go` / `handlers_links.go`）**只许减不许增**，新增逻辑优先落到新文件 |
+| 文件规模 | 单文件 ≤ 1500 行；最大单文件现为 `handlers_links.go` 1130 行，新增逻辑优先落到新文件 |
 | 函数规模 | ≤ 80 行；超长必须有明确理由（如大段线性编排） |
 | 职责边界 | handler 只做「解析 → 校验 → 调用 → 渲染」；业务逻辑下沉到 `store.go` / `checks.go` 这类领域文件；不允许 handler 里直接拼 SQL |
 | 重复代码 | 出现第 3 次相同逻辑必须抽取；第 2 次可容忍，但要在 PR 里说明 |

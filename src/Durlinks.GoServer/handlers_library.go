@@ -8,33 +8,41 @@ import (
 
 // publicLibraries returns publish libraries visible to the given channel (shared by the client homepage and server-side rendering).
 func (a *App) publicLibraries(channel string) ([]LibraryDto, error) {
-	cond := `"IsDeleted" = ` + a.db.False()
+	cond := `"IsDeleted" = ` + a.db.False() + ` AND "IsSiteHidden" = ` + a.db.False()
 	if strings.EqualFold(channel, "client") {
 		cond += ` AND "VisibleOnClient" = ` + a.db.True()
 	} else {
 		cond += ` AND "VisibleOnWeb" = ` + a.db.True()
 	}
-	rows, err := a.db.sql.Query(`SELECT "Id","Name","Description","VisibleOnWeb","VisibleOnClient","SortOrder","CreatedAt" FROM "PublishLibraries" WHERE ` + cond + ` ORDER BY "SortOrder","Id"`)
+	rows, err := a.db.sql.Query(librarySelectSQL + ` WHERE ` + cond + ` ORDER BY "SortOrder","Id"`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	return scanLibraryRows(rows, nil)
+}
+
+// librarySelectSQL is the shared column list for library listings;
+// scanLibraryRows is its matching scanner (counts nil => LinkCount 0).
+const librarySelectSQL = `SELECT "Id","Name","Description","VisibleOnWeb","VisibleOnClient","IsSiteHidden","SortOrder","CreatedAt" FROM "PublishLibraries"`
+
+func scanLibraryRows(rows *sql.Rows, counts map[int]int) ([]LibraryDto, error) {
 	out := []LibraryDto{}
 	for rows.Next() {
 		var (
-			id, sortOrder   int
-			name            string
-			desc            sql.NullString
-			onWeb, onClient any
-			createdAt       any
+			id, sortOrder               int
+			name                        string
+			desc                        sql.NullString
+			onWeb, onClient, siteHidden any
+			createdAt                   any
 		)
-		if err := rows.Scan(&id, &name, &desc, &onWeb, &onClient, &sortOrder, &createdAt); err != nil {
+		if err := rows.Scan(&id, &name, &desc, &onWeb, &onClient, &siteHidden, &sortOrder, &createdAt); err != nil {
 			return nil, err
 		}
 		out = append(out, LibraryDto{
 			ID: id, Name: name, Description: nullableString(desc),
-			VisibleOnWeb: scanBool(onWeb), VisibleOnClient: scanBool(onClient),
-			SortOrder: sortOrder, CreatedAt: isoTime(scanTime(createdAt)),
+			VisibleOnWeb: scanBool(onWeb), VisibleOnClient: scanBool(onClient), SiteHidden: scanBool(siteHidden),
+			SortOrder: sortOrder, LinkCount: counts[id], CreatedAt: isoTime(scanTime(createdAt)),
 		})
 	}
 	return out, rows.Err()
@@ -51,9 +59,11 @@ func (a *App) handlePublicLibraries(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, out)
 }
 
-// handleAdminLibraries GET /api/admin/libraries (includes per-library link counts)
+// handleAdminLibraries GET /api/admin/libraries (includes per-library link counts).
+// Site-hidden libraries are excluded unless ?includeHidden=1 — only the
+// manage-libraries dialog asks for them; every picker gets visible only.
 func (a *App) handleAdminLibraries(w http.ResponseWriter, r *http.Request) {
-	out, err := a.queryLibraries()
+	out, err := a.queryLibraries(r.URL.Query().Get("includeHidden") == "1")
 	if err != nil {
 		writeInternalErr(w, err)
 		return
@@ -94,18 +104,19 @@ func (a *App) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 		trimmed := strings.TrimSpace(*desc)
 		desc = &trimmed
 	}
+	siteHidden := dto.SiteHidden != nil && *dto.SiteHidden
 	created := a.db.now()
 	var id int
 	if a.db.pg {
-		err := a.db.sql.QueryRow(a.db.Rebind(`INSERT INTO "PublishLibraries" ("Name","Description","VisibleOnWeb","VisibleOnClient","SortOrder","IsDeleted","CreatedAt")
-			VALUES (?,?,?,?,?,?,?) RETURNING "Id"`), name, nptr(desc), a.db.BoolValue(dto.VisibleOnWeb), a.db.BoolValue(dto.VisibleOnClient), sortOrder, a.db.BoolValue(false), created).Scan(&id)
+		err := a.db.sql.QueryRow(a.db.Rebind(`INSERT INTO "PublishLibraries" ("Name","Description","VisibleOnWeb","VisibleOnClient","IsSiteHidden","SortOrder","IsDeleted","CreatedAt")
+			VALUES (?,?,?,?,?,?,?,?) RETURNING "Id"`), name, nptr(desc), a.db.BoolValue(dto.VisibleOnWeb), a.db.BoolValue(dto.VisibleOnClient), a.db.BoolValue(siteHidden), sortOrder, a.db.BoolValue(false), created).Scan(&id)
 		if err != nil {
 			writeInternalErr(w, err)
 			return
 		}
 	} else {
-		res, err := a.db.sql.Exec(a.db.Rebind(`INSERT INTO "PublishLibraries" ("Name","Description","VisibleOnWeb","VisibleOnClient","SortOrder","IsDeleted","CreatedAt")
-			VALUES (?,?,?,?,?,?,?)`), name, nptr(desc), a.db.BoolValue(dto.VisibleOnWeb), a.db.BoolValue(dto.VisibleOnClient), sortOrder, a.db.BoolValue(false), created)
+		res, err := a.db.sql.Exec(a.db.Rebind(`INSERT INTO "PublishLibraries" ("Name","Description","VisibleOnWeb","VisibleOnClient","IsSiteHidden","SortOrder","IsDeleted","CreatedAt")
+			VALUES (?,?,?,?,?,?,?,?)`), name, nptr(desc), a.db.BoolValue(dto.VisibleOnWeb), a.db.BoolValue(dto.VisibleOnClient), a.db.BoolValue(siteHidden), sortOrder, a.db.BoolValue(false), created)
 		if err != nil {
 			writeInternalErr(w, err)
 			return
@@ -115,7 +126,7 @@ func (a *App) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 	writeOK(w, LibraryDto{
 		ID: id, Name: name, Description: desc, VisibleOnWeb: dto.VisibleOnWeb,
-		VisibleOnClient: dto.VisibleOnClient, SortOrder: sortOrder, LinkCount: 0, CreatedAt: isoTime(nowTime()),
+		VisibleOnClient: dto.VisibleOnClient, SiteHidden: siteHidden, SortOrder: sortOrder, LinkCount: 0, CreatedAt: isoTime(nowTime()),
 	})
 }
 
@@ -159,6 +170,10 @@ func (a *App) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 	sets := `"Name" = ?, "Description" = ?, "VisibleOnWeb" = ?, "VisibleOnClient" = ?`
 	args := []any{name, nptr(desc), a.db.BoolValue(dto.VisibleOnWeb), a.db.BoolValue(dto.VisibleOnClient)}
+	if dto.SiteHidden != nil {
+		sets += `, "IsSiteHidden" = ?`
+		args = append(args, a.db.BoolValue(*dto.SiteHidden))
+	}
 	if dto.SortOrder != 0 {
 		sets += `, "SortOrder" = ?`
 		args = append(args, dto.SortOrder)
@@ -197,22 +212,23 @@ func (a *App) handleSetAllLibraryChannel(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, "缺少 visible 参数")
 		return
 	}
-	res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "PublishLibraries" SET `+col+` = ? WHERE "IsDeleted" = `+a.db.False()), a.db.BoolValue(*dto.Visible))
+	res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "PublishLibraries" SET `+col+` = ? WHERE "IsDeleted" = `+a.db.False()+` AND "IsSiteHidden" = `+a.db.False()), a.db.BoolValue(*dto.Visible))
 	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
 	n, _ := res.RowsAffected()
-	msg := "已隐藏全部发布库"
+	msg := "已隐藏全部可见发布库"
 	if *dto.Visible {
-		msg = "已显示全部发布库"
+		msg = "已显示全部可见发布库"
 	}
 	writeOK(w, map[string]any{"message": msg, "count": n})
 }
 
 // handleReorderLibraries POST /api/admin/libraries/order
-// Renumbers SortOrder as 1..n following the submitted id order; all ids must belong
-// to non-deleted publish libraries and be unique.
+// Renumbers SortOrder as 1..n. A partial id list (visible libraries from
+// the publish sidebar) fills the slots those ids originally occupied;
+// unsubmitted (site-hidden) libraries keep their positions.
 func (a *App) handleReorderLibraries(w http.ResponseWriter, r *http.Request) {
 	var dto LibraryOrderRequest
 	if err := decodeJSON(r, &dto, 1<<20); err != nil {
@@ -223,23 +239,46 @@ func (a *App) handleReorderLibraries(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "顺序不能为空")
 		return
 	}
-	active := map[int]bool{}
-	rows, err := a.db.sql.Query(`SELECT "Id" FROM "PublishLibraries" WHERE "IsDeleted" = ` + a.db.False())
+	// Partial orders are supported: the publish sidebar only sees visible
+	// libraries and submits just those; they fill the SortOrder slots they
+	// originally occupied while hidden libraries keep their positions. The
+	// manage dialog submits the full list, which is the same code path.
+	// Read and renumber in one transaction so the slot merge never runs
+	// on a stale snapshot (concurrent create/delete/hide); PG locks the
+	// library rows for the duration.
+	tx, err := a.db.sql.Begin()
 	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
-	for rows.Next() {
-		var id int
-		if err := rows.Scan(&id); err == nil {
-			active[id] = true
-		}
+	defer tx.Rollback()
+	lock := ""
+	if a.db.pg {
+		lock = " FOR UPDATE"
 	}
-	rows.Close()
-	if len(dto.IDs) != len(active) {
-		writeErr(w, http.StatusBadRequest, "顺序必须包含全部发布库")
+	rows, err := tx.Query(`SELECT "Id" FROM "PublishLibraries" WHERE "IsDeleted" = ` + a.db.False() + ` ORDER BY "SortOrder","Id"` + lock)
+	if err != nil {
+		writeInternalErr(w, err)
 		return
 	}
+	var current []int
+	active := map[int]bool{}
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			writeInternalErr(w, err)
+			return
+		}
+		current = append(current, id)
+		active[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		writeInternalErr(w, err)
+		return
+	}
+	rows.Close()
 	seen := map[int]bool{}
 	for _, id := range dto.IDs {
 		if !active[id] || seen[id] {
@@ -248,15 +287,19 @@ func (a *App) handleReorderLibraries(w http.ResponseWriter, r *http.Request) {
 		}
 		seen[id] = true
 	}
-
-	tx, err := a.db.sql.Begin()
-	if err != nil {
-		writeInternalErr(w, err)
-		return
+	next := 0
+	merged := make([]int, len(current))
+	for i, id := range current {
+		if seen[id] {
+			merged[i] = dto.IDs[next]
+			next++
+		} else {
+			merged[i] = id
+		}
 	}
-	for i, id := range dto.IDs {
+
+	for i, id := range merged {
 		if _, err := tx.Exec(a.db.Rebind(`UPDATE "PublishLibraries" SET "SortOrder" = ? WHERE "Id" = ?`), i+1, id); err != nil {
-			_ = tx.Rollback()
 			writeInternalErr(w, err)
 			return
 		}

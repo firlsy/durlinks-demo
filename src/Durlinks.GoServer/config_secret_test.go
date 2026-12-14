@@ -44,6 +44,10 @@ func TestEnsureJWTSecretCreatesConfig(t *testing.T) {
 	if _, ok := conf["ports"]; !ok {
 		t.Fatal("缺少 ports 段")
 	}
+	kestrel, _ := conf["kestrel"].(map[string]any)
+	if kestrel["host"] != "localhost" {
+		t.Fatalf("首次生成配置应默认只监听回环 localhost，实际 %v", kestrel["host"])
+	}
 }
 
 // Existing config with only a placeholder: replace in place, keeping other keys intact

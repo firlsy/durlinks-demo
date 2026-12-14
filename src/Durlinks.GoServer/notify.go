@@ -215,6 +215,14 @@ func (a *App) dispatchNotify(text string) []string {
 	if err != nil {
 		return []string{"读取通知配置失败：" + err.Error()}
 	}
+	return a.dispatchNotifyWith(cfg, text)
+}
+
+// dispatchNotifyWith sends text through the channels enabled in cfg, without
+// re-reading the config. The digest tick uses it with the config captured at
+// prepare time, so a channel disabled between prepare and send cannot turn
+// the send into a silent no-op that still logs "已推送".
+func (a *App) dispatchNotifyWith(cfg *NotifyConfig, text string) []string {
 	var errs []string
 	if cfg.DingEnabled {
 		if err := sendDing(cfg, text); err != nil {

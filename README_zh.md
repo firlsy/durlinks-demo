@@ -9,7 +9,9 @@
 - 部署：**无运行时依赖**，编译出一个二进制丢到 Linux / Windows 机器上就能跑
 - 默认管理员：**`admin`**；初始口令首次启动时随机生成，见启动日志或 `data/admin-initial-password.txt`
 
-> 版本 v1.8.35 · 用户端与管理端均由 Go 服务端直接渲染（`Web.Mode=go`、`Web.AdminMode=go`），不依赖静态站产物。
+> 版本 v1.9.0 · 用户端与管理端均由 Go 服务端直接渲染（`Web.Mode=go`、`Web.AdminMode=go`），不依赖静态站产物。
+>
+> v1.9.0 更新：大版本整合——精选频道与点击统计热门榜、发布库全站显示/隐藏（全面隔离）、检测任务目标快照与重复提交去重、灰链批量重检、分组/标签/平台/链接形式空项检测与清理、投稿审核编辑、MFA 两步登录、全站新品牌图标（前台/管理端/登录/MFA）、管理端长列表滚动保持。分类引用计数统一为一条规则（全部未删除链接，含全站隐藏库与待审核投稿），空检测、删除复检与大小写合并共用。
 >
 > v1.8.35 更新：链接名称前的小图标改为站点自己的 favicon。保存链接（新建 / 编辑）后由后台解析页面 `<head>` 里的 `<link rel="icon">`（向量与大尺寸优先）并退回 `/favicon.ico`，每个候选都要真正拿到图片字节才算成功，结果写入新增的 `Links."IconUrl"`；历史数据在发布管理点「补图标」即可批量补齐（勾选只补勾选的，未勾选按最久未尝试的 200 条），同一域名 30 分钟内只抓一次。URL 无效（含磁力 / ed2k / thunder）、站点拒绝抓取或 6 秒超时都不会影响保存与既有交互，列表自动回落到原来的来源字母徽标；编辑链接只在换站点时清除旧图标，只改标题不会重复出网；图片加载失败时同样露出字母占位。另：检测未通过的链接（失效 / 异常 / 无法访问 / 超时）整行标浅灰底并带「检测未通过」提示，和能打开的链接区分开；受限（401/403）与未检测不涂灰。
 >
@@ -52,7 +54,7 @@ bash deploy/go/build-linux.sh arm64    # ARM 服务器
 ```json
 {
   "Database": { "Provider": "sqlite", "Path": "data/durlinks.db" },
-  "Kestrel": { "Host": "0.0.0.0" },
+  "Kestrel": { "Host": "localhost" },
   "Ports": { "Public": 8789, "Admin": 8788 },
   "Web": { "Mode": "go", "AdminMode": "go" },
   "Jwt": { "Secret": "首次启动自动填入的随机串" }
@@ -60,7 +62,7 @@ bash deploy/go/build-linux.sh arm64    # ARM 服务器
 ```
 
 - 想自己指定密钥：`openssl rand -base64 48`，填进 `Jwt:Secret`（≥32 位；写短了程序会报错而不是悄悄替换）
-- 对外开放把 `Kestrel:Host` 改成 `0.0.0.0`（更推荐只绑本地、用反代暴露）
+- 默认只监听回环 `localhost`；对外开放才显式把 `Kestrel:Host` 改成 `0.0.0.0`（更推荐只绑本地、用反代暴露，此时 `Security:BehindProxy` 必须设为 `true`，见 4.5）
 - 配置文件用记事本存成 UTF-8 带 BOM 也能读
 - 所有配置项都能用环境变量覆盖，见第三节
 - `appsettings.example.json` 只是参考模板，改它不会被读取
@@ -109,11 +111,11 @@ Windows 发布包更省事：解压后**双击 `start.bat`**，服务启动约 1
 | `Database:Provider` | `DURLINKS_DB_PROVIDER` | `sqlite` | `sqlite` 或 `postgres` |
 | `Database:Path` | `DURLINKS_DB_PATH` | `data/durlinks.db` | SQLite 路径（相对程序目录） |
 | `ConnectionStrings:Postgres` | `DURLINKS_POSTGRES` | — | PostgreSQL 连接串；`postgres://…` 与 `Host=x;Port=5432;…` 两种写法都支持 |
-| `Kestrel:Host` | `DURLINKS_HOST` | `localhost` | 对外服务设 `0.0.0.0` |
+| `Kestrel:Host` | `DURLINKS_HOST` | `localhost` | 默认只绑回环；对外服务才显式设 `0.0.0.0` |
 | `Ports:Public` / `Ports:Admin` | `DURLINKS_PORT_PUBLIC` / `DURLINKS_PORT_ADMIN` | `8789` / `8788` | 用户端 / 管理端端口 |
 | `Jwt:Secret` | `DURLINKS_JWT_SECRET` | 自动生成 48 位随机串 | 生产建议自行指定 ≥32 位随机串 |
 | `Web:Mode` / `Web:AdminMode` | — | `go` | `go`=服务端渲染；`static`=托管旧静态站 |
-| `Security:BehindProxy` | `DURLINKS_BEHIND_PROXY` | `false` | 反代后信任可信来源的 `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto` |
+| `Security:BehindProxy` | `DURLINKS_BEHIND_PROXY` | `false` | 反代场景必须设为 `true`；信任可信来源的 `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto` |
 | `Security:TrustedProxies` | `DURLINKS_TRUSTED_PROXIES` | 空（仅回环地址） | 允许改写客户端 IP 头的代理 IP / CIDR，逗号分隔 |
 | `Security:CookieSecure` | `DURLINKS_COOKIE_SECURE` | 自动 | 强制下发 Secure cookie（HTTPS 场景） |
 | `StaticFiles:UserDir` / `StaticFiles:AdminDir` | `DURLINKS_STATIC_USER` / `DURLINKS_STATIC_ADMIN` | `wwwroot-user` / `wwwroot-admin` | `Web.Mode=static` 时的旧静态站目录 |
@@ -142,9 +144,10 @@ sudo chown -R durlinks:durlinks /opt/durlinks
 sudo tee /opt/durlinks/app/appsettings.json >/dev/null <<'EOF'
 {
   "Database": { "Provider": "sqlite", "Path": "/opt/durlinks/data/durlinks.db" },
-  "Kestrel": { "Host": "0.0.0.0" },
+  "Kestrel": { "Host": "localhost" },
   "Ports": { "Public": 8789, "Admin": 8788 },
   "Web": { "Mode": "go", "AdminMode": "go" },
+  "Security": { "BehindProxy": true },
   "Jwt": { "Secret": "换成 openssl rand -base64 48 的输出" }
 }
 EOF
@@ -161,7 +164,7 @@ sudo systemctl status durlinks --no-pager
 要点：
 
 - **JWT 密钥必须 ≥32 位**，否则生产模式直接拒绝启动（含 `CHANGE_ME`、`dev-` 占位符也会被拒）；只做本地调试可设 `DURLINKS_ENV=development`。
-- 用 PostgreSQL：`Database.Provider` 改 `postgres`，再加 `"ConnectionStrings": { "Postgres": "Host=...;Port=5432;Database=durlinks;Username=durlinks;Password=..." }`；也可以完全走环境变量（见 4.4）。
+- 用 PostgreSQL：`Database.Provider` 改 `postgres`，再加 `"ConnectionStrings": { "Postgres": "Host=...;Port=5432;Database=durlinks;Username=durlinks;Password=CHANGE_ME" }`；也可以完全走环境变量（见 4.4）。
 - 不想用配置文件，就在 unit 里加 `EnvironmentFile=/etc/durlinks/durlinks.env`，键值统一用 `DURLINKS_*`。
 - **导入模板已内置进二进制**，不用再往服务器拷 xlsx；要自定义就放 `/opt/durlinks/app/templates/导入模板.xlsx` 覆盖。
 - 升级 = 换 `/opt/durlinks/app/durlinks-server` + `sudo systemctl restart durlinks`；数据始终在 `/opt/durlinks/data/`。
@@ -216,7 +219,7 @@ Go 服务端直接渲染两个端口，不需要 nginx / 静态站容器。环�
 
 ```bash
 DURLINKS_DB_PROVIDER=postgres \
-DURLINKS_POSTGRES="Host=db;Port=5432;Database=durlinks;Username=durlinks;Password=xxx" \
+DURLINKS_POSTGRES="Host=db;Port=5432;Database=durlinks;Username=durlinks;Password=CHANGE_ME" \
 DURLINKS_HOST=0.0.0.0 \
 DURLINKS_JWT_SECRET="至少32位随机串" \
 ./durlinks-server
@@ -255,7 +258,7 @@ server {
 
 - 单域名：`/` 转 8789，`/console/` 转 8788
 - Caddy：`links.example.com { reverse_proxy 127.0.0.1:8789 }`（默认已带 `X-Forwarded-For`）
-- 反代后若登录态异常，在配置里打开 `Security:BehindProxy=true`
+- 反代场景必须打开 `Security:BehindProxy=true`（同时保持 `Kestrel:Host=localhost`，只让反代能连到应用）；不打开则服务端不信任代理头，投稿 IP 会记成 `127.0.0.1`，每 IP 限流失效
 - **真实 IP 前提**：服务端只在 `RemoteAddr` 是回环 / 内网地址时才信 `X-Real-IP`、`X-Forwarded-For` 首段，并要求反代**覆盖**这两个头。若反代只是追加（`$proxy_add_x_forwarded_for`），投稿者可以自己塞一个假 IP 绕过「每 IP 每小时 10 批」。
 
 ---
@@ -313,11 +316,11 @@ cp /opt/durlinks/app/appsettings.json /backup/
 
 ## 八、安全清单（部署后务必做）
 
-1. 登录管理端，**立刻修改 admin 密码**（账号设置 → 修改密码），并删除 `data/admin-initial-password.txt`
+1. 登录管理端，**立刻修改 admin 密码**（系统设置 → 修改密码），并删除 `data/admin-initial-password.txt`
 2. 换掉 `Jwt:Secret`，不要用示例值
 3. 数据库使用强口令，且只监听本机/内网
 4. 管理端口 8788 不要直接暴露公网；必须暴露时加反代鉴权或 IP 白名单
-5. 建议给 admin 开启 MFA（账号设置 → 两步验证）
+5. 建议给 admin 开启 MFA（系统设置 → 两步验证）
 6. `secrets.env`、`appsettings.json`、数据库文件不要提交到 Git
 7. 投稿限流依赖真实 IP：反代必须**覆盖** `X-Real-IP` / `X-Forwarded-For`（见 4.5），否则限流形同虚设
 8. 通知里的钉钉 webhook、SMTP 密码存库为明文，备份文件请当敏感数据处理；界面只会回显 `********`
@@ -352,3 +355,7 @@ bash ../../deploy/go/build-local.sh   # 完整本地构建 + 部署到 run/
 ## 许可
 
 仓库暂未附带开源许可证文件；如需公开分发，请先补充 LICENSE（例如 MIT）。
+
+## 许可证
+
+本项目采用 [Apache License 2.0](LICENSE) 开源。DurLinks / DurLinks-demo 名称与品牌图标不在本许可证授权范围内，见许可证第 6 条（商标）。

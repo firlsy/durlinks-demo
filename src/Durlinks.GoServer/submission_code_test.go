@@ -77,7 +77,7 @@ func TestCreateSubmissionStoresCode(t *testing.T) {
 		}
 	}
 
-	batches, total, err := a.querySubmissionBatches(-1, 1, 20)
+	batches, total, _, err := a.querySubmissionBatches(-1, 1, 20, "")
 	if err != nil {
 		t.Fatalf("查询投稿列表失败: %v", err)
 	}

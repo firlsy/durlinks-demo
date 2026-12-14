@@ -30,7 +30,7 @@ func newTestApp(t *testing.T) *App {
 	if err := db.Init(func(string, ...any) {}); err != nil {
 		t.Fatalf("初始化测试库失败: %v", err)
 	}
-	return &App{db: db, cfg: cfg}
+	return &App{db: db, cfg: cfg, llmProbeGuard: newQueryLimiter(time.Minute, 10)}
 }
 
 // Throttler: the first call must not wait (otherwise every request waits a full interval
@@ -375,7 +375,7 @@ func TestSecurityHeaders(t *testing.T) {
 	a := &App{}
 	h := a.securityHeadersMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-	}))
+	}), "'self'")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
 
@@ -395,6 +395,24 @@ func TestSecurityHeaders(t *testing.T) {
 	// 列表要显示各站点自己的 favicon，img-src 必须允许外部图片，其余指令保持收紧
 	if !strings.Contains(csp, "img-src 'self' data: https:") {
 		t.Errorf("CSP 的 img-src 应允许外部站点图标: %q", csp)
+	}
+	// 公开站只连自己；管理端放宽 connect-src 是因为浏览器源检测 worker
+	// 必须 fetch 任意链接 URL（见 TestBrowserClaimHappyPath 的试运行），
+	// 其余指令与公开站一致。
+	if !strings.Contains(csp, "connect-src 'self'") || strings.Contains(csp, "connect-src 'self' http:") {
+		t.Errorf("公开站 CSP 的 connect-src 应为 'self': %q", csp)
+	}
+	admin := a.securityHeadersMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}), "'self' http: https:")
+	adminRec := httptest.NewRecorder()
+	admin.ServeHTTP(adminRec, httptest.NewRequest("GET", "/", nil))
+	adminCSP := adminRec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(adminCSP, "connect-src 'self' http: https:") {
+		t.Errorf("管理端 CSP 的 connect-src 应允许 http:/https:（浏览器检测用）: %q", adminCSP)
+	}
+	if !strings.Contains(adminCSP, "script-src 'self' 'unsafe-inline'") || !strings.Contains(adminCSP, "form-action 'self'") {
+		t.Errorf("管理端 CSP 不应放宽脚本/表单: %q", adminCSP)
 	}
 }
 
@@ -640,5 +658,47 @@ func TestVerifyPasswordUpgradesLegacyHash(t *testing.T) {
 	}
 	if u.PasswordHash != storedHash {
 		t.Fatal("口令错误时不应改动哈希")
+	}
+}
+
+// P1-1 (global review 2026-12-10): a legacy-hash account logging in once
+// with a spaced password must not be locked out by the upgrade — the
+// upgraded hash must be of the TRIMMED password, so the unspaced password
+// still verifies afterwards.
+func TestVerifyPasswordUpgradeTrimsSpacedPassword(t *testing.T) {
+	a := newTestApp(t)
+	const pwd = "legacy-pass-123"
+	oldHash := legacyPasswordHash(pwd)
+	if _, err := a.db.sql.Exec(a.db.Rebind(`INSERT INTO "Users"
+		("Username","PasswordHash","Role","MfaSecret","MfaEnabled","TokenVersion","CreatedAt")
+		VALUES (?,?,?,?,?,?,?)`),
+		"legacy-user-spaced", oldHash, int(RoleAdmin), nil, a.db.BoolValue(false), 7, a.db.now()); err != nil {
+		t.Fatal(err)
+	}
+	u, err := a.findUserByUsername("legacy-user-spaced")
+	if err != nil || u == nil {
+		t.Fatalf("读取测试用户失败: %v", err)
+	}
+	// Login with surrounding spaces (pasted password): verification trims,
+	// so this passes and triggers the upgrade.
+	if !a.verifyPassword(u, "  "+pwd+" ") {
+		t.Fatal("带空格的正确口令应通过校验")
+	}
+	if u.PasswordHash == oldHash {
+		t.Fatal("内存中的哈希未被升级")
+	}
+	// The unspaced password must still verify — before the fix, the upgrade
+	// stored a hash of the spaced password and every later login failed.
+	// (VerifyPassword itself does not trim; the trim lives in verifyPassword
+	// and the login path, so re-check through the method, like a real login.)
+	u2, err := a.findUserByUsername("legacy-user-spaced")
+	if err != nil || u2 == nil {
+		t.Fatalf("重读测试用户失败: %v", err)
+	}
+	if !a.verifyPassword(u2, pwd) {
+		t.Fatal("升级后不带空格的口令仍应通过校验")
+	}
+	if !a.verifyPassword(u2, "  "+pwd+" ") {
+		t.Fatal("升级后带空格的口令也应通过校验（验证侧 trim）")
 	}
 }

@@ -160,3 +160,52 @@ func TestParseLinksFallsBackToGitHubAboutWhenModelFails(t *testing.T) {
 		t.Error("识别失败时 recognized 不应为 true")
 	}
 }
+
+// L1 (global logic 2026-12-10): a slow model must not hang the sync parse
+// endpoint past the total budget — the request returns 200 with a fallback
+// row instead of being cut off by the proxy.
+func TestParseLinksTotalBudget(t *testing.T) {
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Sleep longer than the test budget (but only a few seconds, so
+		// Close() does not wait long): without the total budget the request
+		// would take the whole sleep and come back recognized.
+		select {
+		case <-time.After(3 * time.Second):
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{{"message": map[string]any{"content": "{}"}}}})
+		case <-r.Context().Done():
+		}
+	}))
+	defer llm.Close()
+
+	a := newTestApp(t)
+	id := insertTestLlmConfig(t, a, llm.URL+"/v1", "k")
+	if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "LlmConfigs" SET "MaxRetries" = 0 WHERE "Id" = ?`), id); err != nil {
+		t.Fatal(err)
+	}
+	old := recognizeTotalBudget
+	recognizeTotalBudget = 500 * time.Millisecond
+	defer func() { recognizeTotalBudget = old }()
+
+	start := time.Now()
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/import/links/parse",
+		strings.NewReader(`{"text":"https://example.com/slow"}`))
+	rec := httptest.NewRecorder()
+	a.handleParseLinks(rec, req)
+	elapsed := time.Since(start)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if elapsed > 2*time.Second {
+		t.Errorf("慢模型下解析耗时 %v，应在总时限内返回", elapsed)
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("应返回 1 行，实际 %d", len(items))
+	}
+	if recognized, _ := items[0]["recognized"].(bool); recognized {
+		t.Error("超时的行不应标记为已识别")
+	}
+}

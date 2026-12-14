@@ -22,12 +22,18 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 		return
 	}
 	enc := json.NewEncoder(w)
-	enc.SetEscapeHTML(false)
 	_ = enc.Encode(v)
 }
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, APIError{Message: msg})
+}
+
+// writeErrCode is writeErr with a machine-readable error code, used where the
+// frontend must distinguish one failure class from the rest (invalid-URL
+// submissions). Status and message semantics are identical to writeErr.
+func writeErrCode(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, APIError{Message: msg, Code: code})
 }
 
 func writeOK(w http.ResponseWriter, v any) { writeJSON(w, http.StatusOK, v) }
@@ -109,7 +115,23 @@ func queryLink(base map[string][]string, drop []string, kv ...any) url.Values {
 	return v
 }
 
-func parseLinkQuery(r *http.Request) LinkQuery {
+// parseImportSource validates one importSource value: empty means no filter,
+// otherwise it must be 0 (manual), 1 (AI) or 2 (submission). Anything else is
+// a 400 — the API and the SSR pages agree on this instead of one side
+// silently dropping the value and the other returning empty results.
+func parseImportSource(v string) (ImportSource, bool, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, false, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 || n > 2 {
+		return 0, false, errors.New("importSource 无效，应为 0、1 或 2")
+	}
+	return ImportSource(n), true, nil
+}
+
+func parseLinkQuery(r *http.Request) (LinkQuery, error) {
 	q := LinkQuery{
 		// ID fetches a single row by primary key for the edit dialog: without it, ?id=xx
 		// would be ignored and the query would return the first row of the current list,
@@ -124,11 +146,10 @@ func parseLinkQuery(r *http.Request) LinkQuery {
 		Page:     queryInt(r, "page", 1),
 		PageSize: queryInt(r, "pageSize", 20),
 	}
-	if v := r.URL.Query().Get("importSource"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			src := ImportSource(n)
-			q.ImportSource = &src
-		}
+	if src, ok, err := parseImportSource(r.URL.Query().Get("importSource")); err != nil {
+		return q, err
+	} else if ok {
+		q.ImportSource = &src
 	}
 	if v := r.URL.Query().Get("libraryId"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -138,12 +159,33 @@ func parseLinkQuery(r *http.Request) LinkQuery {
 	q.Groups = queryStrings(r, "groups")
 	q.Tags = queryStrings(r, "tags")
 	q.Platforms = queryStrings(r, "platforms")
-	for _, v := range queryStrings(r, "importSources") {
-		if n, err := strconv.Atoi(v); err == nil {
-			q.ImportSources = append(q.ImportSources, ImportSource(n))
+	// Featured channel: ?featured=1 restricts to starred links. Any other
+	// value is ignored (no filter), so a stray parameter cannot empty the list.
+	if r.URL.Query().Get("featured") == "1" {
+		q.StarredOnly = true
+	}
+	// Hot list: ?hot=1 restricts to clicked links, ranked by click total.
+	if r.URL.Query().Get("hot") == "1" {
+		q.HotOnly = true
+	}
+	// Probe-status filter: same whitelist as the SSR category page — exact
+	// status values plus the "failed" / "unprobed" sentinels. Unknown values
+	// are dropped instead of filtering everything out.
+	if v := strings.TrimSpace(r.URL.Query().Get("checkStatus")); v != "" {
+		if v == "failed" || v == "unprobed" {
+			q.CheckStatus = v
+		} else if _, ok := checkStatusLabels[v]; ok {
+			q.CheckStatus = v
 		}
 	}
-	return q
+	for _, v := range queryStrings(r, "importSources") {
+		if src, ok, err := parseImportSource(v); err != nil {
+			return q, err
+		} else if ok {
+			q.ImportSources = append(q.ImportSources, src)
+		}
+	}
+	return q, nil
 }
 
 func clamp(v, lo, hi int) int {

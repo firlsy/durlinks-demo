@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/skip2/go-qrcode"
 )
 
 // ======================= Password hashing (parameterized, upgradeable over time) =======================
@@ -47,6 +49,18 @@ func pbkdf2SHA256(password string, salt []byte, iter, keyLen int) []byte {
 	}
 	return key
 }
+
+// Password rule (L4, 2026-12-09 cleanup): a password is trimmed of
+// surrounding whitespace before it is length-checked, hashed, or verified,
+// at every entry point (create, change, reset, login, MFA disable). The old
+// code checked the trimmed length but hashed the raw value, so a password
+// with a trailing space passed the "at least 8" check yet could only be
+// typed back with that exact space — and the three entries disagreed on
+// what "8 characters" meant (bytes vs runes vs UTF-16 units).
+// Impact: passwords created before this change with leading/trailing spaces
+// no longer verify (login trims the input, the stored hash is of the
+// untrimmed value); such accounts need a super-admin reset.
+func normalizePassword(p string) string { return strings.TrimSpace(p) }
 
 // HashPassword produces "pbkdf2-sha256$<iter>$<saltB64>$<hashB64>".
 // Parameters are stored with the hash, so raising the strength later still keeps
@@ -115,12 +129,17 @@ func (a *App) verifyPassword(user *User, password string) bool {
 	if user == nil {
 		return false
 	}
-	ok, needsRehash := VerifyPassword(password, user.PasswordHash)
+	// L4: login verifies the trimmed password, matching how new passwords
+	// are hashed (see normalizePassword).
+	ok, needsRehash := VerifyPassword(normalizePassword(password), user.PasswordHash)
 	if !ok {
 		return false
 	}
 	if needsRehash {
-		newHash := HashPassword(password)
+		// P1-1 (global review 2026-12-10): upgrade with the TRIMMED value —
+		// verification above compares the trimmed input, so storing a hash
+		// of the raw (spaced) password would lock the account permanently.
+		newHash := HashPassword(normalizePassword(password))
 		if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "PasswordHash" = ? WHERE "Id" = ? AND "PasswordHash" = ?`),
 			newHash, user.ID, user.PasswordHash); err != nil {
 			a.logf("口令哈希升级失败（用户 %d）：%v", user.ID, err)
@@ -225,6 +244,19 @@ func BuildOtpAuthURI(username, secret string) string {
 	return fmt.Sprintf("otpauth://totp/%s?secret=%s&issuer=Durlinks&algorithm=SHA1&digits=6&period=30", label, secret)
 }
 
+// BuildMfaQRImage renders the otpauth URI as a PNG QR code and returns it as
+// a data URL for the setup panel, so the account can be added by scanning
+// instead of typing the 32-character secret (manual entry is where a wrong
+// secret most often comes from). "" on any encoding failure; the panel still
+// shows the secret text as a fallback.
+func BuildMfaQRImage(otpauthURI string) string {
+	png, err := qrcode.Encode(otpauthURI, qrcode.Medium, 256)
+	if err != nil || len(png) == 0 {
+		return ""
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
+}
+
 func urlEscape(s string) string {
 	// Aligned with Uri.EscapeDataString: escape everything except -_.!~*'()
 	var b strings.Builder
@@ -257,21 +289,29 @@ func computeTOTP(secret string, counter int64) string {
 	return fmt.Sprintf("%06d", bin%1000000)
 }
 
-// VerifyTotp allows a ±30s window on both sides.
-func VerifyTotp(secret, code string) bool {
+// verifyTotpCounter checks code against the ±30s window and reports WHICH
+// counter matched, so callers can enforce replay protection (a counter that
+// already produced a successful login must not succeed again).
+func verifyTotpCounter(secret, code string) (int64, bool) {
 	secret = strings.TrimSpace(secret)
 	code = strings.TrimSpace(code)
 	if secret == "" || code == "" {
-		return false
+		return 0, false
 	}
 	counter := time.Now().Unix() / 30
 	for delta := int64(-1); delta <= 1; delta++ {
 		expected := computeTOTP(secret, counter+delta)
 		if expected != "" && subtle.ConstantTimeCompare([]byte(expected), []byte(code)) == 1 {
-			return true
+			return counter + delta, true
 		}
 	}
-	return false
+	return 0, false
+}
+
+// VerifyTotp allows a ±30s window on both sides.
+func VerifyTotp(secret, code string) bool {
+	_, ok := verifyTotpCounter(secret, code)
+	return ok
 }
 
 // ======================= Image captcha (SVG, in-memory, single use) =======================

@@ -1,6 +1,8 @@
 # Versioning Policy
 
-## Current version: v1.8.35
+## Current version: v1.9.0
+
+> v1.9.0: consolidation release since v1.8.35. Highlights: featured channel （精选） and click-statistics hot list; publishing-library whole-site show/hide with full isolation (dashboard, featured/hot, clicks, check tasks, selectors and ordinary export exclude site-hidden libraries, whole-site backup still includes them, statistics disclose hidden counts); check tasks freeze a target snapshot at submit time (progress counts only the task's own targets, duplicate same-scope submissions return the running task, server/browser sources no longer steal each other's targets); grey-link （失效自动隐藏） bulk recheck; empty-category detection and cleanup for groups/tags/platforms/link types under one counting rule (all undeleted links, including site-hidden libraries, hidden links and pending submissions; deletion rechecks atomically in one transaction); submission-review full-field editing; two-step MFA login page; new link-folder brand icon across public site, admin console, login and MFA; admin category-list scroll preservation and clear-selection fixes. Startup dictionary backfill now reads undeleted links only and built-in link types seed on first startup only, so deleted empty items no longer revive on restart.
 
 > v1.8.35:
 > ① The small icon in front of every link name is now the site's own favicon instead of the import-source letter badge. Saving a link (create or edit) resolves the icon in a background goroutine — the save request never waits for another site's HTTP response — and stores the result in the new `Links."IconUrl"` column (with `Links."IconAt"` as the last-attempt timestamp). Candidates come from the page's `<head>` (`<link rel="…icon…">`, vector and large sizes ranked first, `data:` URIs skipped) with `/favicon.ico` on the host the page actually landed on as the fallback.

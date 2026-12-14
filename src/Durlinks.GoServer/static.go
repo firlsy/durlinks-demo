@@ -11,25 +11,26 @@ import (
 )
 
 var contentTypes = map[string]string{
-	".html":  "text/html; charset=utf-8",
-	".htm":   "text/html; charset=utf-8",
-	".js":    "application/javascript",
-	".mjs":   "application/javascript",
-	".css":   "text/css",
-	".wasm":  "application/wasm",
-	".json":  "application/json",
-	".dat":   "application/octet-stream",
-	".png":   "image/png",
-	".jpg":   "image/jpeg",
-	".jpeg":  "image/jpeg",
-	".gif":   "image/gif",
-	".svg":   "image/svg+xml",
-	".ico":   "image/x-icon",
-	".woff":  "font/woff",
-	".woff2": "font/woff2",
-	".ttf":   "font/ttf",
-	".map":   "application/json",
-	".txt":   "text/plain; charset=utf-8",
+	".html":        "text/html; charset=utf-8",
+	".htm":         "text/html; charset=utf-8",
+	".js":          "application/javascript",
+	".mjs":         "application/javascript",
+	".css":         "text/css",
+	".wasm":        "application/wasm",
+	".json":        "application/json",
+	".webmanifest": "application/manifest+json",
+	".dat":         "application/octet-stream",
+	".png":         "image/png",
+	".jpg":         "image/jpeg",
+	".jpeg":        "image/jpeg",
+	".gif":         "image/gif",
+	".svg":         "image/svg+xml",
+	".ico":         "image/x-icon",
+	".woff":        "font/woff",
+	".woff2":       "font/woff2",
+	".ttf":         "font/ttf",
+	".map":         "application/json",
+	".txt":         "text/plain; charset=utf-8",
 }
 
 func contentTypeFor(name string) string {
@@ -49,12 +50,19 @@ func serveEmbedded(w http.ResponseWriter, r *http.Request, fsys fs.FS, root, pre
 		http.NotFound(w, r)
 		return
 	}
-	data, err := fs.ReadFile(fsys, root+"/"+rel)
+	serveEmbeddedFile(w, r, fsys, root, rel)
+}
+
+// serveEmbeddedFile serves one named file out of an embedded tree; the root
+// /favicon.ico and /apple-touch-icon.png routes (conventional locations that
+// clients fetch without parsing HTML) go through here with a fixed name.
+func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, root, name string) {
+	data, err := fs.ReadFile(fsys, root+"/"+name)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", contentTypeFor(rel))
+	w.Header().Set("Content-Type", contentTypeFor(name))
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	_, _ = w.Write(data)

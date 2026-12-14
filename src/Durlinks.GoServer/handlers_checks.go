@@ -18,21 +18,27 @@ type CheckRowDto struct {
 	LibraryName *string `json:"libraryName"`
 	Status      string  `json:"status"`
 	StatusLabel string  `json:"statusLabel"`
-	HTTP        int     `json:"http"`
-	Error       string  `json:"error"`
-	LatencyMs   int     `json:"latencyMs"`
-	CheckedAt   *string `json:"checkedAt"`
-	Ai          string  `json:"ai"`
-	AiAt        *string `json:"aiAt"`
+	// Source is which probe produced the current status ('server' /
+	// 'browser', '' when never checked). Admin-only, like HTTP / error.
+	Source    string  `json:"source"`
+	HTTP      int     `json:"http"`
+	Error     string  `json:"error"`
+	LatencyMs int     `json:"latencyMs"`
+	CheckedAt *string `json:"checkedAt"`
+	Ai        string  `json:"ai"`
+	AiAt      *string `json:"aiAt"`
 }
 
 type CheckGroup struct {
-	LibraryID   *int          `json:"libraryId"`
-	LibraryName string        `json:"libraryName"`
-	Total       int           `json:"total"`
-	OK          int           `json:"ok"`
-	Failed      int           `json:"failed"`
-	Unchecked   int           `json:"unchecked"`
+	LibraryID   *int   `json:"libraryId"`
+	LibraryName string `json:"libraryName"`
+	Total       int    `json:"total"`
+	OK          int    `json:"ok"`
+	Failed      int    `json:"failed"`
+	Unchecked   int    `json:"unchecked"`
+	// P3-14: unsupported rows are counted explicitly (like checkCounts does),
+	// so OK + Failed + Unchecked + Unsupported always equals Total.
+	Unsupported int           `json:"unsupported"`
 	Items       []CheckRowDto `json:"items"`
 }
 
@@ -46,30 +52,36 @@ type CheckPage struct {
 	Counts   map[string]int `json:"counts"`
 }
 
-// handleListChecks GET /api/admin/checks?status=&q=&page=&size=
+// handleListChecks GET /api/admin/checks?status=&q=&page=&pageSize=
 // status: "" (all) | unchecked | failed | one of the concrete statuses.
 func (a *App) handleListChecks(w http.ResponseWriter, r *http.Request) {
 	page := queryInt(r, "page", 1)
 	if page < 1 {
 		page = 1
 	}
-	size := queryInt(r, "size", 50)
-	if size <= 0 || size > 200 {
-		size = 50
+	// Canonical name is pageSize (like the link lists); size stays as a
+	// fallback alias for cached pages. Over the 1000 cap it clamps to 1000
+	// instead of silently resetting to 50.
+	size := queryInt(r, "pageSize", 0)
+	if size == 0 {
+		size = queryInt(r, "size", 50)
 	}
+	size = clamp(size, 1, adminMaxPageSize)
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
 	q := strings.TrimSpace(queryString(r, "q"))
 	libraryID := queryInt(r, "libraryId", 0)
 	grouped := r.URL.Query().Get("grouped") == "1" && libraryID <= 0
 
-	where := `l."IsDeleted" = ` + a.db.False()
+	// M1 (global logic 2026-12-10): the check list never shows pending
+	// submissions — they are not probed, so they have no check state.
+	where := `l."IsDeleted" = ` + a.db.False() + ` AND l."SubmissionState" <> 1 AND ` + a.db.siteVisibleLinkCond("l")
 	args := []any{}
 	switch status {
 	case "":
 	case "unchecked":
 		where += ` AND l."CheckStatus" = ''`
 	case "failed":
-		where += ` AND l."CheckStatus" IN ('broken','blocked','warn','unreachable','timeout')`
+		where += ` AND ` + checkFailedSQL(`l."CheckStatus"`)
 	case "ok", checkBroken, checkBlocked, checkWarn, checkUnreachable, checkTimeout, checkUnsupported:
 		where += ` AND l."CheckStatus" = ?`
 		args = append(args, status)
@@ -78,8 +90,8 @@ func (a *App) handleListChecks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if q != "" {
-		where += ` AND (l."Title" LIKE ? OR l."Url" LIKE ?)`
-		like := "%" + q + "%"
+		where += ` AND (l."Title" LIKE ? ESCAPE '\' OR l."Url" LIKE ? ESCAPE '\')`
+		like := "%" + escapeLike(q) + "%"
 		args = append(args, like, like)
 	}
 	if libraryID > 0 {
@@ -107,7 +119,7 @@ func (a *App) handleListChecks(w http.ResponseWriter, r *http.Request) {
 	}
 	offset := (page - 1) * size
 	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT l."Id", l."Title", l."Url", l."LinkType", lib."Id", lib."Name",
-		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckAi", l."CheckAiAt"
+		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckAi", l."CheckAiAt", l."CheckSource"
 		FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"
 		WHERE `+where+` ORDER BY lib."SortOrder", lib."Id", l."SortOrder", l."Id" LIMIT ? OFFSET ?`), append(args, size, offset)...)
 	if err != nil {
@@ -126,7 +138,7 @@ func (a *App) handleListChecks(w http.ResponseWriter, r *http.Request) {
 			httpCode, latency int
 		)
 		if err := rows.Scan(&it.ID, &it.Title, &it.URL, &it.LinkType, &libID, &libName,
-			&it.Status, &httpCode, &it.Error, &latency, &checkedAt, &it.Ai, &aiAt); err != nil {
+			&it.Status, &httpCode, &it.Error, &latency, &checkedAt, &it.Ai, &aiAt, &it.Source); err != nil {
 			writeInternalErr(w, err)
 			return
 		}
@@ -160,16 +172,25 @@ func (a *App) handleListChecks(w http.ResponseWriter, r *http.Request) {
 // checkGrouped builds the default task-center overview: every publishing library
 // gets one section, with aggregate counters and a small preview. The full rows stay
 // page-sized; expanding a library reuses the normal paginated list.
+//
+// N+1 note (P3-14): this runs 1 aggregate query + 1 preview query per
+// library (LIMIT 20 each). Merging the previews into one query would need a
+// per-group LIMIT — either a window function (ROW_NUMBER() OVER (PARTITION
+// BY ...), portable across SQLite/PostgreSQL but a bigger rewrite of the
+// ordering) or loading the whole table and slicing in Go (unbounded
+// memory). Libraries number in the tens at most, so the per-library
+// queries stay cheap; revisit if library counts grow into the hundreds.
 func (a *App) checkGrouped(where string, args []any, preview int) ([]CheckGroup, error) {
 	if preview <= 0 || preview > 50 {
 		preview = 20
 	}
-	const failedSQL = `l."CheckStatus" IN ('broken','blocked','warn','unreachable','timeout')`
+	failedSQL := checkFailedSQL(`l."CheckStatus"`)
 	query := `SELECT COALESCE(l."LibraryId",0), COALESCE(lib."Name",''),
 		COUNT(*),
 		COALESCE(SUM(CASE WHEN l."CheckStatus" = 'ok' THEN 1 ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN ` + failedSQL + ` THEN 1 ELSE 0 END),0),
-		COALESCE(SUM(CASE WHEN l."CheckStatus" = '' THEN 1 ELSE 0 END),0)
+		COALESCE(SUM(CASE WHEN l."CheckStatus" = '' THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN l."CheckStatus" = 'unsupported' THEN 1 ELSE 0 END),0)
 		FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"
 		WHERE ` + where + `
 		GROUP BY l."LibraryId", lib."Name", lib."SortOrder", lib."Id"
@@ -184,7 +205,7 @@ func (a *App) checkGrouped(where string, args []any, preview int) ([]CheckGroup,
 			libKey int
 			group  CheckGroup
 		)
-		if err := rows.Scan(&libKey, &group.LibraryName, &group.Total, &group.OK, &group.Failed, &group.Unchecked); err != nil {
+		if err := rows.Scan(&libKey, &group.LibraryName, &group.Total, &group.OK, &group.Failed, &group.Unchecked, &group.Unsupported); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -224,10 +245,10 @@ func (a *App) checkGroupItems(where string, args []any, libraryID *int, limit in
 		groupWhere += ` AND l."LibraryId" IS NULL`
 	}
 	query := `SELECT l."Id", l."Title", l."Url", l."LinkType", lib."Id", lib."Name",
-		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckAi", l."CheckAiAt"
+		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckAi", l."CheckAiAt", l."CheckSource"
 		FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"
 		WHERE ` + groupWhere + `
-		ORDER BY CASE WHEN l."CheckStatus" IN ('broken','blocked','warn','unreachable','timeout') THEN 0
+		ORDER BY CASE WHEN ` + checkFailedSQL(`l."CheckStatus"`) + ` THEN 0
 			WHEN l."CheckStatus" = '' THEN 1 ELSE 2 END,
 			CASE WHEN l."CheckedAt" IS NULL THEN 1 ELSE 0 END,
 			l."CheckedAt" DESC, l."SortOrder", l."Id" LIMIT ?`
@@ -247,7 +268,7 @@ func (a *App) checkGroupItems(where string, args []any, libraryID *int, limit in
 			httpCode, latency int
 		)
 		if err := rows.Scan(&it.ID, &it.Title, &it.URL, &it.LinkType, &libID, &libName,
-			&it.Status, &httpCode, &it.Error, &latency, &checkedAt, &it.Ai, &aiAt); err != nil {
+			&it.Status, &httpCode, &it.Error, &latency, &checkedAt, &it.Ai, &aiAt, &it.Source); err != nil {
 			return nil, err
 		}
 		it.LibraryID = nullableInt(libID)
@@ -291,6 +312,9 @@ func groupCheckRows(items []CheckRowDto) []CheckGroup {
 		case "":
 			groups[last].Unchecked++
 		case checkUnsupported:
+			// P3-14: counted explicitly, like checkCounts does — leaving
+			// this case empty made OK + Failed + Unchecked < Total.
+			groups[last].Unsupported++
 		default:
 			groups[last].Failed++
 		}
@@ -299,17 +323,19 @@ func groupCheckRows(items []CheckRowDto) []CheckGroup {
 	return groups
 }
 
-// checkCounts powers the summary chips: total / ok / failed / unchecked.
+// checkCounts powers the summary chips: total / ok / failed / unchecked,
+// plus the grey-link count behind the 重检灰链 button.
 func (a *App) checkCounts() (map[string]int, error) {
 	out := map[string]int{}
-	var total, ok, failed, unchecked, unsupported int
+	var total, ok, failed, unchecked, unsupported, autohidden int
 	err := a.db.sql.QueryRow(`
 		SELECT COUNT(*),
-			COALESCE(SUM(CASE WHEN "CheckStatus" = 'ok' THEN 1 ELSE 0 END),0),
-			COALESCE(SUM(CASE WHEN "CheckStatus" IN ('broken','blocked','warn','unreachable','timeout') THEN 1 ELSE 0 END),0),
-			COALESCE(SUM(CASE WHEN "CheckStatus" = '' THEN 1 ELSE 0 END),0),
-			COALESCE(SUM(CASE WHEN "CheckStatus" = 'unsupported' THEN 1 ELSE 0 END),0)
-		FROM "Links" WHERE "IsDeleted" = `+a.db.False()).Scan(&total, &ok, &failed, &unchecked, &unsupported)
+			COALESCE(SUM(CASE WHEN l."CheckStatus" = 'ok' THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN `+checkFailedSQL(`l."CheckStatus"`)+` THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN l."CheckStatus" = '' THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN l."CheckStatus" = 'unsupported' THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN l."AutoHiddenAt" IS NOT NULL AND l."SubmissionState" <> 1 THEN 1 ELSE 0 END),0)
+		FROM "Links" l WHERE l."IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond("l")).Scan(&total, &ok, &failed, &unchecked, &unsupported, &autohidden)
 	if err != nil {
 		return nil, err
 	}
@@ -318,59 +344,175 @@ func (a *App) checkCounts() (map[string]int, error) {
 	out["failed"] = failed
 	out["unchecked"] = unchecked
 	out["unsupported"] = unsupported
+	out["autohidden"] = autohidden
 	return out, nil
 }
 
 type checkRunRequest struct {
-	IDs   []int  `json:"ids"`
-	Scope string `json:"scope"` // selected | all | failed
+	IDs    []int  `json:"ids"`
+	Scope  string `json:"scope"`  // selected | all | failed | autohidden
+	Source string `json:"source"` // server (default) | browser
 }
 
 // handleRunChecks POST /api/admin/checks/run
-// Starts a background run; the page polls /checks/status for progress.
+// Submits a detection task to the queue (check_tasks.go) and returns at once
+// with the task id and queue position. Re-submitting the same scope+source
+// while a task is active returns that existing task (deduplicated=true)
+// instead of creating an overlapping run. The page polls /checks/status for
+// progress.
 func (a *App) handleRunChecks(w http.ResponseWriter, r *http.Request) {
 	var req checkRunRequest
 	if err := decodeJSON(r, &req, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	scope := req.Scope
-	switch scope {
-	case "selected", "failed":
-	case "all", "":
-		scope = "all"
-	default:
-		writeErr(w, http.StatusBadRequest, "未知的检测范围")
-		return
-	}
-	targets, err := a.checkCandidates(req.IDs, scope, checkMaxPerRun)
+	task, err := a.submitCheckTask(req.Scope, req.Source, checkTaskOriginManual, req.IDs, false)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		// Validation rejections are the caller's to fix (400, message
+		// shown); DB/internal failures are 500 with no detail leaked.
+		if isCheckSubmitValidationErr(err) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+		} else {
+			writeInternalErr(w, err)
+		}
 		return
 	}
-	if len(targets) == 0 {
-		writeErr(w, http.StatusBadRequest, "没有需要检测的链接")
-		return
-	}
-	if !a.startCheckRun(targets, scope) {
-		writeErr(w, http.StatusConflict, "已有检测任务在运行，请稍候")
-		return
-	}
-	writeOK(w, globalCheckJob.snapshot())
+	a.ensureCheckQueueWorker()
+	a.wakeCheckQueue()
+	// Logic A L6: the submit response never consumes TargetIDs; brief DTO.
+	writeOK(w, a.checkTaskDto(task, false))
 }
 
 // handleCheckStatus GET /api/admin/checks/status
+// Compatibility choice (a): still returns the currently running task's
+// progress in the old CheckJobStatus shape, so the old polling page
+// (pollCheckStatus / pollStandaloneCheck, which read running/total/done/ok/
+// failed/startedAt/finishedAt/message) keeps working unchanged. Two extras
+// ride along: taskId (the task behind the numbers, 0 for legacy in-memory
+// runs) and queue (active queued/running/paused tasks, oldest first).
+// When nothing is running, the most recently finished task is returned with
+// running=false, so the page still sees the final message.
 func (a *App) handleCheckStatus(w http.ResponseWriter, r *http.Request) {
-	writeOK(w, globalCheckJob.snapshot())
+	queue := a.listActiveCheckTaskDtos()
+	var task *CheckTask
+	for _, t := range queue {
+		if t.Status == checkTaskRunning {
+			task = t
+			break
+		}
+	}
+	if task == nil {
+		task, _ = a.loadLatestFinishedCheckTask()
+	}
+	if task == nil {
+		snap := globalCheckJob.snapshot()
+		writeOK(w, a.checkStatusResponse(snap, 0, queue))
+		return
+	}
+	snap := CheckJobStatus{
+		Running:     task.Status == checkTaskRunning,
+		Scope:       task.Scope,
+		Total:       task.Total,
+		Done:        task.Done,
+		Ok:          task.Ok,
+		Failed:      task.Failed,
+		Unsupported: task.Unsupported,
+		Message:     task.Message,
+		StartedAt:   checkTaskTimePtr(task.StartedAt),
+		FinishedAt:  checkTaskTimePtr(task.FinishedAt),
+	}
+	writeOK(w, a.checkStatusResponse(snap, task.ID, queue))
+}
+
+func (a *App) checkStatusResponse(snap CheckJobStatus, taskID int, queue []*CheckTask) map[string]any {
+	// B P3-6 (N+1): checkTaskDto runs one COUNT per active task for
+	// queuePosition. Not eliminated here on purpose: the COUNT lives
+	// inside checkTaskDto (check_tasks.go), so precomputing positions in
+	// this handler could not suppress it — it would only add a query on
+	// top. The queue here holds active tasks only (typically 0–3), so
+	// the cost is a few COUNTs per 1.5s poll; revisit if active-task
+	// counts grow.
+	items := make([]CheckTaskDto, 0, len(queue))
+	for _, t := range queue {
+		items = append(items, a.checkTaskDto(t, false))
+	}
+	return map[string]any{
+		"running": snap.Running, "scope": snap.Scope, "total": snap.Total,
+		"done": snap.Done, "ok": snap.Ok, "failed": snap.Failed,
+		"unsupported": snap.Unsupported, "message": snap.Message,
+		"startedAt": snap.StartedAt, "finishedAt": snap.FinishedAt,
+		"cancelRequested": snap.CancelRequested,
+		"taskId":          taskID, "queue": items,
+	}
+}
+
+// listActiveCheckTaskDtos returns queued/running/paused tasks, oldest first
+// (submission order = queue order). Ids are collected first and the rows
+// closed before loading each task: the SQLite pool has a single connection,
+// so querying inside the rows loop would deadlock (the outer rows hold the
+// only connection while the inner query waits for it).
+func (a *App) listActiveCheckTaskDtos() []*CheckTask {
+	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id" FROM "CheckTasks"
+		WHERE "Status" IN ('queued','running','paused') ORDER BY "Id" ASC`))
+	if err != nil {
+		return nil
+	}
+	var ids []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil
+	}
+	var out []*CheckTask
+	for _, id := range ids {
+		if t, err := a.loadCheckTask(id); err == nil {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// loadLatestFinishedCheckTask returns the most recently finished task
+// (done/stopped/cancelled/failed), or nil when no task exists yet.
+func (a *App) loadLatestFinishedCheckTask() (*CheckTask, error) {
+	var id int
+	err := a.db.sql.QueryRow(`SELECT "Id" FROM "CheckTasks"
+		WHERE "Status" IN ('done','stopped','cancelled','failed')
+		ORDER BY "FinishedAt" DESC, "Id" DESC LIMIT 1`).Scan(&id)
+	if err != nil {
+		return nil, err
+	}
+	return a.loadCheckTask(id)
 }
 
 // handleCancelChecks POST /api/admin/checks/cancel
+// Legacy alias for stopping the currently running task (the old page's
+// 取消 button). There is no task id in the request, so it stops whichever
+// task is running; use POST /checks/tasks/{id}/stop for a specific task.
+// Stopping keeps already-checked results, exactly like the old cancel did
+// (the old run ended as "已取消：已检测 N 条…").
 func (a *App) handleCancelChecks(w http.ResponseWriter, r *http.Request) {
-	if !globalCheckJob.requestCancel() {
+	var running *CheckTask
+	for _, t := range a.listActiveCheckTaskDtos() {
+		if t.Status == checkTaskRunning {
+			running = t
+			break
+		}
+	}
+	if running == nil {
 		writeErr(w, http.StatusBadRequest, "没有正在运行的检测任务")
 		return
 	}
-	writeOK(w, map[string]any{"cancelling": true})
+	if _, err := a.stopCheckTask(running.ID); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"cancelling": true, "taskId": running.ID})
 }
 
 // handleAnalyzeChecks POST /api/admin/checks/analyze {ids:[...]}
@@ -394,8 +536,70 @@ func (a *App) handleAnalyzeChecks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ids := req.IDs
-	if len(ids) == 0 {
-		targets, err := a.checkCandidates(nil, "failed", checkAIItemsPerRun)
+	skippedSiteHidden := 0
+	if len(ids) > 0 {
+		if len(ids) > 1000 {
+			writeErr(w, http.StatusBadRequest, "单次最多选择 1000 条链接进行 AI 分析")
+			return
+		}
+		// Dedupe (keep order), then one IN query classifies the rows:
+		// manual analysis is a new processing action, so site-hidden rows
+		// are stripped before the per-run cap; nonexistent/deleted ids are
+		// dropped silently and never counted as site-hidden skips.
+		seen := map[int]bool{}
+		uniq := ids[:0]
+		for _, id := range ids {
+			if id > 0 && !seen[id] {
+				seen[id] = true
+				uniq = append(uniq, id)
+			}
+		}
+		ids = uniq
+		if len(ids) > 0 {
+			visible := map[int]bool{}
+			rows, err := a.db.sql.Query(a.db.Rebind(`SELECT l."Id", `+a.db.siteVisibleLinkCond("l")+` FROM "Links" l WHERE l."IsDeleted" = `+a.db.False()+` AND l."Id" IN (`+placeholders(len(ids))+`)`), intsToArgs(ids)...)
+			if err != nil {
+				writeInternalErr(w, err)
+				return
+			}
+			for rows.Next() {
+				var id int
+				var vis any
+				if err := rows.Scan(&id, &vis); err != nil {
+					rows.Close()
+					writeInternalErr(w, err)
+					return
+				}
+				visible[id] = scanBool(vis)
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				writeInternalErr(w, err)
+				return
+			}
+			rows.Close()
+			kept := ids[:0]
+			for _, id := range ids {
+				vis, exists := visible[id]
+				if !exists {
+					continue
+				}
+				if !vis {
+					skippedSiteHidden++
+					continue
+				}
+				kept = append(kept, id)
+			}
+			ids = kept
+		}
+	}
+	if len(ids) == 0 && len(req.IDs) == 0 {
+		excluded, err := a.db.siteHiddenLibraryIDs()
+		if err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		targets, err := a.checkCandidates(nil, "failed", checkAIItemsPerRun, excluded)
 		if err != nil {
 			writeInternalErr(w, err)
 			return
@@ -408,7 +612,11 @@ func (a *App) handleAnalyzeChecks(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "没有需要分析的异常链接")
 		return
 	}
+	// Over the per-run cap the tail is dropped, never silently: report how
+	// many were skipped so the caller can run another round for the rest.
+	skipped := 0
 	if len(ids) > checkAIItemsPerRun {
+		skipped = len(ids) - checkAIItemsPerRun
 		ids = ids[:checkAIItemsPerRun]
 	}
 
@@ -430,10 +638,16 @@ func (a *App) handleAnalyzeChecks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg := "AI 已分析 " + itoa(analyzed) + " 条"
+	if skippedSiteHidden > 0 {
+		msg += "，全站隐藏库跳过 " + itoa(skippedSiteHidden) + " 条"
+	}
 	if failed > 0 {
 		msg += "，失败 " + itoa(failed) + " 条"
 	}
-	writeOK(w, map[string]any{"analyzed": analyzed, "failed": failed, "message": msg})
+	if skipped > 0 {
+		msg += "，另有 " + itoa(skipped) + " 条本次未分析（每轮最多 " + itoa(checkAIItemsPerRun) + " 条）"
+	}
+	writeOK(w, map[string]any{"analyzed": analyzed, "failed": failed, "skipped": skipped, "skippedSiteHidden": skippedSiteHidden, "message": msg})
 }
 
 // handleGetCheckSettings GET /api/admin/checks/settings

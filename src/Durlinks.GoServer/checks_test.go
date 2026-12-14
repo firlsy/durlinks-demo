@@ -34,7 +34,7 @@ func TestClassifyCheckStatus(t *testing.T) {
 		{408, checkTimeout},
 		{429, checkWarn},
 		{500, checkWarn},
-		{503, checkWarn},
+		{503, checkBlocked}, // 503 defaults to blocked; checkOneLink downgrades to warn when the body has no challenge markers (2C)
 		{504, checkTimeout},
 	}
 	for _, c := range cases {
@@ -107,7 +107,7 @@ func TestCheckCandidates(t *testing.T) {
 	oldID := testLink(t, a, "old-ok", "https://example.com/old", checkOK, &old)
 	newID := testLink(t, a, "never", "https://example.com/new", "", nil)
 
-	failed, err := a.checkCandidates(nil, "failed", 100)
+	failed, err := a.checkCandidates(nil, "failed", 100, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestCheckCandidates(t *testing.T) {
 		t.Fatalf("failed candidates = %+v, want only #%d", failed, badID)
 	}
 
-	all, err := a.checkCandidates(nil, "all", 100)
+	all, err := a.checkCandidates(nil, "all", 100, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,15 +129,55 @@ func TestCheckCandidates(t *testing.T) {
 		t.Errorf("second candidate = #%d, want the oldest checked #%d", all[1].ID, oldID)
 	}
 
-	sel, err := a.checkCandidates([]int{okID, oldID}, "selected", 100)
+	sel, err := a.checkCandidates([]int{okID, oldID}, "selected", 100, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(sel) != 2 {
 		t.Fatalf("selected candidates = %d, want 2", len(sel))
 	}
-	if _, err := a.checkCandidates(nil, "selected", 100); err == nil {
+	if _, err := a.checkCandidates(nil, "selected", 100, nil); err == nil {
 		t.Error("selected scope with no ids should fail")
+	}
+}
+
+// M1 (global logic 2026-12-10): pending submissions are never probed — a
+// pending row must not appear in any check scope, not even when explicitly
+// selected, so it cannot accumulate probe state before approval.
+func TestCheckCandidatesExcludePending(t *testing.T) {
+	a := newTestApp(t)
+	now := time.Now()
+	okID := testLink(t, a, "ok", "https://example.com/ok", checkOK, &now)
+	// A pending submission with a failed probe state (as if probed before).
+	res, err := a.db.sql.Exec(a.db.Rebind(`INSERT INTO "Links"
+		("SortOrder","LinkType","GroupName","Title","Url","CreatedAt","ImportSource","IsHidden","IsDeleted","SubmissionState","PendingTags","CheckStatus","CheckFailStreak")
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`),
+		1, "普通网址", "未分类", "pending", "https://example.com/pending", isoTime(now), int(ImportManual),
+		a.db.BoolValue(true), a.db.BoolValue(false), SubmissionPending, "", checkBroken, 3)
+	if err != nil {
+		t.Fatalf("插入待审核链接失败: %v", err)
+	}
+	pendingID, _ := res.LastInsertId()
+
+	for _, scope := range []string{"all", "failed", "selected"} {
+		ids := []int{okID, int(pendingID)}
+		if scope != "selected" {
+			ids = nil
+		}
+		got, err := a.checkCandidates(ids, scope, 100, nil)
+		if err != nil {
+			t.Fatalf("%s 候选查询失败: %v", scope, err)
+		}
+		for _, c := range got {
+			if c.ID == int(pendingID) {
+				t.Errorf("%s 候选集不应包含待审核行 #%d", scope, pendingID)
+			}
+		}
+	}
+	if all, err := a.checkCandidates(nil, "all", 100, nil); err != nil {
+		t.Fatal(err)
+	} else if len(all) != 1 || all[0].ID != okID {
+		t.Fatalf("all 候选集 = %+v, want 只有 #%d", all, okID)
 	}
 }
 
@@ -174,7 +214,7 @@ func TestCheckRunWritesStatus(t *testing.T) {
 	slowID := testLink(t, a, "slow", "https://example.com/slow", "", nil)
 	magnetID := testLink(t, a, "magnet", "magnet:?xt=urn:btih:abc", "", nil)
 
-	targets, err := a.checkCandidates(nil, "all", 100)
+	targets, err := a.checkCandidates(nil, "all", 100, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +478,7 @@ func TestCheckOneLinkHeadFallbackAndRedirect(t *testing.T) {
 	if res.Status != checkOK || headFallback != 1 || getFallback != 1 {
 		t.Fatalf("HEAD fallback = %+v, HEAD %d, GET %d", res, headFallback, getFallback)
 	}
-	if headRange != "" || getRange != "bytes=0-2047" {
+	if headRange != "" || getRange != "bytes=0-8191" {
 		t.Errorf("Range headers: HEAD=%q GET=%q", headRange, getRange)
 	}
 
@@ -505,7 +545,7 @@ func TestGroupCheckRows(t *testing.T) {
 	oneName, twoName := "开发工具", "资源影音"
 	items := []CheckRowDto{
 		{ID: 1, LibraryID: &one, LibraryName: &oneName},
-		{ID: 2, LibraryID: &one, LibraryName: &oneName},
+		{ID: 2, LibraryID: &one, LibraryName: &oneName, Status: checkUnsupported},
 		{ID: 3, LibraryID: &two, LibraryName: &twoName},
 		{ID: 4},
 	}
@@ -515,6 +555,14 @@ func TestGroupCheckRows(t *testing.T) {
 	}
 	if groups[0].LibraryName != "开发工具" || groups[1].LibraryName != "资源影音" || groups[2].LibraryName != "未分配发布库" {
 		t.Errorf("group names = %+v", groups)
+	}
+	// P3-14: unsupported rows are counted in their own bucket, so the
+	// per-group buckets always add up to Total.
+	if groups[0].Unsupported != 1 || groups[0].Total != 2 {
+		t.Errorf("unsupported group = %+v, want total=2 unsupported=1", groups[0])
+	}
+	if groups[0].OK+groups[0].Failed+groups[0].Unchecked+groups[0].Unsupported != groups[0].Total {
+		t.Errorf("group buckets do not add up to total: %+v", groups[0])
 	}
 }
 
@@ -558,8 +606,9 @@ func TestCheckListGroupedOverview(t *testing.T) {
 	}
 	failedID := testLink(t, a, "failed", "https://example.com/failed", checkUnreachable, nil)
 	uncheckedID := testLink(t, a, "unchecked", "https://example.com/unchecked", "", nil)
+	unsupportedID := testLink(t, a, "unsupported", "magnet:?xt=urn:btih:abc", checkUnsupported, nil)
 	testLink(t, a, "orphan", "https://example.com/orphan", "", nil)
-	for _, id := range []int{failedID, uncheckedID} {
+	for _, id := range []int{failedID, uncheckedID, unsupportedID} {
 		if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Links" SET "LibraryId" = ? WHERE "Id" = ?`), libID, id); err != nil {
 			t.Fatal(err)
 		}
@@ -571,7 +620,7 @@ func TestCheckListGroupedOverview(t *testing.T) {
 	}
 	var page CheckPage
 	mustUnmarshal(t, rec.Body.Bytes(), &page)
-	if !page.Grouped || page.Total != 3 || len(page.Groups) != 2 {
+	if !page.Grouped || page.Total != 4 || len(page.Groups) != 2 {
 		t.Fatalf("grouped page = %+v", page)
 	}
 	byName := map[string]CheckGroup{}
@@ -579,8 +628,12 @@ func TestCheckListGroupedOverview(t *testing.T) {
 		byName[group.LibraryName] = group
 	}
 	libGroup := byName[libName]
-	if libGroup.Total != 2 || libGroup.Failed != 1 || libGroup.Unchecked != 1 || len(libGroup.Items) != 2 {
+	// P3-14: unsupported is its own bucket; the buckets add up to Total.
+	if libGroup.Total != 3 || libGroup.Failed != 1 || libGroup.Unchecked != 1 || libGroup.Unsupported != 1 || len(libGroup.Items) != 3 {
 		t.Errorf("library group = %+v", libGroup)
+	}
+	if libGroup.OK+libGroup.Failed+libGroup.Unchecked+libGroup.Unsupported != libGroup.Total {
+		t.Errorf("library group buckets do not add up to total: %+v", libGroup)
 	}
 	if len(libGroup.Items) > 0 && libGroup.Items[0].Status != checkUnreachable {
 		t.Errorf("failed row must be previewed first, got %+v", libGroup.Items[0])
@@ -617,7 +670,7 @@ func TestPublishLinkRowsHaveCheckAction(t *testing.T) {
 	err := adminTemplate.ExecuteTemplate(&out, "linkRows", linkRowsOf([]LinkDto{{
 		ID: 42, Title: "示例", URL: "https://example.com",
 		CheckStatus: checkUnreachable, CheckStatusLabel: "无法访问", CheckError: "域名解析失败",
-	}}, true))
+	}}, true, true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -637,7 +690,7 @@ func TestGroupedLinkRowsOmitCheckColumn(t *testing.T) {
 	err := adminTemplate.ExecuteTemplate(&out, "linkRows", linkRowsOf([]LinkDto{{
 		ID: 7, Title: "分组页", URL: "https://example.com",
 		CheckStatus: checkBroken, CheckStatusLabel: "失效",
-	}}, false))
+	}}, false, false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -660,18 +713,20 @@ func TestGroupedLinkRowsOmitCheckColumn(t *testing.T) {
 func TestLinkTableColumnParity(t *testing.T) {
 	row := []LinkDto{{ID: 1, Title: "t", URL: "https://example.com", CheckStatusLabel: "未检测"}}
 	for _, tc := range []struct {
-		name      string
-		withCheck bool
-		columns   int
+		name       string
+		withCheck  bool
+		withSelect bool
+		columns    int
 	}{
-		{"发布库", true, 11},
-		{"分组页", false, 10},
+		{"发布库", true, true, 12},
+		{"分组页", false, false, 10},
+		{"精选", true, false, 11},
 	} {
 		var head, body bytes.Buffer
-		if err := adminTemplate.ExecuteTemplate(&head, "linksTableHead", linkRowsOf(row, tc.withCheck)); err != nil {
+		if err := adminTemplate.ExecuteTemplate(&head, "linksTableHead", linkRowsOf(row, tc.withCheck, tc.withSelect)); err != nil {
 			t.Fatalf("%s 表头渲染失败：%v", tc.name, err)
 		}
-		if err := adminTemplate.ExecuteTemplate(&body, "linkRows", linkRowsOf(row, tc.withCheck)); err != nil {
+		if err := adminTemplate.ExecuteTemplate(&body, "linkRows", linkRowsOf(row, tc.withCheck, tc.withSelect)); err != nil {
 			t.Fatalf("%s 行渲染失败：%v", tc.name, err)
 		}
 		// "<thead" 也以 "<th" 开头，所以分开数带属性与不带属性的单元格
@@ -683,15 +738,16 @@ func TestLinkTableColumnParity(t *testing.T) {
 	}
 }
 
-// 失效链接整行浅灰底：只给「打不开」的行加 row-dead，受限 / 未检测不涂灰，避免把
-// 只是没检测过、或浏览器里其实能打开的行误标成坏链。
+// 失效链接整行浅灰底：5 状态（broken / blocked / warn / unreachable /
+// timeout）都算失效，都标灰底；未检测 / 有效 / 不支持不涂灰。L2 用户定夺：
+// blocked 算失败，口径与 dlinks「已失效」筛选、前台灰化一致，不再例外。
 func TestCheckFailedDrivesDeadRow(t *testing.T) {
-	for _, s := range []string{checkBroken, checkWarn, checkUnreachable, checkTimeout} {
+	for _, s := range []string{checkBroken, checkBlocked, checkWarn, checkUnreachable, checkTimeout} {
 		if !checkFailed(s) {
 			t.Fatalf("%s 应算失效，需要标灰底", s)
 		}
 	}
-	for _, s := range []string{"", checkOK, checkBlocked, checkUnsupported} {
+	for _, s := range []string{"", checkOK, checkUnsupported} {
 		if checkFailed(s) {
 			t.Fatalf("%q 不应标灰底", s)
 		}
@@ -702,7 +758,7 @@ func TestCheckFailedDrivesDeadRow(t *testing.T) {
 		{ID: 1, Title: "坏链", URL: "https://dead.example.com", IconURL: "https://dead.example.com/favicon.ico",
 			CheckStatus: checkBroken, CheckStatusLabel: "失效"},
 		{ID: 2, Title: "好链", URL: "https://ok.example.com", CheckStatus: checkOK, CheckStatusLabel: "有效"},
-	}, true))
+	}, true, true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -722,5 +778,78 @@ func TestCheckFailedDrivesDeadRow(t *testing.T) {
 		if !strings.Contains(html, action) {
 			t.Fatalf("加灰底不能影响原有行内操作，缺少 %s：%s", action, html)
 		}
+	}
+}
+
+// Detection search must treat % and _ literally (P2-3): the submission search
+// already escaped them, the check search did not.
+func TestCheckSearchEscapesLikeWildcards(t *testing.T) {
+	a := newTestApp(t)
+	testLink(t, a, "100% 折扣", "https://example.com/pct", "", nil)
+	testLink(t, a, "100x 折扣", "https://example.com/x", "", nil)
+	testLink(t, a, "a_b", "https://example.com/under", "", nil)
+	testLink(t, a, "axb", "https://example.com/axbx", "", nil)
+
+	list := func(q string) CheckPage {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/admin/checks?q="+url.QueryEscape(q)+"&grouped=0", nil)
+		rec := httptest.NewRecorder()
+		a.handleListChecks(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("q=%q list status = %d: %s", q, rec.Code, rec.Body.String())
+		}
+		var page CheckPage
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	if p := list("100%"); p.Total != 1 || len(p.Items) != 1 || p.Items[0].Title != "100% 折扣" {
+		t.Errorf("搜 100%% 应只命中含 100%% 的行，实际 total=%d items=%+v", p.Total, p.Items)
+	}
+	if p := list("_"); p.Total != 1 || len(p.Items) != 1 || p.Items[0].Title != "a_b" {
+		t.Errorf("搜 _ 应只命中含 _ 的行，实际 total=%d items=%+v", p.Total, p.Items)
+	}
+	if p := list("100"); p.Total != 2 {
+		t.Errorf("搜 100 应命中 2 行，实际 total=%d", p.Total)
+	}
+}
+
+// AI analysis caps at 20 rows per run; the overflow must be reported, not
+// silently dropped (L1).
+func TestAnalyzeChecksReportsSkipped(t *testing.T) {
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"cause\":\"下载页已改版，旧直链失效\",\"advice\":\"到官网重新获取下载地址并更新链接\"}"}}]}`))
+	}))
+	defer llm.Close()
+
+	a := newTestApp(t)
+	insertTestLlmConfig(t, a, llm.URL, "k")
+	ids := make([]int, 0, 21)
+	for i := 0; i < 21; i++ {
+		ids = append(ids, testLink(t, a, "gone-"+itoa(i), "https://example.com/gone-"+itoa(i), checkBroken, nil))
+	}
+	if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Links" SET "CheckHttp" = 404, "CheckError" = 'HTTP 404 Not Found'`)); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{"ids": ids})
+	req := httptestNewJSON(t, http.MethodPost, "/api/admin/checks/analyze", string(body))
+	rec := httptestRecord(a.handleAnalyzeChecks, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("analyze status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Analyzed int    `json:"analyzed"`
+		Skipped  int    `json:"skipped"`
+		Message  string `json:"message"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Analyzed != 20 || resp.Skipped != 1 {
+		t.Errorf("21 条输入应分析 20 条、跳过 1 条，实际 analyzed=%d skipped=%d message=%q", resp.Analyzed, resp.Skipped, resp.Message)
+	}
+	if !strings.Contains(resp.Message, "另有 1 条本次未分析") {
+		t.Errorf("返回文案应说明跳过的条数，实际 %q", resp.Message)
 	}
 }

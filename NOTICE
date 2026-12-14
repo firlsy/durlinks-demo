@@ -1,0 +1,7 @@
+DurLinks-demo
+Copyright 2026 firlsy
+
+This product includes third-party Go dependencies under their own
+permissive licenses (MIT / BSD-3-Clause), including pgx, excelize,
+modernc.org/sqlite, golang.org/x/net, golang.org/x/sys and
+skip2/go-qrcode. See go.mod / go.sum for the full dependency list.
