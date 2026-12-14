@@ -68,7 +68,7 @@
     <p class="libbar-title">发布库</p>
     <nav class="lib-list">
       <a class="lib{{ if not .SelLibrary }}{{ if not .Featured }}{{ if not .Hot }} on{{ end }}{{ end }}{{ end }}" href="{{ .Link "libraryId" 0 "featured" 0 "hot" 0 }}">全部链接</a>
-      <a class="lib{{ if .Featured }} on{{ end }}" href="{{ .Link "featured" 1 "libraryId" 0 "hot" 0 }}">⭐ 精选</a>
+      <a class="lib{{ if .Featured }} on{{ end }}" href="{{ .Link "featured" 1 "libraryId" 0 "hot" 0 }}">⭐ 精选<span class="lib-num" title="精选链接 {{ .FeaturedCount }} 条">{{ .FeaturedCount }}</span></a>
       <a class="lib{{ if .Hot }} on{{ end }}" href="{{ .Link "hot" 1 "libraryId" 0 "featured" 0 }}">🔥 热门</a>
       {{ range .Libraries }}
       <a class="lib{{ if eq $.SelLibrary .ID }} on{{ end }}" href="{{ $.Link "libraryId" .ID "featured" 0 "hot" 0 }}"><span class="lib-name">{{ .Name }}</span></a>
@@ -89,8 +89,9 @@
       <article class="dl{{ if .IsDead }} dl-dead{{ end }}">
         <div class="dl-top">
           <h2 class="dl-title">{{ if .PrimaryURL }}<a class="dl-title-link" data-click-id="{{ .ID }}" href="{{ .PrimaryURL }}" target="_blank" rel="noopener noreferrer">{{ .Title }}</a>{{ else }}{{ .Title }}{{ end }}{{ if .Version }}<span class="dl-version">{{ .Version }}</span>{{ end }}</h2>
-          {{ if or .LinkType .GroupName .Platform }}
+          {{ if or .LinkType .GroupName .Platform (and .IsStarred (not $.Featured)) }}
           <div class="dl-badges">
+            {{ if and .IsStarred (not $.Featured) }}<span class="bd bd-star" title="精选链接">⭐ 精选</span>{{ end }}
             {{ if .LinkType }}<span class="bd">{{ .LinkType }}</span>{{ end }}
             {{ if .GroupName }}<span class="bd">{{ .GroupName }}</span>{{ end }}
             {{ if .Platform }}<span class="bd">{{ .Platform }}</span>{{ end }}

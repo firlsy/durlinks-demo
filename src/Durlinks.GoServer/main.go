@@ -548,6 +548,8 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	// Per-link probe history (CheckHistory), admin-only like the other
 	// probe details; hidden-library and soft-deleted links included.
 	mux.HandleFunc("GET /api/admin/links/{id}/check-history", a.handleAdminLinkCheckHistory)
+	mux.HandleFunc("POST /api/admin/links/batch/star", a.handleBatchStarred)
+	mux.HandleFunc("POST /api/admin/links/featured/order", a.handleFeaturedOrder)
 	mux.HandleFunc("PATCH /api/admin/links/batch/hidden", a.handleBatchHidden)
 	mux.HandleFunc("DELETE /api/admin/links/batch", a.handleBatchDelete)
 	mux.HandleFunc("POST /api/admin/links/move", a.handleMoveLinks)

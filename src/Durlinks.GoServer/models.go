@@ -68,10 +68,13 @@ type Link struct {
 	IsHidden     bool
 	IsDeleted    bool
 	// IsStarred marks a link the admin starred in the console (Phase 6 item 3);
-	// StarredAt is when it was starred — the featured list orders by it,
-	// newest first. NULL when not starred.
-	IsStarred bool
-	StarredAt *time.Time
+	// StarredAt is when it was starred. StarredSort is the F-round manual
+	// featured position: >0 sorts first ascending, 0 = not manually
+	// ordered (those follow, newest-starred first). StarredAt is NULL
+	// when not starred.
+	IsStarred   bool
+	StarredAt   *time.Time
+	StarredSort int
 	// SubmissionState: 0=normal link, 1=pending review, 2=approved, 3=rejected
 	SubmissionState int
 	// SubmissionID: submission batch number (one submission = one batch of 1-10 items);
@@ -156,6 +159,10 @@ type LinkDto struct {
 	// card can be told apart from a normal one.
 	IsStarred bool    `json:"isStarred"`
 	StarredAt *string `json:"starredAt"`
+	// StarredSort is the manual featured position (admin-only like
+	// ClickCount: the public list is ordered by it server-side but the
+	// raw position is console state, so the public DTO leaves it 0).
+	StarredSort int `json:"starredSort"`
 	// ClickCount is the public-page click total (beacon-counted, main URL
 	// only); LastClickedAt the most recent click. The admin list shows the
 	// count; the public hot tab ranks by it.
@@ -387,6 +394,23 @@ type StarredDto struct {
 type BatchIdsDto struct {
 	IDs    []int `json:"ids"`
 	Hidden bool  `json:"hidden"`
+}
+
+// BatchStarDto is the body of POST /api/admin/links/batch/star: star or
+// unstar every id in one go. Starred is a pointer for the same reason as
+// StarredDto — a missing field must 400, not silently unstar the batch.
+type BatchStarDto struct {
+	IDs     []int `json:"ids"`
+	Starred *bool `json:"starred"`
+}
+
+// FeaturedOrderDto is the body of POST /api/admin/links/featured/order:
+// the desired relative order of the listed featured links (usually the
+// current admin page after an up/down move). The server merges it into
+// the global featured order — unlisted rows keep their slots — and
+// renumbers StarredSort 1..N in one transaction.
+type FeaturedOrderDto struct {
+	IDs []int `json:"ids"`
 }
 
 type MoveCopyLinksRequest struct {

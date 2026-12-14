@@ -130,6 +130,7 @@ func (d *DB) Init(logf func(string, ...any)) error {
 	// Same best-effort-migration guard for the E-round column, which
 	// core link queries hard-reference (see verifyMemoryPointColumn).
 	d.verifyMemoryPointColumn(logf)
+	d.verifyStarredSortColumn(logf)
 	if err := d.seed(logf); err != nil {
 		return err
 	}

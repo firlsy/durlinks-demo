@@ -244,6 +244,15 @@ func (d *DB) migrate() error {
 	if !d.columnExists("Links", "StarredAt") {
 		d.execIgnore(`ALTER TABLE "Links" ADD COLUMN "StarredAt" ` + tsType + ` NULL`)
 	}
+	// F round manual featured order: StarredSort > 0 is the admin's
+	// hand-set position (1-based, ascending first); 0 means "not manually
+	// ordered" and those rows follow, newest-starred first. No index:
+	// the featured set is curated-small and IX_Links_IsStarred already
+	// narrows it; an index here would also have to live after this ALTER
+	// anyway (the IX_Links_IsStarred lesson).
+	if !d.columnExists("Links", "StarredSort") {
+		d.execIgnore(`ALTER TABLE "Links" ADD COLUMN "StarredSort" INTEGER NOT NULL DEFAULT 0`)
+	}
 	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_Links_IsStarred" ON "Links" ("IsStarred")`)
 
 	// Click statistics (Phase 6 item 4): ClickCount counts public-page

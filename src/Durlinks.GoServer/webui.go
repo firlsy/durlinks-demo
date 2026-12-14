@@ -108,6 +108,10 @@ type linkView struct {
 	// cannot read cross-origin status, so its failure is not evidence
 	// the link is dead — the status pill still shows neutrally.
 	IsDead bool
+	// IsStarred marks a featured link so ordinary lists and search
+	// results can carry the ⭐ 精选 badge (F round); the featured tab
+	// itself does not repeat it.
+	IsStarred bool
 }
 
 // webData is the rendering context of the public home page. Link() builds URLs while
@@ -137,6 +141,10 @@ type webData struct {
 	// It clears the library filter — a featured link is featured wherever
 	// it lives — but composes with the search filters (q/group/tag/platform).
 	Featured bool
+	// FeaturedCount is the public featured total for the tab badge
+	// (countFeatured public scope — same visibility as the tab list,
+	// independent of the current search filters).
+	FeaturedCount int
 	// Hot is the "热门" tab: clicked links ranked by click total, across
 	// all libraries, same composition rules as Featured. The two tabs are
 	// mutually exclusive; featured wins a hand-made ?featured=1&hot=1.
@@ -185,6 +193,7 @@ func toLinkView(it LinkDto) linkView {
 		CheckStatus:      it.CheckStatus,
 		CheckStatusLabel: it.CheckStatusLabel,
 		IsDead:           checkFailed(it.CheckStatus) && it.CheckSource != "browser",
+		IsStarred:        it.IsStarred,
 	}
 	// Show the primary URL and LinkUrls together, deduplicated
 	seen := map[string]bool{}
@@ -371,6 +380,9 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 	// IsDead needs it: a browser-source failure must not grey the
 	// card. Fill it server-side for this page only — it never reaches
 	// the template or any public JSON.
+	if n, err := a.db.countFeatured(true); err == nil {
+		data.FeaturedCount = n
+	}
 	a.fillCheckSources(items)
 	for _, it := range items {
 		data.Items = append(data.Items, toLinkView(it))

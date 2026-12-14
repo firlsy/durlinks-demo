@@ -63,6 +63,7 @@ func (d *DB) schemaStatements() []string {
 		"IsDeleted" %s NOT NULL,
 		"IsStarred" %s NOT NULL DEFAULT %s,
 		"StarredAt" %s NULL,
+		"StarredSort" INTEGER NOT NULL DEFAULT 0,
 		"SubmissionState" INTEGER NOT NULL DEFAULT 0,
 		"LibraryId" INTEGER NULL,
 		"CheckStatus" %s NOT NULL DEFAULT '',

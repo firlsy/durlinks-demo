@@ -164,6 +164,18 @@ func (d *DB) verifyMemoryPointColumn(logf func(string, ...any)) {
 	}
 }
 
+// verifyStarredSortColumn is the same guard for the F-round manual
+// featured order column: the featured ORDER BY hard-references it, so
+// a failed ALTER would error every featured surface (SSR/API/RSS).
+func (d *DB) verifyStarredSortColumn(logf func(string, ...any)) {
+	if logf == nil {
+		logf = log.Printf
+	}
+	if !d.columnExists("Links", "StarredSort") {
+		logf("⚠️ 警告：Links.StarredSort 列缺失（精选手动排序迁移未成功）：精选频道列表将报错，服务继续启动，请检查数据库迁移与权限")
+	}
+}
+
 // truncateRunesPlain cuts s to at most max runes without trimming or an
 // ellipsis (unlike truncateRunes, which is display-oriented).
 func truncateRunesPlain(s string, max int) string {

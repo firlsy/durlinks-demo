@@ -431,6 +431,25 @@
       });
     });
   };
+  // Batch star / unstar (F round): idempotent on the server — rows
+  // already in the target state come back as `unchanged` and keep
+  // their StarredAt / manual position.
+  window.batchStar = function (star) {
+    var ids = needSel(); if (!ids) return;
+    api('/api/admin/links/batch/star', 'POST', { ids: ids, starred: star }).then(function (r) {
+      if (r.ok) {
+        var n = r.data.affected || 0;
+        var unchanged = r.data.unchanged || 0;
+        var sh = r.data.skippedSiteHidden || 0;
+        var extra = '';
+        if (unchanged) extra += '（其中 ' + unchanged + ' 条已是' + (star ? '精选' : '非精选') + '，未改动）';
+        if (sh) extra += '（其中 ' + sh + ' 条在全站隐藏库，未操作）';
+        var missing = ids.length - n - unchanged - sh;
+        if (missing > 0) extra += '（其余 ' + missing + ' 条不存在或已删除）';
+        reloadSoon('已' + (star ? '加入精选 ' : '取消精选 ') + n + ' 条' + extra);
+      } else flash(r.data.message || '操作失败', true);
+    });
+  };
   // P3-2 (global review 2026-12-10): copy is not idempotent — a double
   // click would duplicate every selected link. One in-flight flag covers
   // both buttons (move is idempotent, but sharing the guard is harmless).
@@ -507,11 +526,37 @@
     }).catch(function () { btn.disabled = false; });
   };
 
+  // Manual featured order (F round): swap the row with its neighbour
+  // on this page, then persist the page's relative order; the server
+  // merges it into the global order (other pages keep their slots)
+  // and renumbers. A failed save reloads so the page never shows an
+  // order the server did not accept.
+  var starOrderBusy = false;
+  window.moveStarred = function (id, dir, btn) {
+    if (starOrderBusy) return;
+    var tr = btn && btn.closest ? btn.closest('tr') : null;
+    if (!tr) return;
+    var sib = dir < 0 ? tr.previousElementSibling : tr.nextElementSibling;
+    if (!sib) { flash(dir < 0 ? '已在本页最前' : '已在本页最后'); return; }
+    if (dir < 0) tr.parentNode.insertBefore(tr, sib);
+    else tr.parentNode.insertBefore(sib, tr);
+    var rows = tr.parentNode.querySelectorAll('tr[data-link-id]');
+    var ids = [];
+    for (var i = 0; i < rows.length; i++) ids.push(Number(rows[i].getAttribute('data-link-id')));
+    starOrderBusy = true;
+    api('/api/admin/links/featured/order', 'POST', { ids: ids }).then(function (r) {
+      starOrderBusy = false;
+      if (r.ok) flash('精选顺序已保存');
+      else { flash(r.data.message || '排序保存失败', true); setTimeout(function () { location.reload(); }, 900); }
+    }).catch(function () { starOrderBusy = false; location.reload(); });
+  };
+
   // ---------- Featured channel: add links from any library ----------
   // Set when the dialog actually starred something, so closing it without
   // adding anything does not throw away the scroll position with a needless
   // reload — and when something was added, the reload drops the page
-  // parameter: a new star lands on page 1 by StarredAt order (review P3-1).
+  // parameter: a new star lands on page 1 by StarredAt order, or at the
+  // end of the manual order once one exists (review P3-1, F round).
   var featuredAdded = false;
   window.openFeaturedAdd = function () {
     var m = document.getElementById('featuredAddModal');

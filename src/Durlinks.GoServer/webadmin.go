@@ -42,10 +42,17 @@ type linkRowsData struct {
 	Links      []LinkDto
 	WithCheck  bool
 	WithSelect bool
+	// WithStarSort adds the featured manual-order up/down buttons
+	// (featured view only, F round).
+	WithStarSort bool
 }
 
-func linkRowsOf(links []LinkDto, withCheck bool, withSelect bool) linkRowsData {
-	return linkRowsData{Links: links, WithCheck: withCheck, WithSelect: withSelect}
+func linkRowsOf(links []LinkDto, withCheck bool, withSelect bool, withStarSort ...bool) linkRowsData {
+	d := linkRowsData{Links: links, WithCheck: withCheck, WithSelect: withSelect}
+	if len(withStarSort) > 0 {
+		d.WithStarSort = withStarSort[0]
+	}
+	return d
 }
 
 var adminTemplate = template.Must(template.New("admin.html").Funcs(template.FuncMap{
@@ -164,6 +171,9 @@ type adminData struct {
 	// imported (running/ready), so a submitted task is not forgotten.
 	TaskCount int
 	TaskOpen  int
+	// FeaturedCount drives the 精选频道 sidebar badge (admin featured
+	// scope: hidden/pending starred included, site-hidden excluded).
+	FeaturedCount int
 	// DefaultLibID is where tasks dispatched from the task center land
 	// (the same "default library" the import dialog falls back to).
 	DefaultLibID int
@@ -447,6 +457,11 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 	// Open recognition tasks (running / waiting to import) drive the sidebar badge.
 	// A failure here must not break page rendering, so the error is swallowed.
 	_ = a.db.sql.QueryRow(`SELECT COUNT(*) FROM "ImportTasks" t WHERE t."Status" IN ('running','ready') AND ` + a.db.siteVisibleTaskCond("t")).Scan(&data.TaskOpen)
+
+	// Featured sidebar badge, same swallow-the-error stance.
+	if n, err := a.db.countFeatured(false); err == nil {
+		data.FeaturedCount = n
+	}
 
 	switch view {
 	case "account":

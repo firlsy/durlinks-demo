@@ -83,14 +83,78 @@ func (a *App) handleSetHidden(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"id": id, "isHidden": dto.Hidden})
 }
 
+// nextStarredSortTx picks the StarredSort for a newly starred link
+// inside tx. Trade-off (F round): before any manual reorder every row
+// is 0 and the featured list is newest-starred first, so a new star
+// keeps 0 and lands on top as before. Once the admin has hand-ordered
+// the channel (some StarredSort > 0), a new star appends after the
+// manual block (max+1) instead of jumping above pinned rows; several
+// new stars append in starring order. Concurrent stars may read the
+// same max on PostgreSQL and tie — StarredAt/Id break the tie, and
+// the next manual reorder renumbers cleanly. The max spans every
+// starred undeleted row, site-hidden-library rows included (review
+// L1): their manual positions survive a hide/unhide cycle, so a new
+// star must append after them too, not collide with a hidden slot.
+func (a *App) nextStarredSortTx(tx *sql.Tx) (int, error) {
+	var maxSort sql.NullInt64
+	err := tx.QueryRow(`SELECT MAX("StarredSort") FROM "Links" WHERE "IsStarred" = ` + a.db.True() + ` AND "IsDeleted" = ` + a.db.False()).Scan(&maxSort)
+	if err != nil {
+		return 0, err
+	}
+	if maxSort.Valid && maxSort.Int64 > 0 {
+		return int(maxSort.Int64) + 1, nil
+	}
+	return 0, nil
+}
+
+// lockLinkRowsTx locks the given link rows inside tx in ascending Id
+// order (PostgreSQL FOR UPDATE; SQLite serializes writers on its
+// single connection, so it is a no-op there). Every featured write
+// path — batch star/unstar and the manual reorder — takes its row
+// locks through here or an equivalent Id-ordered lock query, so two
+// concurrent featured writes can only wait on each other, never
+// deadlock (review M2). ids need not be pre-sorted; duplicates are
+// harmless. Chunked to stay under bind-parameter limits, chunks in
+// ascending order so the global lock order is still Id order.
+func (a *App) lockLinkRowsTx(tx *sql.Tx, ids []int) error {
+	if !a.db.pg || len(ids) == 0 {
+		return nil
+	}
+	sorted := append([]int(nil), ids...)
+	sort.Ints(sorted)
+	for start := 0; start < len(sorted); start += 400 {
+		end := min(start+400, len(sorted))
+		chunk := sorted[start:end]
+		rows, err := tx.Query(a.db.Rebind(`SELECT "Id" FROM "Links" WHERE "Id" IN (`+placeholders(len(chunk))+`) ORDER BY "Id" FOR UPDATE`), intsToArgs(chunk)...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id int
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // handleSetStarred POST /api/admin/links/{id}/star — featured channel: star or
 // unstar a link. The body carries an explicit value (not a toggle), so a
 // double-click or a retried request cannot flip the star twice. Starring
-// records StarredAt (the featured list orders by it, newest first);
-// unstarring clears both. Visibility is not touched here: featured is
-// derived — a starred link still needs IsHidden=false, SubmissionState<>1
-// and a web-visible library to appear, so hiding one drops it from featured
-// while the star itself is kept.
+// records StarredAt (the not-manually-ordered rows sort by it, newest
+// first); re-starring an already starred link refreshes StarredAt but
+// keeps its manual position. Unstarring clears IsStarred, StarredAt and
+// StarredSort. Visibility is not touched here: featured is derived — a
+// starred link still needs IsHidden=false, SubmissionState<>1 and a
+// web-visible library to appear, so hiding one drops it from featured
+// while the star itself is kept. Pending submissions may be starred
+// (they enter featured on approval); site-hidden-library rows 404.
 func (a *App) handleSetStarred(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r, "id")
 	if !ok {
@@ -106,31 +170,383 @@ func (a *App) handleSetStarred(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "缺少 starred 参数")
 		return
 	}
-	var res sql.Result
-	var err error
-	if *dto.Starred {
-		res, err = a.db.sql.Exec(a.db.Rebind(`UPDATE "Links" SET "IsStarred" = ?, "StarredAt" = ? WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond(`"Links"`)), a.db.BoolValue(true), a.db.now(), id)
-	} else {
-		res, err = a.db.sql.Exec(a.db.Rebind(`UPDATE "Links" SET "IsStarred" = ?, "StarredAt" = NULL WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond(`"Links"`)), a.db.BoolValue(false), id)
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	defer tx.Rollback()
+	// Snapshot under a row lock (PG), then a conditional UPDATE pinned
+	// to that snapshot (review M1): if the row was deleted, its library
+	// site-hidden, or its star flipped between snapshot and write, the
+	// UPDATE matches nothing instead of starring a row that just left
+	// the eligible scope — the re-read below then reports the truth.
+	snapshotSQL := `SELECT "IsStarred", "StarredSort" FROM "Links" WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False() + ` AND ` + a.db.siteVisibleLinkCond(`"Links"`)
+	if a.db.pg {
+		snapshotSQL += ` FOR UPDATE`
+	}
+	var curStarred any
+	var curSort int
+	err = tx.QueryRow(a.db.Rebind(snapshotSQL), id).Scan(&curStarred, &curSort)
+	if err == sql.ErrNoRows {
+		writeErr(w, http.StatusNotFound, "链接不存在")
+		return
 	}
 	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		writeErr(w, http.StatusNotFound, "链接不存在")
+	wasStarred := scanBool(curStarred)
+	// The write only lands if the star state is still the snapshot's.
+	pinned := ` WHERE "Id" = ? AND "IsStarred" = ? AND "IsDeleted" = ` + a.db.False() + ` AND ` + a.db.siteVisibleLinkCond(`"Links"`)
+	newSort := curSort
+	if *dto.Starred {
+		if !wasStarred {
+			if newSort, err = a.nextStarredSortTx(tx); err != nil {
+				writeInternalErr(w, err)
+				return
+			}
+		}
+		_, err = tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsStarred" = ?, "StarredAt" = ?, "StarredSort" = ?`+pinned), a.db.BoolValue(true), a.db.now(), newSort, id, a.db.BoolValue(wasStarred))
+	} else {
+		newSort = 0
+		_, err = tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsStarred" = ?, "StarredAt" = NULL, "StarredSort" = 0`+pinned), a.db.BoolValue(false), id, a.db.BoolValue(wasStarred))
+	}
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		writeInternalErr(w, err)
 		return
 	}
 	// Re-read the stored value instead of echoing the request: if another
 	// admin changed the star in between, the UI must show the truth
 	// (featured-admin logic C4).
 	var stored any
-	if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT "IsStarred" FROM "Links" WHERE "Id" = ?`), id).Scan(&stored); err != nil {
+	var storedSort int
+	if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT "IsStarred", "StarredSort" FROM "Links" WHERE "Id" = ?`), id).Scan(&stored, &storedSort); err != nil {
 		writeInternalErr(w, err)
 		return
 	}
 	a.auditLog(r, auditLinkStar, "link", auditID(id), auditDetailf("链接精选=%v", scanBool(stored)))
-	writeOK(w, map[string]any{"id": id, "isStarred": scanBool(stored)})
+	writeOK(w, map[string]any{"id": id, "isStarred": scanBool(stored), "starredSort": storedSort})
+}
+
+// handleBatchStarred POST /api/admin/links/batch/star — batch star /
+// unstar from the publish list selection (F round). Idempotent: rows
+// already in the target state are left untouched — in particular a
+// repeat batch-star does NOT refresh StarredAt or StarredSort, so the
+// featured order cannot be reshuffled by re-running it. Eligibility
+// matches the single-star endpoint: undeleted and not in a
+// site-hidden library; pending submissions may be starred (they enter
+// featured on approval). Newly starred rows append after the manual
+// block when one exists (nextStarredSortTx), in submitted order.
+func (a *App) handleBatchStarred(w http.ResponseWriter, r *http.Request) {
+	var dto BatchStarDto
+	if err := decodeJSON(r, &dto, 8<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if dto.Starred == nil {
+		writeErr(w, http.StatusBadRequest, "缺少 starred 参数")
+		return
+	}
+	// Dedupe preserving submitted order (append order for new stars).
+	seen := map[int]bool{}
+	ids := make([]int, 0, len(dto.IDs))
+	for _, id := range dto.IDs {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		writeErr(w, http.StatusBadRequest, "缺少 ids 参数")
+		return
+	}
+	if len(ids) > maxBatchIDs {
+		writeErr(w, http.StatusBadRequest, "一次最多操作 1000 条链接")
+		return
+	}
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	defer tx.Rollback()
+
+	// One snapshot inside the transaction classifies every submitted
+	// id: eligible (undeleted, not site-hidden) with its current star
+	// state, or skipped because its library is site-hidden (review
+	// L2 — counted from the same snapshot the writes use, not a
+	// post-commit re-query that could disagree with affected).
+	// Deleted and nonexistent ids are simply absent.
+	starredNow := map[int]bool{}
+	skippedSiteHidden := 0
+	rows, err := tx.Query(a.db.Rebind(`SELECT "Id", "IsStarred", `+a.db.siteVisibleLinkCond(`"Links"`)+` FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "Id" IN (`+placeholders(len(ids))+`)`), intsToArgs(ids)...)
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	for rows.Next() {
+		var id int
+		var starred, siteVisible any
+		if err := rows.Scan(&id, &starred, &siteVisible); err != nil {
+			rows.Close()
+			writeInternalErr(w, err)
+			return
+		}
+		if !scanBool(siteVisible) {
+			skippedSiteHidden++
+			continue
+		}
+		starredNow[id] = scanBool(starred)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+
+	// Rows already in the target state are unchanged and never
+	// written. The rest get their StarredSort assigned in submitted
+	// order (append order), but the UPDATEs execute in ascending Id
+	// order under Id-ordered row locks (review M2), each pinned to
+	// the opposite star state plus undeleted/site-visible (review
+	// M1): a row starred, deleted or site-hidden by a concurrent
+	// write after the snapshot matches nothing and counts as
+	// unchanged, so a repeat batch can never reshuffle the order.
+	type starWrite struct {
+		id      int
+		sortVal int
+	}
+	var writes []starWrite
+	unchanged := 0
+	nextSort := 0
+	if *dto.Starred {
+		if nextSort, err = a.nextStarredSortTx(tx); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+	}
+	for _, id := range ids {
+		starred, eligible := starredNow[id]
+		if !eligible {
+			continue
+		}
+		if starred == *dto.Starred {
+			unchanged++
+			continue
+		}
+		sortVal := 0
+		if *dto.Starred && nextSort > 0 {
+			sortVal = nextSort
+			nextSort++
+		}
+		writes = append(writes, starWrite{id: id, sortVal: sortVal})
+	}
+	writeIDs := make([]int, len(writes))
+	for i, wr := range writes {
+		writeIDs[i] = wr.id
+	}
+	if err := a.lockLinkRowsTx(tx, writeIDs); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	sort.Slice(writes, func(i, j int) bool { return writes[i].id < writes[j].id })
+	affected := 0
+	now := a.db.now()
+	for _, wr := range writes {
+		var res sql.Result
+		var err error
+		if *dto.Starred {
+			res, err = tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsStarred" = ?, "StarredAt" = ?, "StarredSort" = ? WHERE "Id" = ? AND "IsStarred" = ? AND "IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond(`"Links"`)),
+				a.db.BoolValue(true), now, wr.sortVal, wr.id, a.db.BoolValue(false))
+		} else {
+			res, err = tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsStarred" = ?, "StarredAt" = NULL, "StarredSort" = 0 WHERE "Id" = ? AND "IsStarred" = ? AND "IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond(`"Links"`)),
+				a.db.BoolValue(false), wr.id, a.db.BoolValue(true))
+		}
+		if err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			affected++
+		} else {
+			unchanged++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	verb := "批量加入精选"
+	if !*dto.Starred {
+		verb = "批量取消精选"
+	}
+	a.auditLog(r, auditLinkStar, "link", "", auditDetailf("%s %d 条（已是该状态 %d 条）；%s", verb, affected, unchanged, auditIDListDetail(ids)))
+	writeOK(w, map[string]any{"affected": affected, "unchanged": unchanged, "starred": *dto.Starred, "skippedSiteHidden": skippedSiteHidden})
+}
+
+// handleFeaturedOrder POST /api/admin/links/featured/order — persist a
+// manual featured order (F round). The body lists featured ids in
+// their desired relative order (the admin page after an up/down move,
+// or the whole channel). The server merges that relative order into
+// the global featured order — unlisted rows keep their slots, so
+// reordering one page cannot scramble the others — then renumbers
+// StarredSort 1..N in one transaction, writing only rows whose value
+// actually changes (review M4). The global order spans every starred
+// undeleted row, site-hidden-library rows included (review L1), so a
+// hidden row keeps its slot and reappears in place on unhide; but
+// every listed id must currently be in the admin featured scope
+// (starred, undeleted, not site-hidden) — a stale page (row unstarred
+// meanwhile) is a 409 asking for a refresh, never a partial write.
+func (a *App) handleFeaturedOrder(w http.ResponseWriter, r *http.Request) {
+	var dto FeaturedOrderDto
+	if err := decodeJSON(r, &dto, 8<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(dto.IDs) == 0 {
+		writeErr(w, http.StatusBadRequest, "缺少 ids 参数")
+		return
+	}
+	if len(dto.IDs) > maxBatchIDs {
+		writeErr(w, http.StatusBadRequest, "一次最多排序 1000 条链接")
+		return
+	}
+	seen := map[int]bool{}
+	for _, id := range dto.IDs {
+		if id <= 0 || seen[id] {
+			writeErr(w, http.StatusBadRequest, "ids 含无效或重复编号")
+			return
+		}
+		seen[id] = true
+	}
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	defer tx.Rollback()
+	// On PostgreSQL first lock every starred undeleted row in
+	// ascending Id order — the same lock order batch star/unstar
+	// uses (review M2), so concurrent featured writes serialize
+	// instead of deadlocking; SQLite's single writer already
+	// serializes. The load below then reads a stable channel.
+	if a.db.pg {
+		lockRows, err := tx.Query(`SELECT l."Id" FROM "Links" l WHERE l."IsStarred" = ` + a.db.True() + ` AND l."IsDeleted" = ` + a.db.False() + ` ORDER BY l."Id" FOR UPDATE OF l`)
+		if err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		for lockRows.Next() {
+			var id int
+			if err := lockRows.Scan(&id); err != nil {
+				lockRows.Close()
+				writeInternalErr(w, err)
+				return
+			}
+		}
+		lockRows.Close()
+		if err := lockRows.Err(); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+	}
+	// Load the global featured order: every starred undeleted row,
+	// site-hidden-library rows included so they keep their slots
+	// (review L1), each with its current StarredSort (to write only
+	// changed rows, review M4) and whether it is in the admin scope
+	// a submitted id must belong to.
+	orderBy, _ := featuredOrderBy(LinkQuery{StarredOnly: true})
+	rows, err := tx.Query(`SELECT l."Id", l."StarredSort", ` + a.db.siteVisibleLinkCond("l") + ` FROM "Links" l WHERE l."IsStarred" = ` + a.db.True() + ` AND l."IsDeleted" = ` + a.db.False() + orderBy)
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	var global []int
+	curSort := map[int]int{}
+	eligible := map[int]bool{}
+	for rows.Next() {
+		var id, sortVal int
+		var siteVisible any
+		if err := rows.Scan(&id, &sortVal, &siteVisible); err != nil {
+			rows.Close()
+			writeInternalErr(w, err)
+			return
+		}
+		global = append(global, id)
+		curSort[id] = sortVal
+		if scanBool(siteVisible) {
+			eligible[id] = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	for _, id := range dto.IDs {
+		if !eligible[id] {
+			writeErr(w, http.StatusConflict, "精选列表已变化，请刷新后重试")
+			return
+		}
+	}
+	// Merge: listed ids take the slots they already occupy, in the
+	// submitted relative order; unlisted rows do not move.
+	merged := append([]int(nil), global...)
+	next := 0
+	for i, id := range merged {
+		if seen[id] {
+			merged[i] = dto.IDs[next]
+			next++
+		}
+	}
+	// Renumber 1..N but write only rows whose StarredSort actually
+	// changes (review M4): swapping neighbours in an already
+	// renumbered channel writes two rows, not the whole channel.
+	// Chunked CASE updates (the channel can exceed the per-request
+	// id cap; only the submitted list is capped).
+	type sortWrite struct {
+		id      int
+		sortVal int
+	}
+	var changed []sortWrite
+	for i, id := range merged {
+		if curSort[id] != i+1 {
+			changed = append(changed, sortWrite{id: id, sortVal: i + 1})
+		}
+	}
+	for start := 0; start < len(changed); start += 400 {
+		end := min(start+400, len(changed))
+		var sb strings.Builder
+		sb.WriteString(`UPDATE "Links" SET "StarredSort" = CASE "Id"`)
+		args := make([]any, 0, (end-start)*3)
+		for i := start; i < end; i++ {
+			sb.WriteString(` WHEN ? THEN ?`)
+			args = append(args, changed[i].id, changed[i].sortVal)
+		}
+		sb.WriteString(` END WHERE "Id" IN (` + placeholders(end-start) + `) AND "IsStarred" = ` + a.db.True() + ` AND "IsDeleted" = ` + a.db.False())
+		for i := start; i < end; i++ {
+			args = append(args, changed[i].id)
+		}
+		if _, err := tx.Exec(a.db.Rebind(sb.String()), args...); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	// A no-op reorder (submitted order already in place and already
+	// renumbered) writes nothing and leaves no audit row.
+	if len(changed) > 0 {
+		a.auditLog(r, auditLinkFeaturedOrd, "link", "", auditDetailf("精选手动排序 %d 条（频道共 %d 条，更新 %d 条）；%s", len(dto.IDs), len(merged), len(changed), auditIDListDetail(dto.IDs)))
+	}
+	writeOK(w, map[string]any{"affected": len(merged), "ordered": len(dto.IDs), "changed": len(changed)})
 }
 
 // handleSoftDelete DELETE /api/admin/links/{id}

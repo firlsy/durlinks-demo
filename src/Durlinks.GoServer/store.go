@@ -324,7 +324,7 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 		l."CreatedAt", l."ImportSource", l."IsHidden", l."IsDeleted", l."LibraryId", lib."Name", lib."VisibleOnWeb",
 		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckSource",
 		l."CheckFailStreak", l."AutoHiddenAt", l."SubmissionState",
-		COALESCE(l."IconUrl", ''), l."IsStarred", l."StarredAt", l."ClickCount", l."LastClickedAt",
+		COALESCE(l."IconUrl", ''), l."IsStarred", l."StarredAt", l."StarredSort", l."ClickCount", l."LastClickedAt",
 		COALESCE(l."PendingTags", ''), COALESCE(l."MemoryPoint", '')` + base +
 		orderBy + ` LIMIT ? OFFSET ?`)
 	rows, err := d.sql.Query(listSQL, append(append(args, orderArgs...), q.PageSize, offset)...)
@@ -355,6 +355,7 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 			subState                           int
 			isStarred                          any
 			starredAt                          any
+			starredSort                        int
 			clickCount                         int
 			lastClickedAt                      any
 			pendingTagJSON                     string
@@ -364,7 +365,7 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 			&extract, &expire, &platform, &version, &remark, &summary,
 			&createdAt, &importSource, &isHidden, &isDeleted, &libraryID, &libraryName, &libVisible,
 			&checkStatus, &checkHTTP, &checkError, &checkLatency, &checkedAt, &checkSource,
-			&checkFailStreak, &autoHiddenAt, &subState, &it.IconURL, &isStarred, &starredAt,
+			&checkFailStreak, &autoHiddenAt, &subState, &it.IconURL, &isStarred, &starredAt, &starredSort,
 			&clickCount, &lastClickedAt, &pendingTagJSON, &memoryPoint); err != nil {
 			return nil, err
 		}
@@ -430,6 +431,7 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 			// MemoryPoint is admin-only (E round): the public DTO
 			// keeps the zero value "" however the row is filled.
 			it.MemoryPoint = memoryPoint
+			it.StarredSort = starredSort
 			it.ClickCount = clickCount
 			if t := scanTime(lastClickedAt); !t.IsZero() {
 				s := isoTime(t)
@@ -476,17 +478,22 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 	return items, nil
 }
 
-// featuredOrderBy: the featured channel orders by star time, newest first.
-// NULLS LAST is belt-and-braces: the star API always writes StarredAt
-// together with IsStarred, so a starred row without one cannot arise in
-// normal flow — but if one ever did (a manual DB edit, a future import
-// path), it must sort last, not first. Both engines accept the syntax
-// (PostgreSQL natively, SQLite since 3.30). Every other list keeps the
-// existing SortOrder order. The returned args belong to placeholders in
-// the ORDER BY (weekly hot window) and follow the WHERE args.
+// featuredOrderBy: the featured channel orders by the admin's manual
+// position first (StarredSort > 0, ascending — F round), then the
+// not-manually-ordered rows (StarredSort = 0) by star time, newest
+// first. Before any manual reorder every row is 0, so the legacy
+// newest-first order is unchanged. NULLS LAST is belt-and-braces: the
+// star API always writes StarredAt together with IsStarred, so a
+// starred row without one cannot arise in normal flow — but if one
+// ever did (a manual DB edit, a future import path), it must sort
+// last, not first. Both engines accept the syntax (PostgreSQL
+// natively, SQLite since 3.30). Every other list keeps the existing
+// SortOrder order. The returned args belong to placeholders in the
+// ORDER BY (weekly hot window) and follow the WHERE args. SSR, the
+// public/admin APIs and the featured RSS feed all share this order.
 func featuredOrderBy(q LinkQuery) (string, []any) {
 	if q.StarredOnly {
-		return ` ORDER BY l."StarredAt" DESC NULLS LAST, l."Id"`, nil
+		return ` ORDER BY CASE WHEN l."StarredSort" > 0 THEN 0 ELSE 1 END, l."StarredSort" ASC, l."StarredAt" DESC NULLS LAST, l."Id"`, nil
 	}
 	// Last-7-days hot list: the cd7 aggregate joined by buildLinkWhere
 	// (same window, same sum as the s > 0 filter) first; ties go to
@@ -504,6 +511,24 @@ func featuredOrderBy(q LinkQuery) (string, []any) {
 		return ` ORDER BY l."ClickCount" DESC, l."LastClickedAt" DESC NULLS LAST, l."Id"`, nil
 	}
 	return ` ORDER BY l."SortOrder", l."Id"`, nil
+}
+
+// countFeatured counts the featured channel for the tab/sidebar badges
+// (F round), reusing buildLinkWhere so the badge can never disagree
+// with the list it labels: public=true counts only publicly visible
+// starred links (web channel, not hidden/deleted/pending, library
+// web-visible and not site-hidden); public=false is the admin featured
+// view's scope (hidden and pending starred rows included, deleted and
+// site-hidden-library rows excluded).
+func (d *DB) countFeatured(public bool) (int, error) {
+	q := LinkQuery{StarredOnly: true}
+	if public {
+		q.Channel = "web"
+	}
+	join, where, args := d.buildLinkWhere(q, public)
+	var n int
+	err := d.sql.QueryRow(d.Rebind(`SELECT COUNT(*) FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"`+join+where), args...).Scan(&n)
+	return n, err
 }
 
 // attachDetails batch-loads urls / subLinks / tags (avoids N+1).
