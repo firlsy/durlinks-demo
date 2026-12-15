@@ -718,9 +718,9 @@ func TestLinkTableColumnParity(t *testing.T) {
 		withSelect bool
 		columns    int
 	}{
-		{"发布库", true, true, 12},
-		{"分组页", false, false, 10},
-		{"精选", true, false, 11},
+		{"发布库", true, true, 13},
+		{"分组页", false, false, 11},
+		{"精选", true, false, 12},
 	} {
 		var head, body bytes.Buffer
 		if err := adminTemplate.ExecuteTemplate(&head, "linksTableHead", linkRowsOf(row, tc.withCheck, tc.withSelect)); err != nil {
@@ -734,6 +734,21 @@ func TestLinkTableColumnParity(t *testing.T) {
 		td := strings.Count(body.String(), "<td")
 		if th != tc.columns || td != tc.columns {
 			t.Fatalf("%s 列数应为 %d，实际 th=%d td=%d", tc.name, tc.columns, th, td)
+		}
+		// 编辑独立成列、操作合并其余（2026-12-16）：两列的表头与单元格标记
+		// 必须成对出现，sticky 定位靠 col-edit/col-ops 类名。
+		for _, marker := range []string{"col-edit", "col-ops"} {
+			if !strings.Contains(head.String(), marker) || !strings.Contains(body.String(), marker) {
+				t.Fatalf("%s 缺少拆列标记 %s", tc.name, marker)
+			}
+		}
+		// 单行 AI 补料按钮只从发布管理移除；精选与分组页保留并并入操作列。
+		hasAI := strings.Contains(body.String(), "enrichOne(")
+		if tc.withSelect && hasAI {
+			t.Fatalf("%s 不应再渲染单行 AI 按钮", tc.name)
+		}
+		if !tc.withSelect && !hasAI {
+			t.Fatalf("%s 应保留单行 AI 按钮", tc.name)
 		}
 	}
 }

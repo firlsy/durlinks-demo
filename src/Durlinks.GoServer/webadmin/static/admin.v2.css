@@ -1203,3 +1203,58 @@ h1, h2, h3 { letter-spacing: -.01em; }
 
 /* Panels: softer large radius to match the public cards */
 .console .panel { border-radius: var(--r-lg); box-shadow: var(--shadow); }
+
+/* ---------- Link table split columns (2026-12-16) ----------
+   编辑 stands alone, 操作 merges the rest. The link column has a fixed
+   width and the name column absorbs the slack, so no blank band opens up
+   after the URL on wide panels; 形式/分组/平台/发布库 are wide enough for
+   their usual values (longer ones ellipsis with a title tooltip).
+   When the panel is narrower than the table min-width, the table scrolls
+   inside .table-scroll and 编辑/操作 stay pinned to the right edge
+   (--ops-w mirrors the 操作 colgroup width; the column-resize JS keeps
+   it in sync when the user drags that border). */
+.console .grid .url-cell { max-width: none; }
+.console .grid .multi-cell { max-width: none; }
+.console .links-grid { --ops-w: 186px; }
+.console .links-column .publish-links-grid { min-width: 1060px; }
+.console .links-column .featured-links-grid { --ops-w: 276px; min-width: 1280px; }
+.console .catlinks-column .links-grid { --ops-w: 178px; min-width: 1008px; }
+.console .grid.featured-links-grid .row-actions button {
+  flex: 0 0 auto; margin-right: 0;
+  height: 26px; padding: 0 8px;
+  font-size: 11px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.console .links-grid th.col-edit, .console .links-grid td.col-edit,
+.console .links-grid th.col-ops, .console .links-grid td.col-ops {
+  position: sticky; z-index: 3; background: var(--surface);
+}
+.console .links-grid th.col-ops, .console .links-grid td.col-ops {
+  right: 0; box-shadow: -8px 0 10px -8px rgba(16, 24, 40, .18);
+}
+.console .links-grid th.col-edit, .console .links-grid td.col-edit { right: var(--ops-w); }
+.console .links-grid thead th.col-edit, .console .links-grid thead th.col-ops {
+  background: #f7f9f6; z-index: 4;
+}
+.console .links-grid tbody tr:hover td.col-edit,
+.console .links-grid tbody tr:hover td.col-ops { background: #f7faf8; }
+.console .links-grid tbody tr.row-dead td.col-edit,
+.console .links-grid tbody tr.row-dead td.col-ops { background: #fdf6ef; }
+.console .links-grid tbody tr.row-dead:hover td.col-edit,
+.console .links-grid tbody tr.row-dead:hover td.col-ops { background: #fbf0e4; }
+.console .links-grid td.col-edit .row-actions-in button { flex: 1 1 auto; }
+
+/* The generic first-column width (34px, meant for the publish checkbox)
+   must not crush the name column on featured/categories, where the name
+   is the auto-width column that absorbs the slack. */
+.console .featured-links-grid th:nth-child(1), .console .featured-links-grid td:nth-child(1),
+.console .catlinks-column .links-grid th:nth-child(1), .console .catlinks-column .links-grid td:nth-child(1) {
+  width: auto;
+}
+/* Narrow panels: let the bulk/move button groups wrap instead of
+   pushing the page sideways (1280px publish toolbar). */
+.console .links-column .top-bar .bulk-group,
+.console .links-column .top-bar .move-group { flex-wrap: wrap; max-width: 100%; }
+@media (max-width: 1500px) {
+  .console .links-column .publish-bar { flex-wrap: wrap; }
+}

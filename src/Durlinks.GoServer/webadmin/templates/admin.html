@@ -3,24 +3,41 @@
 {{ end }}
 
 {{ define "linksTableHead" }}
-  {{ if .WithCheck }}
+  {{/* Column budget (2026-12-16 split): 编辑 gets its own narrow column and
+       操作 keeps the rest, so neither is squeezed. The name column is the
+       only auto-width one: it absorbs whatever the panel leaves over, which
+       keeps the link column from ballooning into blank space on wide
+       screens (featured) while 形式/分组/平台/发布库 get fixed widths wide
+       enough for their usual values. Variants: publish (WithSelect, no
+       per-row AI button), featured (WithCheck, AI + star-sort in 操作),
+       categories (no check column, AI kept). --ops-w on the table mirrors
+       the 操作 width for the sticky edit column offset. */}}
+  {{ if .WithSelect }}
               <colgroup>
-                {{ if .WithSelect }}<col style="width:30px">{{ end }}<col style="width:260px"><col><col style="width:50px">
-                <col style="width:56px"><col style="width:76px"><col style="width:68px">
-                <col style="width:62px"><col style="width:56px"><col style="width:72px">
-                <col style="width:66px"><col style="width:260px">
+                <col style="width:30px"><col><col style="width:118px"><col style="width:62px">
+                <col style="width:78px"><col style="width:74px"><col style="width:74px">
+                <col style="width:50px"><col style="width:64px"><col style="width:52px">
+                <col style="width:52px"><col style="width:48px"><col style="width:186px">
+              </colgroup>
+  {{ else if .WithCheck }}
+              <colgroup>
+                <col><col style="width:205px"><col style="width:68px">
+                <col style="width:90px"><col style="width:90px"><col style="width:90px">
+                <col style="width:56px"><col style="width:64px"><col style="width:62px">
+                <col style="width:52px"><col style="width:54px"><col style="width:276px">
               </colgroup>
   {{ else }}
               <colgroup>
-                {{ if .WithSelect }}<col style="width:30px">{{ end }}<col style="width:170px"><col><col style="width:54px">
-                <col style="width:62px"><col style="width:84px"><col style="width:78px">
-                <col style="width:52px"><col style="width:56px"><col style="width:66px"><col style="width:260px">
+                <col><col style="width:152px"><col style="width:62px">
+                <col style="width:80px"><col style="width:80px"><col style="width:80px">
+                <col style="width:54px"><col style="width:64px">
+                <col style="width:48px"><col style="width:50px"><col style="width:178px">
               </colgroup>
   {{ end }}
               <thead><tr>
                 {{ if .WithSelect }}<th title="全选/取消全选当前列表"><input type="checkbox" id="checkAll"></th>{{ end }}
                 <th>名称</th><th>链接</th><th>形式</th><th>分组</th>
-                <th>平台</th><th>发布库</th><th>来源</th><th>状态</th>{{ if .WithCheck }}<th>检测</th>{{ end }}<th title="前台主链接点击：累计 / 近 7 天（近 7 天自功能上线起统计，上线前的点击不计入）">点击</th><th>操作</th>
+                <th>平台</th><th>发布库</th><th>来源</th><th>状态</th>{{ if .WithCheck }}<th>检测</th>{{ end }}<th title="前台主链接点击：累计 / 近 7 天（近 7 天自功能上线起统计，上线前的点击不计入）">点击</th><th class="col-edit">编辑</th><th class="col-ops">操作</th>
               </tr></thead>
 {{ end }}
 
@@ -43,7 +60,7 @@
                     </div>
                   </td>
                   <td><button type="button" class="url-cell" data-url="{{ .URL }}" onclick="copyLink(this)" title="点击复制链接：{{ .URL }}">{{ .URL }}</button></td>
-                  <td>{{ .LinkType }}</td>
+                  <td><span class="multi-cell" title="{{ .LinkType }}">{{ .LinkType }}</span></td>
                   <td><span class="multi-cell" title="{{ .GroupName }}">{{ .GroupName }}</span></td>
                   <td><span class="multi-cell" title="{{ ptr .Platform }}">{{ ptr .Platform }}</span></td>
                   <td><span class="multi-cell" title="{{ ptr .LibraryName }}">{{ ptr .LibraryName }}</span></td>
@@ -51,15 +68,19 @@
                   <td>{{ if eq .SubmissionState 1 }}待审核{{ else if .AutoHiddenAt }}自动隐藏{{ else if .IsHidden }}已隐藏{{ else if not .LibraryID }}无发布库{{ else if not .LibraryVisible }}库不可见{{ else }}可见{{ end }}</td>
                   {{ if $withCheck }}<td class="publish-check-cell"><span class="badge {{ if .CheckStatus }}check-{{ .CheckStatus }}{{ else }}check-none{{ end }}" title="{{ .CheckError }}">{{ .CheckStatusLabel }}</span></td>{{ end }}
                   <td class="click-cell" title="累计 {{ .ClickCount }} · 近7天 {{ .Clicks7d }}（近 7 天自功能上线起统计）{{ if .LastClickedAt }} · 最近点击 {{ ptr .LastClickedAt }}{{ end }}">{{ .ClickCount }}<span class="clicks-7d">7天 {{ .Clicks7d }}</span></td>
-                  <td class="row-actions">
+                  <td class="row-actions col-edit">
+                    <div class="row-actions-in">
+                    <button onclick="openLinkEdit({{ .ID }})">编辑</button>
+                    </div>
+                  </td>
+                  <td class="row-actions col-ops">
                     <div class="row-actions-in">
                     {{ if $withCheck }}<button onclick="runCheckOne({{ .ID }},this)" title="检测这条链接是否有效">检测</button>{{ end }}
-                    <button onclick="openLinkEdit({{ .ID }})">编辑</button>
                     {{ if eq .SubmissionState 1 }}<button disabled title="待审核的投稿不能更改隐藏状态，请先审核">待审核</button>{{ else }}<button onclick="setHidden({{ .ID }},{{ if .IsHidden }}false{{ else }}true{{ end }})">{{ if .IsHidden }}显示{{ else }}隐藏{{ end }}</button>{{ end }}
                     <button class="star-btn{{ if .IsStarred }} on{{ end }}" data-starred="{{ if .IsStarred }}1{{ else }}0{{ end }}" onclick="setStar({{ .ID }},this)" title="{{ if .IsStarred }}取消精选{{ else }}加入精选{{ end }}">{{ if .IsStarred }}★ 精选{{ else }}☆ 精选{{ end }}</button>
                     {{ if $withStarSort }}<button onclick="moveStarred({{ .ID }},-1,this)" title="精选排序上移">↑</button><button onclick="moveStarred({{ .ID }},1,this)" title="精选排序下移">↓</button>{{ end }}
-                    <button onclick="enrichOne({{ .ID }})">AI</button>
-                    <button class="danger" onclick="delOne({{ .ID }})">×</button>
+                    {{ if not $withSelect }}<button onclick="enrichOne({{ .ID }})" title="AI 补料这条链接">AI</button>{{ end }}
+                    <button class="danger" onclick="delOne({{ .ID }})" title="删除这条链接">×</button>
                     </div>
                   </td>
                 </tr>
@@ -418,6 +439,8 @@
               <span class="bar-sep" aria-hidden="true"></span>
               <button onclick="startIconBackfill()" title="为缺少图标的链接抓取站点 favicon：勾选时只补勾选的，未勾选时补最久未抓取的 200 条；同一域名 30 分钟内只抓一次">补图标</button>
               <span class="enrich-progress" id="iconProgress" style="display:none"></span>
+              <span class="bar-sep" aria-hidden="true"></span>
+              <button id="batchCheckBtn" onclick="batchCheckSelected(this)" disabled title="检测勾选的链接是否有效（服务端检测，提交到任务中心队列）">检测</button>
             </div>
 
             </div>
@@ -477,7 +500,7 @@
 
           {{ if .Links }}
           <div class="table-scroll">
-          <table class="grid links-grid publish-links-grid">
+          <table class="grid links-grid featured-links-grid">
             {{ $rows := rows .Links true false (not .Q) }}
             {{ template "linksTableHead" $rows }}
             <tbody>
@@ -898,7 +921,7 @@
               {{ template "linksTableHead" $rows }}
               <tbody>
               {{ template "linkRows" $rows }}
-              {{ if eq .CatLinkTotal 0 }}<tr><td colspan="10"><span class="hint">没有匹配的链接</span></td></tr>{{ end }}
+              {{ if eq .CatLinkTotal 0 }}<tr><td colspan="11"><span class="hint">没有匹配的链接</span></td></tr>{{ end }}
               </tbody>
             </table>
           </div>

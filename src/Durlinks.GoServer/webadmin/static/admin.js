@@ -381,6 +381,11 @@
     if (el) el.textContent = String(ids.length);
     var scope = document.getElementById('enrichScope');
     if (scope) scope.textContent = ids.length ? ('✦ AI 补料（已选 ' + ids.length + ' 条）') : '✦ AI 补料';
+    var checkBtn = document.getElementById('batchCheckBtn');
+    if (checkBtn && !checkBtn.getAttribute('data-running')) {
+      checkBtn.disabled = !ids.length;
+      checkBtn.textContent = ids.length ? ('检测（' + ids.length + '）') : '检测';
+    }
     syncTriState(document.getElementById('checkAll'), document.querySelectorAll('.row-check'));
   }
   var checkAll = document.getElementById('checkAll');
@@ -419,6 +424,49 @@
         reloadSoon('已' + (hide ? '隐藏' : '显示') + ' ' + n + ' 条' + extra);
       } else flash(r.data.message || '操作失败', true);
     });
+  };
+  // AI 补料行「检测」：对勾选链接做服务端批量检测，复用任务中心的
+  // scope=selected 队列（上限 500 条，超限确认后只发前 500 条）。
+  // 反馈与单条检测一致：按钮转「检测中…」，轮询到任务结束自动刷新列表；
+  // 排队/去重命中时闪任务中心同款提示。
+  window.batchCheckSelected = function (btn) {
+    var ids = needSel(); if (!ids) return;
+    var submit = function (sendIds) {
+      if (btn) {
+        btn.setAttribute('data-label', '检测');
+        btn.setAttribute('data-running', '1');
+        btn.disabled = true;
+        btn.textContent = '检测中…';
+      }
+      var done = function () {
+        if (btn) btn.removeAttribute('data-running');
+        resetStandaloneCheck(btn);
+        refreshSel();
+      };
+      api('/api/admin/checks/run', 'POST', { ids: sendIds, scope: 'selected', source: 'server' }).then(function (r) {
+        if (!r.ok) { done(); flash(r.data.message || '启动检测失败', true); return; }
+        var t = r.data || {};
+        if (t.deduplicated) {
+          flash('已有相同检测任务在进行中（已检测 ' + (t.done || 0) + '/' + (t.total || 0) + ' 条），未重复创建');
+        } else if (t.status === 'queued' && (t.queuePosition || 0) > 1) {
+          flash('已提交检测任务，排队第 ' + t.queuePosition + ' 位，共 ' + (t.total || 0) + ' 条，可在任务中心查看');
+        } else {
+          flash('已开始检测选中的 ' + (t.total || sendIds.length) + ' 条');
+        }
+        // pollStandaloneCheck resets the button and reloads the list when
+        // this task leaves the queue; clear the running marker first so
+        // refreshSel can re-enable the button after the reset.
+        if (btn) btn.removeAttribute('data-running');
+        pollStandaloneCheck(btn, t.id);
+      }).catch(function () { done(); flash('启动检测失败', true); });
+    };
+    if (ids.length > 500) {
+      ask('检测选中', '已选 ' + ids.length + ' 条，本轮最多检测前 500 条（按编号顺序），其余 ' +
+        (ids.length - 500) + ' 条本次不检测，需再勾选跑下一轮。继续？', 'confirm', '',
+        function () { submit(ids.slice(0, 500)); });
+      return;
+    }
+    submit(ids);
   };
   window.batchDel = function () {
     var ids = needSel(); if (!ids) return;
@@ -5754,11 +5802,17 @@
       for (var j = 0; j < heads.length; j++) out.push(Math.round(heads[j].getBoundingClientRect().width));
       return out;
     }
+    /* The last column is 操作: its buttons must always fit, so its floor
+       is the template default width (publish/featured/categories differ).
+       --ops-w mirrors the applied width so the sticky 编辑 column keeps
+       sitting flush against 操作 while scrolling or after a drag. */
+    var opsMin = defaults[defaults.length - 1] || 190;
     function applyWidths(list) {
       for (var j = 0; j < cols.length; j++) {
-        /* Ops column must fit its five buttons (~189px + cell padding);
-           clamp it so a narrow saved width can't push the last button out. */
-        if (list[j] > 0) cols[j].style.width = (j === cols.length - 1 ? Math.max(list[j], 205) : list[j]) + 'px';
+        if (list[j] > 0) cols[j].style.width = (j === cols.length - 1 ? Math.max(list[j], opsMin) : list[j]) + 'px';
+      }
+      if (list[list.length - 1] > 0) {
+        table.style.setProperty('--ops-w', Math.max(list[list.length - 1], opsMin) + 'px');
       }
     }
 
@@ -5787,7 +5841,7 @@
     });
     document.addEventListener('mousemove', function (e) {
       if (!drag) return;
-      var min = drag.idx === 0 ? 28 : (drag.idx === cols.length - 1 ? 205 : 48);
+      var min = drag.idx === 0 ? 28 : (drag.idx === cols.length - 1 ? opsMin : 48);
       drag.widths[drag.idx] = Math.max(min, drag.startWidth + e.clientX - drag.startX);
       applyWidths(drag.widths);
     });
