@@ -278,6 +278,20 @@ func (d *DB) migrate() error {
 		d.execIgnore(`ALTER TABLE "Links" ADD COLUMN "MemoryPoint" TEXT NOT NULL DEFAULT ''`)
 	}
 
+	// Manual-ok mark （人工可用）: an admin vouches that a link works even
+	// though probes fail (anti-bot challenge, login wall, region block).
+	// ManualOkAt is when, ManualOkBy who; while set, CheckStatus stays
+	// 'ok' with CheckSource 'manual' and probe verdicts no longer land
+	// (checks.go). No index: the mark is read per-row with the link, and
+	// an index here would have to live after this ALTER anyway (the
+	// IX_Links_IsStarred lesson).
+	if !d.columnExists("Links", "ManualOkAt") {
+		d.execIgnore(`ALTER TABLE "Links" ADD COLUMN "ManualOkAt" ` + tsType + ` NULL`)
+	}
+	if !d.columnExists("Links", "ManualOkBy") {
+		d.execIgnore(`ALTER TABLE "Links" ADD COLUMN "ManualOkBy" TEXT NOT NULL DEFAULT ''`)
+	}
+
 	// Site-wide library hiding: IsSiteHidden is the master switch above the
 	// web/client channel switches. A hidden library (and its links) vanishes
 	// from every surface except the manage-libraries dialog; data is kept and

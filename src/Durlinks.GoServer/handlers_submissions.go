@@ -218,9 +218,18 @@ func (a *App) reviewSubmission(w http.ResponseWriter, r *http.Request, approve b
 		state = SubmissionApproved
 		// M1 (global logic 2026-12-10): approval clears any probe state the
 		// row accumulated — a fresh link starts clean, so one later failure
-		// cannot re-hide it (same set the edit-URL path clears).
+		// cannot re-hide it (same set the edit-URL path clears). A
+		// manual-ok mark set during review is the exception: pending
+		// rows may be marked (like starring), and the mark survives
+		// approval with its ok/manual verdict — clearing the status
+		// while keeping ManualOkAt would leave a marked-but-unchecked
+		// row whose probes never land again. The CASEs read the
+		// pre-update ManualOkAt, so marked rows keep ok/manual and
+		// unmarked rows clear exactly as before.
 		res, err = tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsHidden" = `+a.db.False()+`, "SubmissionState" = ?,
-			"CheckStatus" = '', "CheckSource" = '', "CheckHttp" = 0, "CheckError" = '', "CheckLatency" = 0, "CheckedAt" = NULL,
+			"CheckStatus" = CASE WHEN "ManualOkAt" IS NOT NULL THEN 'ok' ELSE '' END,
+			"CheckSource" = CASE WHEN "ManualOkAt" IS NOT NULL THEN 'manual' ELSE '' END,
+			"CheckHttp" = 0, "CheckError" = '', "CheckLatency" = 0, "CheckedAt" = NULL,
 			"CheckFailedAt" = NULL, "CheckFailStreak" = 0, "AutoHiddenAt" = NULL, "CheckAi" = '', "CheckAiAt" = NULL
 			WHERE "Id" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()),
 			state, id, SubmissionPending)

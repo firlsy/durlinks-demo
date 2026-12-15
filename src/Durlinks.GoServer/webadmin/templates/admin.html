@@ -36,6 +36,7 @@
                       {{ template "linkIconBadge" . }}
                       <span class="cell-name">
                         <a class="cell-title" href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .Title }}">{{ .Title }}</a>
+                        {{ if .ManualOkAt }}<span class="badge manual-ok" title="人工标记可用：检测结果不再改变状态{{ if .ManualOkBy }} · 标记人 {{ .ManualOkBy }}{{ end }} · {{ ptr .ManualOkAt }}">人工可用</span>{{ end }}
                         {{ if .MemoryPoint }}<span class="cell-memory" title="记忆点（仅管理员可见）：{{ .MemoryPoint }}">记忆点：{{ .MemoryPoint }}</span>{{ end }}
                         <span class="cell-sub" title="{{ ptr .Summary }}">{{ ptr .Summary }}</span>
                       </span>
@@ -617,6 +618,8 @@
             <button class="primary" id="checkRunAllBtn" onclick="runChecks('all')">检测全部</button>
             <button id="checkRunSelBtn" onclick="runChecksSelected()">检测选中</button>
             <button id="checkClearSelBtn" onclick="clearCheckSel()" disabled>清除勾选</button>
+            <button id="checkBatchManualOkBtn" onclick="batchManualOk(true)" disabled title="把勾选行标记为人工可用，标记后检测结果不再改变其状态（检测误判时用）">批量标记可用</button>
+            <button id="checkBatchManualOkOffBtn" onclick="batchManualOk(false)" disabled title="取消勾选行的人工可用标记，恢复以检测结果为准">批量取消标记</button>
             <button id="checkRunFailedBtn" onclick="runChecks('failed')">重检失败项</button>
             <button id="checkRunGreyBtn" onclick="runChecks('autohidden')" disabled title="重检全部自动隐藏的灰链，恢复的自动回到前台">重检灰链</button>
             <button id="checkAnalyzeBtn" onclick="analyzeChecks()" title="对勾选行（未勾选则对全部异常行）做 AI 分析">AI 分析异常</button>
@@ -1308,6 +1311,10 @@
             <textarea id="lfSummary" rows="2" placeholder="一句话摘要"></textarea>
             <label>记忆点/内部备注（仅管理员可见，前台不显示；可在管理端搜索，≤500 字）</label>
             <textarea id="lfMemoryPoint" rows="2" maxlength="500" placeholder="一句话记忆提示，如：查 X 时用这个"></textarea>
+            <div id="lfManualOkRow">
+              <label class="notify-switch" style="margin-top:12px"><input type="checkbox" id="lfManualOk"> 人工标记可用（检测误判时）</label>
+              <div class="notify-tip" style="margin:4px 0 0 22px">标记后检测结果不再改变状态；修改 URL 将自动清除标记</div>
+            </div>
             <div class="check-history" id="checkHistory" style="display:none">
               <div class="check-history-head"><span>检查历史</span><span class="hint" id="checkHistoryMeta"></span></div>
               <div id="checkHistoryList"></div>

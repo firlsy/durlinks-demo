@@ -612,14 +612,18 @@ func (a *App) checkScopeWhereBounds(scope string, checkedSince, createdBefore ti
 	}
 	switch scope {
 	case "failed":
-		condition += ` AND ` + checkFailedSQL(`l."CheckStatus"`)
+		// Manual-ok rows carry status 'ok', so they are already out;
+		// the explicit ManualOkAt guard keeps a legacy/inconsistent
+		// marked-but-failed row out of the re-check set too — the
+		// admin's vouch outranks the probe either way.
+		condition += ` AND ` + checkFailedSQL(`l."CheckStatus"`) + ` AND l."ManualOkAt" IS NULL`
 		return condition, args, ` ORDER BY l."CheckedAt", l."Id"`
 	case "autohidden":
 		// Grey links: hidden by the Phase 3 auto-hide, not by hand. A
 		// healthy verdict unhides them (see writeCheckResult); a manual
 		// hide has no marker and is never in this set. Longest-hidden
 		// first — those had the most time to recover.
-		condition += ` AND l."AutoHiddenAt" IS NOT NULL`
+		condition += ` AND l."AutoHiddenAt" IS NOT NULL AND l."ManualOkAt" IS NULL`
 		return condition, args, ` ORDER BY l."AutoHiddenAt", l."Id"`
 	default: // all: never-checked first, then least recently checked
 		return condition, args, ` ORDER BY CASE WHEN l."CheckedAt" IS NULL THEN 0 ELSE 1 END, l."CheckedAt", l."Id"`
@@ -732,12 +736,17 @@ func (a *App) runCheckJob(targets []checkTarget, scope string) {
 		defer cancel()
 		res := a.checkOneLink(ctx, t.URL)
 		a.storeCheckResultForURL(t.ID, res, t.URL)
+		// Counter rule shared with the queue tasks: a manual-ok row's
+		// failed probe counts as ok (see effectiveCheckStatusForCount),
+		// so this job's Failed, its message and the notification
+		// 异常 count match the chips and the filtered samples.
+		effective := effectiveCheckStatusForCount(res.Status, a.manualOkMarked(t.ID))
 
 		mu.Lock()
 		done++
-		if res.Status == checkUnsupported {
+		if effective == checkUnsupported {
 			unsupported++
-		} else if res.Status == checkOK {
+		} else if effective == checkOK {
 			okCount++
 		} else {
 			failCount++
@@ -916,15 +925,15 @@ func (a *App) storeCheckResultTxForURLTask(tx *sql.Tx, id int, res checkResult, 
 	// the server one it read before the server write landed. The browser
 	// UPDATE additionally carries AND CheckSource<>'server' as a
 	// conditional-write guard, checked via RowsAffected.
-	selectSQL := `SELECT "Url","IsDeleted","SubmissionState","CheckStatus","CheckSource","CheckFailedAt","CheckFailStreak","AutoHiddenAt","IsHidden" FROM "Links" WHERE "Id" = ?`
+	selectSQL := `SELECT "Url","IsDeleted","SubmissionState","CheckStatus","CheckSource","CheckFailedAt","CheckFailStreak","AutoHiddenAt","IsHidden","ManualOkAt" FROM "Links" WHERE "Id" = ?`
 	if a.db.pg {
 		selectSQL += ` FOR UPDATE`
 	}
 	var curURL, oldStatus, oldSource string
-	var oldFailedAtRaw, oldAutoHiddenRaw, oldHiddenRaw, deletedRaw any
+	var oldFailedAtRaw, oldAutoHiddenRaw, oldHiddenRaw, deletedRaw, manualOkAtRaw any
 	var oldStreak, submissionState int
 	readErr := tx.QueryRow(a.db.Rebind(selectSQL), id).
-		Scan(&curURL, &deletedRaw, &submissionState, &oldStatus, &oldSource, &oldFailedAtRaw, &oldStreak, &oldAutoHiddenRaw, &oldHiddenRaw)
+		Scan(&curURL, &deletedRaw, &submissionState, &oldStatus, &oldSource, &oldFailedAtRaw, &oldStreak, &oldAutoHiddenRaw, &oldHiddenRaw, &manualOkAtRaw)
 	// probeURL is the first URL the probe actually fetched, recorded on
 	// the history row: the dispatch-time URL when bound, else the row's
 	// current first URL (unbound legacy callers probed the row itself).
@@ -962,6 +971,29 @@ func (a *App) storeCheckResultTxForURLTask(tx *sql.Tx, id int, res checkResult, 
 		})
 		return nil
 	}
+	// stampManualLoser is stampOnly for a probe verdict on a manual-ok
+	// row: the admin's vouch outranks every probe, server and browser
+	// alike, so the verdict does not land — CheckedAt is stamped (the
+	// probe happened; task counters are the caller's and stay as they
+	// are) and history records the verdict as Applied=false with
+	// streakAfter=0 (a marked row has no failure streak) and the
+	// row's current hidden state.
+	stampManualLoser := func() error {
+		checked := isoTime(time.Now())
+		wres, werr := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "CheckedAt" = ? WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1`), checked, id)
+		if werr != nil {
+			return werr
+		}
+		if n, _ := wres.RowsAffected(); n == 0 {
+			return nil // left the check universe: no history, like other drops
+		}
+		a.appendCheckHistoryBestEffort(tx, id, checkHistoryEntry{
+			checkedAt: checked, res: res, source: source, taskID: taskID,
+			url: probeURL, streakAfter: 0, hiddenAfter: scanBool(oldHiddenRaw),
+			applied: false,
+		})
+		return nil
+	}
 	if readErr == sql.ErrNoRows {
 		return nil // row is gone; nothing to write a verdict onto
 	}
@@ -986,6 +1018,15 @@ func (a *App) storeCheckResultTxForURLTask(tx *sql.Tx, id int, res checkResult, 
 	oldFailedAt := scanTime(oldFailedAtRaw)
 	oldAutoHidden := scanTime(oldAutoHiddenRaw)
 	oldHidden := scanBool(oldHiddenRaw)
+	// Manual-ok guard, judged BEFORE the browser-loser branch: a
+	// marked row's verdict is the admin's, so neither a server failure
+	// (which would otherwise start the streak toward auto-hide) nor a
+	// browser verdict (whose loser rule only knows server-vs-browser)
+	// may overwrite ok/manual. The probe still stamps CheckedAt and
+	// lands in history as unapplied.
+	if !scanTime(manualOkAtRaw).IsZero() {
+		return stampManualLoser()
+	}
 	if source == checkTaskSourceBrowser && readErr == nil && oldSource == checkTaskSourceServer {
 		// Stronger server verdict already on the row: neither a browser
 		// ok (opaque, weak) nor a browser unreachable/timeout (possibly
@@ -1059,7 +1100,10 @@ func (a *App) storeCheckResultTxForURLTask(tx *sql.Tx, id int, res checkResult, 
 	}
 	// The deleted/pending predicate rides on the UPDATE too (not just the
 	// locked read), so the guard holds even where row locks do not.
-	updateSQL := `UPDATE "Links" SET "CheckStatus" = ?, "CheckHttp" = ?, "CheckError" = ?, "CheckLatency" = ?, "CheckedAt" = ?, "CheckSource" = ?, "CheckFailedAt" = ?, "CheckFailStreak" = ?, "IsHidden" = ?, "AutoHiddenAt" = ?, "CheckAi" = '', "CheckAiAt" = NULL WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False() + ` AND "SubmissionState" <> 1`
+	// The ManualOkAt predicate rides on the UPDATE too (not just the
+	// locked read), so a mark landing between read and write — on an
+	// engine/path without the row lock — still wins over this verdict.
+	updateSQL := `UPDATE "Links" SET "CheckStatus" = ?, "CheckHttp" = ?, "CheckError" = ?, "CheckLatency" = ?, "CheckedAt" = ?, "CheckSource" = ?, "CheckFailedAt" = ?, "CheckFailStreak" = ?, "IsHidden" = ?, "AutoHiddenAt" = ?, "CheckAi" = '', "CheckAiAt" = NULL WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False() + ` AND "SubmissionState" <> 1 AND "ManualOkAt" IS NULL`
 	if source == checkTaskSourceBrowser {
 		updateSQL += ` AND COALESCE("CheckSource",'') <> 'server'`
 	}
@@ -1069,6 +1113,13 @@ func (a *App) storeCheckResultTxForURLTask(tx *sql.Tx, id int, res checkResult, 
 		return err
 	}
 	if n, _ := wres.RowsAffected(); n == 0 {
+		// A manual-ok mark may have landed first (the UPDATE guard
+		// above tripped on it): stamp + unapplied history, exactly
+		// like the read-side manual branch.
+		var nowManualOkAt any
+		if qerr := tx.QueryRow(a.db.Rebind(`SELECT "ManualOkAt" FROM "Links" WHERE "Id" = ?`), id).Scan(&nowManualOkAt); qerr == nil && !scanTime(nowManualOkAt).IsZero() {
+			return stampManualLoser()
+		}
 		if source == checkTaskSourceBrowser {
 			// Guard tripped: a server verdict landed first. Keep it; stamp
 			// CheckedAt and record the unapplied browser verdict, like
@@ -1097,6 +1148,14 @@ func (a *App) storeCheckResultTxForURLTask(tx *sql.Tx, id int, res checkResult, 
 // the task scope ("all" / "failed" / "autohidden" / "scheduled" /
 // "selected"); total is how many links the run probed.
 func (a *App) notifyCheckFailures(scope, summary string, total int, failedIDs []int) {
+	// Manual-ok rows are never failure samples: the probe may have
+	// failed, but the admin already vouched for the link — waking
+	// them about it (or listing it as 异常 with its ok status) would
+	// contradict the mark. The in-memory failedIDs can still carry
+	// rows marked after their probe was counted, so the filter lives
+	// here, at the sample choke point. If every failure
+	// was a marked row, no notification goes out at all.
+	failedIDs = a.excludeManualOkIDs(failedIDs)
 	if len(failedIDs) == 0 {
 		return
 	}
@@ -1153,6 +1212,12 @@ func checkScopeLabel(scope string) string {
 // analyzeCheckFailures runs the model over failed rows in the background (used by
 // auto-analysis after a run).
 func (a *App) analyzeCheckFailures(ids []int, limit int) {
+	// Same exclusion as the notification samples, before the limit
+	// truncation so marked rows never eat AI analysis slots.
+	ids = a.excludeManualOkIDs(ids)
+	if len(ids) == 0 {
+		return
+	}
 	cfg, err := a.defaultLLMConfig()
 	if err != nil || cfg == nil {
 		return
@@ -1182,10 +1247,17 @@ func (a *App) analyzeCheckRow(ctx context.Context, cfg *LlmConfig, id int) (stri
 		title, linkURL, status, checkErr, finalURL string
 		httpCode                                   int
 	)
-	err := a.db.sql.QueryRow(a.db.Rebind(`SELECT "Title","Url","CheckStatus","CheckHttp","CheckError" FROM "Links" WHERE "Id" = ?`), id).
-		Scan(&title, &linkURL, &status, &httpCode, &checkErr)
+	var manualOkAtRaw any
+	err := a.db.sql.QueryRow(a.db.Rebind(`SELECT "Title","Url","CheckStatus","CheckHttp","CheckError","ManualOkAt" FROM "Links" WHERE "Id" = ?`), id).
+		Scan(&title, &linkURL, &status, &httpCode, &checkErr, &manualOkAtRaw)
 	if err != nil {
 		return "", err
+	}
+	if !scanTime(manualOkAtRaw).IsZero() {
+		// Marked 人工可用： the admin already judged this link; an AI
+		// failure note next to the ok/manual verdict would contradict
+		// the mark (and the next mark-clear would keep the stale note).
+		return "", errors.New("该链接已标记人工可用，无需分析")
 	}
 	if checkSuccess(status) {
 		return "", errors.New("该链接状态正常，无需分析")

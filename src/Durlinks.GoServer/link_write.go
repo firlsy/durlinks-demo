@@ -144,6 +144,17 @@ func (a *App) softDeleteInChunks(ids []int, chunk int) (int, error) {
 }
 
 func (a *App) insertLink(tx *sql.Tx, l *Link) (int, error) {
+	// A restored manual-ok mark (data-package import) lands with its
+	// pinned ok/manual verdict; every other insert path leaves
+	// ManualOkAt nil and the row starts unchecked, as before.
+	checkStatus, checkSource := "", ""
+	var manualOkAt any
+	manualOkBy := ""
+	if l.ManualOkAt != nil && !l.ManualOkAt.IsZero() {
+		checkStatus, checkSource = checkOK, checkSourceManual
+		manualOkAt = a.manualOkTimeArg(*l.ManualOkAt)
+		manualOkBy = strings.TrimSpace(l.ManualOkBy)
+	}
 	// The memory point is stored trimmed on every insert path (create,
 	// import, copy, submission): a whitespace-only note would otherwise
 	// block the fill-only AI draft forever and skew the package stats.
@@ -159,19 +170,21 @@ func (a *App) insertLink(tx *sql.Tx, l *Link) (int, error) {
 	if a.db.pg {
 		var id int
 		err := tx.QueryRow(a.db.Rebind(`INSERT INTO "Links"
-			("SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","CreatedAt","ImportSource","IsHidden","IsDeleted","SubmissionState","SubmissionId","LibraryId","PendingTags","MemoryPoint")
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING "Id"`),
+			("SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","CreatedAt","ImportSource","IsHidden","IsDeleted","SubmissionState","SubmissionId","LibraryId","PendingTags","MemoryPoint","ManualOkAt","ManualOkBy","CheckStatus","CheckSource")
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING "Id"`),
 			l.SortOrder, l.LinkType, l.GroupName, l.Title, l.URL, nptr(l.ExtractCode), nptr(l.ExpireAt), nptr(l.Platform),
 			nptr(l.Version), nptr(l.Remark), nptr(l.Summary), created, int(l.ImportSource), a.db.BoolValue(l.IsHidden),
-			a.db.BoolValue(l.IsDeleted), l.SubmissionState, l.SubmissionID, l.LibraryID, l.PendingTags, l.MemoryPoint).Scan(&id)
+			a.db.BoolValue(l.IsDeleted), l.SubmissionState, l.SubmissionID, l.LibraryID, l.PendingTags, l.MemoryPoint,
+			manualOkAt, manualOkBy, checkStatus, checkSource).Scan(&id)
 		return id, err
 	}
 	res, err := tx.Exec(a.db.Rebind(`INSERT INTO "Links"
-		("SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","CreatedAt","ImportSource","IsHidden","IsDeleted","SubmissionState","SubmissionId","LibraryId","PendingTags","MemoryPoint")
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
+		("SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","CreatedAt","ImportSource","IsHidden","IsDeleted","SubmissionState","SubmissionId","LibraryId","PendingTags","MemoryPoint","ManualOkAt","ManualOkBy","CheckStatus","CheckSource")
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
 		l.SortOrder, l.LinkType, l.GroupName, l.Title, l.URL, nptr(l.ExtractCode), nptr(l.ExpireAt), nptr(l.Platform),
 		nptr(l.Version), nptr(l.Remark), nptr(l.Summary), created, int(l.ImportSource),
-		a.db.BoolValue(l.IsHidden), a.db.BoolValue(l.IsDeleted), l.SubmissionState, l.SubmissionID, l.LibraryID, l.PendingTags, l.MemoryPoint)
+		a.db.BoolValue(l.IsHidden), a.db.BoolValue(l.IsDeleted), l.SubmissionState, l.SubmissionID, l.LibraryID, l.PendingTags, l.MemoryPoint,
+		manualOkAt, manualOkBy, checkStatus, checkSource)
 	if err != nil {
 		return 0, err
 	}
@@ -230,6 +243,11 @@ type replaceLinkInput struct {
 // The row's import source is kept: a replace refreshes content, it does
 // not change where the link came from. The stale AI analysis is cleared
 // with the probe state (same rule as storeCheckResultSource). The UPDATE
+// The manual-ok mark is cleared too: the replacement content was
+// never vouched for by an admin (a marked row normally is not
+// auto-hidden and so never reaches replace at all, but an
+// inconsistent marked+auto-hidden row must not keep the mark on
+// content nobody confirmed).
 // itself re-checks the auto-hidden match and the caller verifies
 // RowsAffected (P2-6): a concurrent replace of the same row cannot
 // silently overwrite the first one — the second UPDATE touches 0 rows
@@ -253,7 +271,7 @@ func (a *App) replaceLinkRow(tx *sql.Tx, id int, in replaceLinkInput) (string, e
 			in.Title = "(未命名)"
 		}
 	}
-	res, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "LinkType" = ?, "GroupName" = ?, "Title" = ?, "Url" = ?, "ExtractCode" = ?, "ExpireAt" = ?, "Platform" = ?, "Version" = ?, "Remark" = ?, "Summary" = ?, "MemoryPoint" = COALESCE(?, "MemoryPoint"), "LibraryId" = COALESCE(?, "LibraryId"), "IsHidden" = ?, "AutoHiddenAt" = NULL, "CheckStatus" = '', "CheckSource" = '', "CheckHttp" = 0, "CheckError" = '', "CheckLatency" = 0, "CheckedAt" = NULL, "CheckFailedAt" = NULL, "CheckFailStreak" = 0, "CheckAi" = '', "CheckAiAt" = NULL WHERE "Id" = ? AND `+a.db.siteVisibleLinkCond(`"Links"`)+` AND `+autoHiddenMatchSQL),
+	res, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "LinkType" = ?, "GroupName" = ?, "Title" = ?, "Url" = ?, "ExtractCode" = ?, "ExpireAt" = ?, "Platform" = ?, "Version" = ?, "Remark" = ?, "Summary" = ?, "MemoryPoint" = COALESCE(?, "MemoryPoint"), "LibraryId" = COALESCE(?, "LibraryId"), "IsHidden" = ?, "AutoHiddenAt" = NULL, "CheckStatus" = '', "CheckSource" = '', "CheckHttp" = 0, "CheckError" = '', "CheckLatency" = 0, "CheckedAt" = NULL, "CheckFailedAt" = NULL, "CheckFailStreak" = 0, "CheckAi" = '', "CheckAiAt" = NULL, "ManualOkAt" = NULL, "ManualOkBy" = '' WHERE "Id" = ? AND `+a.db.siteVisibleLinkCond(`"Links"`)+` AND `+autoHiddenMatchSQL),
 		in.LinkType, in.GroupName, in.Title, in.URL, nptr(in.ExtractCode), nptr(in.ExpireAt), in.Platform, nptr(in.Version), nptr(in.Remark), nptr(in.Summary), nptr(trimMemoryPointPtr(in.MemoryPoint)), in.LibraryID, a.db.BoolValue(false), id, firstURL, firstURL)
 	if err != nil {
 		return "", err

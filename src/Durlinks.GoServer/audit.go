@@ -56,6 +56,8 @@ const (
 	auditLinkCopy        = "link.copy"
 	auditLinkHide        = "link.hide"
 	auditLinkStar        = "link.star"
+	auditLinkManualOk    = "link.manual_ok"
+	auditLinkManualOkClr = "link.manual_ok_clear"
 	auditLinkFeaturedOrd = "link.featured_order"
 	auditLinkDedupe      = "link.dedupe"
 

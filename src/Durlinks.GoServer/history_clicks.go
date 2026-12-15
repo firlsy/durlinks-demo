@@ -176,6 +176,18 @@ func (d *DB) verifyStarredSortColumn(logf func(string, ...any)) {
 	}
 }
 
+// verifyManualOkColumns is the same guard for the manual-ok columns:
+// the link list query, the check write-back and the manual-ok endpoints
+// hard-reference them, so a failed ALTER would error those surfaces.
+func (d *DB) verifyManualOkColumns(logf func(string, ...any)) {
+	if logf == nil {
+		logf = log.Printf
+	}
+	if !d.columnExists("Links", "ManualOkAt") || !d.columnExists("Links", "ManualOkBy") {
+		logf("⚠️ 警告：Links.ManualOkAt/ManualOkBy 列缺失（人工可用标记迁移未成功）：链接列表/检测写回/人工标记将报错，服务继续启动，请检查数据库迁移与权限")
+	}
+}
+
 // truncateRunesPlain cuts s to at most max runes without trimming or an
 // ellipsis (unlike truncateRunes, which is display-oriented).
 func truncateRunesPlain(s string, max int) string {

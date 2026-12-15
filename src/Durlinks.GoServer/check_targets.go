@@ -110,7 +110,7 @@ func (a *App) checkTaskUndoneCount(taskID int) (int, error) {
 func (a *App) snapshotFailedCheckTargetIDs(taskID int) ([]int, error) {
 	rows, err := a.db.sql.Query(a.db.Rebind(fmt.Sprintf(`SELECT t."LinkId" FROM "CheckTaskTargets" t
 		JOIN "Links" l ON l."Id" = t."LinkId"
-		WHERE t."TaskId" = ? AND t."Done" = %s AND %s
+		WHERE t."TaskId" = ? AND t."Done" = %s AND %s AND l."ManualOkAt" IS NULL
 		ORDER BY t."Seq" ASC LIMIT %d`, a.db.True(), checkFailedSQL(`l."CheckStatus"`), checkMaxPerRun)), taskID)
 	if err != nil {
 		return nil, err

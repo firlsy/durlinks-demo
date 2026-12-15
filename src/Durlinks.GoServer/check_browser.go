@@ -549,7 +549,16 @@ func (a *App) reportBrowserCheckResults(id int, claimedBy string, items []browse
 		}
 		accepted++
 		flipIDs = append(flipIDs, item.LinkID)
-		switch res.Status {
+		// Same counter rule as the server worker: a manual-ok row's
+		// failed browser probe counts as ok, never failed, and never
+		// joins the failure-id tail (see effectiveCheckStatusForCount).
+		// Read inside this tx, after the verdict store locked the row,
+		// so counter and store agree on the mark.
+		marked, err := a.manualOkMarkedQ(tx, item.LinkID)
+		if err != nil {
+			return nil, err
+		}
+		switch effectiveCheckStatusForCount(res.Status, marked) {
 		case checkOK:
 			okD++
 		case checkUnsupported:

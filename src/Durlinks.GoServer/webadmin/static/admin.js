@@ -1697,6 +1697,7 @@
 
   window.openLinkNew = function () {
     subEditId = 0;
+    lfManualOkInitial = null;
     document.getElementById('lfSaveApprove').style.display = 'none';
     document.getElementById('lfSave').className = 'primary';
     document.getElementById('linkModalTitle').textContent = '新建链接';
@@ -1782,6 +1783,14 @@
         document.getElementById('lfRemark').value = l.remark || '';
         document.getElementById('lfSummary').value = l.summary || '';
         document.getElementById('lfMemoryPoint').value = l.memoryPoint || '';
+        // 人工可用开关按 manualOkAt 回填，普通编辑与投稿审核编辑都
+        // 展示（待审核行也可预先背书，通过后保留）。记下回填值：
+        // linkFormPayload 只在开关相对回填值真的被拨动时才带
+        // manualOk，未拨动省略字段——否则保存时恒带 manualOk=true，
+        // 改 URL 自动清标记会被这个回声值绕过、旧背书跟到新地址。
+        lfManualOkInitial = !!l.manualOkAt;
+        document.getElementById('lfManualOk').checked = lfManualOkInitial;
+        document.getElementById('lfManualOkRow').style.display = '';
         document.getElementById('lfSubLinks').value = (l.subLinks || []).map(function (s) { return s.url; }).join('\n');
         document.getElementById('lfMsg').style.display = 'none';
         toggleNetdiskRow();
@@ -1831,7 +1840,7 @@
   // body. Shared by saveLink and the submission-review edit (saveSubEdit)
   // so both save exactly the same fields with the same empty fallbacks.
   function linkFormPayload() {
-    return {
+    var payload = {
       linkType: (document.getElementById('lfLinkType').value || '').trim() || '普通网址',
       groupName: (document.getElementById('lfGroup').value || '').trim() || '未分类',
       title: (document.getElementById('lfTitle').value || '').trim(),
@@ -1846,6 +1855,17 @@
       subLinks: splitSubLinks(document.getElementById('lfSubLinks').value),
       tags: splitTags(document.getElementById('lfTags').value)
     };
+    // 人工可用开关仅在用户实际拨动（相对打开表单时的回填值有
+    // 变化）时才随保存带上；未拨动省略字段，后端 *bool 为 nil
+    // 即不改动标记，改 URL 时后端自动清除标记的语义才在 UI
+    // 路径生效。拨动后又拨回原值同样省略（净变化为零）。
+    // lfManualOkInitial 为 null 是新建/未回填状态，不带字段。
+    var mokRow = document.getElementById('lfManualOkRow');
+    if (mokRow && mokRow.style.display !== 'none' && lfManualOkInitial !== null) {
+      var mokChecked = !!document.getElementById('lfManualOk').checked;
+      if (mokChecked !== lfManualOkInitial) payload.manualOk = mokChecked;
+    }
+    return payload;
   }
 
   window.saveLink = function () {
@@ -2884,6 +2904,9 @@
 
   // ---------- Link validity checks ----------
   var checkPage = 1, checkPageMax = 1, checkSel = makePageSel(), checkPollTimer = null, checkHadRun = false, checkLastFinishedId = 0;
+  // 人工可用标记（单条/批量共用一个在途守卫）：标记会改状态与计数，
+  // 在途时不许再发第二笔，免得两笔的刷新互相覆盖。
+  var manualOkBusy = false;
   var checkSearchTimer = null, checkSettingsDirty = false;
   // 勾选语义见 makePageSel：跨页保留，换筛选/换库/改搜索词即清空，跑完一轮
   // 后清空，另有“清除勾选”按钮可随时手动清空。
@@ -2905,6 +2928,17 @@
     if (isNaN(d.getTime())) return '';
     function p(n) { return (n < 10 ? '0' : '') + n; }
     return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  // 人工可用徽记：检测误判时管理员手动钉住的可用状态，检测结果不再
+  // 改变它。manualOkAt 为空即未标记；title 带标记人与标记时间。
+  // 配色与「有效」绿徽记分开（天蓝虚线框，见 admin.v2.css .manual-ok）。
+  function manualOkBadge(it) {
+    if (!it || !it.manualOkAt) return '';
+    var parts = [];
+    if (it.manualOkBy) parts.push('标记人 ' + it.manualOkBy);
+    parts.push(fmtCheckTime(it.manualOkAt) || it.manualOkAt);
+    return ' <span class="badge manual-ok" title="' +
+      esc('人工标记可用：检测结果不再改变状态 · ' + parts.join(' · ')) + '">人工可用</span>';
   }
   // ---------- Check history (per link, kept 90 days) ----------
   // One renderer, two hosts: the section inside the link editor and the
@@ -3301,13 +3335,25 @@
     for (var g = 0; g < groups.length; g++) {
       syncTriState(groups[g].querySelector('.check-group-all'), groups[g].querySelectorAll('.check-row'));
     }
+    var n = checkSelectedIds().length;
     var selBtn = document.getElementById('checkRunSelBtn');
     if (selBtn) {
-      var n = checkSelectedIds().length;
       selBtn.textContent = n ? '检测选中（' + n + '）' : '检测选中';
     }
     var clearBtn = document.getElementById('checkClearSelBtn');
-    if (clearBtn) clearBtn.disabled = !checkSelectedIds().length;
+    if (clearBtn) clearBtn.disabled = !n;
+    // 批量人工标记：无勾选禁用、带勾选数，口径同「检测选中/清除勾选」；
+    // 一笔标记在途时两颗一起禁用（manualOkBusy）。
+    var mokBtn = document.getElementById('checkBatchManualOkBtn');
+    if (mokBtn) {
+      mokBtn.disabled = !n || manualOkBusy;
+      mokBtn.textContent = n ? '批量标记可用（' + n + '）' : '批量标记可用';
+    }
+    var mokOffBtn = document.getElementById('checkBatchManualOkOffBtn');
+    if (mokOffBtn) {
+      mokOffBtn.disabled = !n || manualOkBusy;
+      mokOffBtn.textContent = n ? '批量取消标记（' + n + '）' : '批量取消标记';
+    }
   }
   window.toggleCheckGroup = function (el) {
     var group = el.closest('.check-group');
@@ -3423,13 +3469,14 @@
         var latency = it.latencyMs ? (it.latencyMs + ' ms') : '';
         var httpCode = it.http ? String(it.http) : '';
         var canAnalyze = it.status && it.status !== 'ok' && it.status !== 'unsupported' && it.status !== '';
+        var manualOk = !!it.manualOkAt;
         return '<tr>' +
           '<td class="task-check-cell"><input type="checkbox" class="check-row" value="' + it.id + '"' +
             (checkSel.has(it.id) ? ' checked' : '') + '></td>' +
           '<td><div class="task-preview-title">' + esc(it.title || '（无标题）') + '</div>' +
             '<a class="check-url" href="' + esc(it.url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(it.url) + '">' + esc(it.url) + '</a>' +
             ai + err + '</td>' +
-          '<td>' + checkBadge(it.status, it.statusLabel) +
+          '<td>' + checkBadge(it.status, it.statusLabel) + manualOkBadge(it) +
             (it.source === 'browser' ? ' <span class="badge check-src-browser" title="最近一次由浏览器检测（看不到 HTTP 状态码）">浏览器</span>' : '') +
             ((it.autoHiddenAt || it.autoHidden) ? ' <span class="badge auto-hidden" title="因多次服务端检测失效已被自动隐藏，前台不展示；服务端重检探活或手动取消隐藏可恢复">自动隐藏</span>' : '') + '</td>' +
           '<td style="white-space:nowrap">' + (httpCode ? 'HTTP ' + httpCode : '') + (latency ? '<br>' + latency : '') + '</td>' +
@@ -3440,6 +3487,10 @@
             '<button onclick="analyzeCheckOne(' + it.id + ')"' + (canAnalyze ? '' : ' disabled') +
               (it.ai ? ' class="ai-done"' : '') +
               ' title="' + (it.ai ? '已有 AI 分析，点击重新分析' : (canAnalyze ? '让 AI 分析异常原因并给出建议' : '仅异常行可分析')) + '">AI</button>' +
+            // id 是后端整数、布尔是字面量，onclick 无字符串插值（同检测/AI 按钮口径）。
+            '<button onclick="setManualOk(' + it.id + ',' + (manualOk ? 'false' : 'true') + ',this)"' +
+              ' title="' + (manualOk ? '取消人工可用标记，恢复以检测结果为准' : '检测误判时人工标记为可用，标记后检测结果不再改变状态') + '">' +
+              (manualOk ? '取消标记' : '标记可用') + '</button>' +
           '</td>' +
         '</tr>';
       }).join('');
@@ -3453,7 +3504,8 @@
           '</div>' + more +
         '</div>' +
         '<div class="table-scroll"><table class="grid check-grid">' +
-          '<colgroup><col style="width:30px"><col><col style="width:86px"><col style="width:92px"><col style="width:118px"><col style="width:168px"></colgroup>' +
+          // 状态列要并排状态徽记+人工可用徽记，操作列四颗按钮同排，故各放宽一档。
+          '<colgroup><col style="width:30px"><col><col style="width:148px"><col style="width:92px"><col style="width:118px"><col style="width:216px"></colgroup>' +
           '<thead><tr><th></th><th>名称 / 链接</th><th>状态</th><th>HTTP / 耗时</th><th>检测时间</th><th>操作</th></tr></thead>' +
           '<tbody>' + rows + '</tbody></table></div>' +
         (grouped && groupTotal > groupItems.length ? '<div class="check-group-more">当前展示异常优先的前 ' + groupItems.length + ' 条</div>' : '') +
@@ -3848,6 +3900,64 @@
       });
     });
   };
+
+  // ---------- 人工可用标记 ----------
+  // 检测误判（如站点拦截探针）时把链接钉为可用：标记后检测结果不再
+  // 改变状态。单条与批量共用 manualOkBusy 在途守卫；成功后重拉当前页
+  // 列表，renderChecks 一并刷新统计 chip 与灰链计数。
+  window.setManualOk = function (id, on, btn) {
+    if (manualOkBusy || (btn && btn.disabled)) return;
+    manualOkBusy = true;
+    if (btn) btn.disabled = true;
+    refreshCheckSel();
+    var done = function () {
+      manualOkBusy = false;
+      if (btn) btn.disabled = false;
+      refreshCheckSel();
+    };
+    api('/api/admin/links/' + id + '/manual-ok', 'POST', { manualOk: !!on }).then(function (r) {
+      done();
+      if (!r.ok) { flash(r.data.message || '操作失败', true); return; }
+      flash(on ? '已标记为人工可用，检测结果不再改变其状态' : '已取消人工可用标记，恢复以检测结果为准');
+      loadChecks(checkPage);
+    }).catch(function () { done(); flash('操作失败，请重试', true); });
+  };
+  window.batchManualOk = function (on) {
+    if (manualOkBusy) return;
+    var ids = checkSelectedIds();
+    if (!ids.length) { flash('请先勾选要' + (on ? '标记' : '取消标记') + '的链接', true); return; }
+    // 后端批量上限 1000 条、超限直接 400：同「检测选中」口径先确认，
+    // 确认后只发前 1000 条。
+    if (ids.length > 1000) {
+      ask(on ? '批量标记可用' : '批量取消标记',
+        checkSel.overLimitText(ids.length, 1000, '条', on ? '标记' : '取消标记'),
+        'confirm', '', function () { doBatchManualOk(on, checkSel.first(1000)); });
+      return;
+    }
+    doBatchManualOk(on, ids);
+  };
+  function doBatchManualOk(on, ids) {
+    if (manualOkBusy) return;
+    manualOkBusy = true;
+    refreshCheckSel();
+    api('/api/admin/links/batch/manual-ok', 'POST', { ids: ids, manualOk: !!on }).then(function (r) {
+      manualOkBusy = false;
+      if (!r.ok) { refreshCheckSel(); flash(r.data.message || '操作失败', true); return; }
+      var d = r.data || {};
+      var affected = d.affected || 0, unchanged = d.unchanged || 0, skipped = d.skippedSiteHidden || 0;
+      var missing = ids.length - affected - unchanged - skipped;
+      flash('已批量' + (on ? '标记可用' : '取消标记') + '：生效 ' + affected + ' 条，未改动 ' +
+        unchanged + ' 条（已是' + (on ? '人工可用' : '未标记') + '），跳过 ' + skipped + ' 条（全站隐藏库）' +
+        (missing > 0 ? '，其余 ' + missing + ' 条不存在或已删除' : ''));
+      // 批量执行成功后清空勾选（makePageSel 语义），再重拉列表与计数。
+      clearCheckSel();
+      loadChecks(checkPage);
+    }).catch(function () {
+      manualOkBusy = false;
+      refreshCheckSel();
+      flash('操作失败，请重试', true);
+    });
+  }
 
   // ---------- 浏览器源检测 worker（part 2） ----------
   // 浏览器源任务不在服务端跑：本页签认领队首的 browser 任务后，用 fetch
@@ -5808,6 +5918,10 @@
   // submission state; closeModal and the editor functions read it through
   // the same closure.
   var subEditId = 0;
+  // lfManualOkInitial is the 人工可用 switch value as loaded into the
+  // shared link editor (null = not loaded / new-link form). The save
+  // payload carries manualOk only when the switch differs from it.
+  var lfManualOkInitial = null;
 
   function subApi(path, method, body) {
     return api(path, method, body).then(function (r) {

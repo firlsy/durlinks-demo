@@ -47,10 +47,11 @@ func (a *App) handleExportPackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The package is the whole-site backup, so its sheet carries the
-	// admin-only memory point as a 15th column (the ordinary Excel
-	// export strips it). collectAllLinks reads the admin DTO, whose
-	// MemoryPoint is filled; the package README/stats below say the
-	// notes are inside and the package must not be shared publicly.
+	// admin-only memory point and manual-ok mark as trailing columns
+	// (the ordinary Excel export strips both). collectAllLinks reads
+	// the admin DTO, whose MemoryPoint/ManualOkAt/By are filled; the
+	// package README/stats below say they are inside and the package
+	// must not be shared publicly.
 	xlsxBlob, err := a.buildLinksXLSXWithMemoryPoint(items)
 	if err != nil {
 		writeInternalErr(w, err)
@@ -91,12 +92,19 @@ func (a *App) handleExportPackage(w http.ResponseWriter, r *http.Request) {
 	// notes); count them so the package contents are auditable from
 	// stats.json without opening the sheet.
 	memoryPoints := 0
+	manualOk := 0
 	for _, it := range items {
 		if strings.TrimSpace(it.MemoryPoint) != "" {
 			memoryPoints++
 		}
+		if it.ManualOkAt != nil {
+			manualOk++
+		}
 	}
 	stats["memoryPoints"] = memoryPoints
+	// Manual-ok marks ride along too （人工可用/人工标记人 columns);
+	// count them the same way so stats.json audits the package.
+	stats["manualOk"] = manualOk
 
 	libJSON, _ := json.MarshalIndent(libs, "", "  ")
 	statJSON, _ := json.MarshalIndent(stats, "", "  ")
@@ -111,19 +119,20 @@ func (a *App) handleExportPackage(w http.ResponseWriter, r *http.Request) {
 全站隐藏：%d 个发布库、%d 条链接（未导出）
 待审核投稿：%d 条随包导出（恢复导入后将直接发布，不再经过审核，请先确认内容）；全站隐藏库中的待审核投稿 %d 条不随包导出
 记忆点：%d 条链接带管理员记忆点/内部备注，随 links.xlsx 的「记忆点」列导出（普通 Excel 导出不含此列）
+人工可用：%d 条链接带人工可用标记，随 links.xlsx 的「人工可用」（标记时间）/「人工标记人」列导出，恢复导入后标记与检测可用状态一并恢复（普通 Excel 导出不含这两列）
 
 文件说明
-  links.xlsx      全部未隐藏发布库的未删除链接（全站隐藏库不导出），15 列结构（导入模板 14 列 + 末列「记忆点」），可原样再导入并恢复记忆点；旧版数据包无此列也可正常恢复
+  links.xlsx      全部未隐藏发布库的未删除链接（全站隐藏库不导出），17 列结构（导入模板 14 列 +「记忆点」+「人工可用」+「人工标记人」），可原样再导入并恢复记忆点与人工可用标记；旧版数据包无这些列也可正常恢复（无标记）
   libraries.json  发布库清单（名称/描述/渠道可见性/排序/链接数）
-  stats.json      看板统计快照（含 memoryPoints：带记忆点的链接条数）
+  stats.json      看板统计快照（含 memoryPoints：带记忆点的链接条数；manualOk：带人工可用标记的链接条数）
   README.txt      本说明
 
 安全说明
   本包不包含数据库口令、JWT 密钥、LLM API Key 或任何用户的密码哈希。
-  本包包含仅管理员可见的记忆点/内部备注，请勿公开分享本数据包；需要对外提供链接清单时请用普通 Excel 导出（不含记忆点）。
+  本包包含仅管理员可见的记忆点/内部备注与人工可用标记（含标记人账号），请勿公开分享本数据包；需要对外提供链接清单时请用普通 Excel 导出（不含记忆点与人工可用标记）。
   点击统计不随包导出：周榜（ClickDaily 每日点击明细）恢复导入后不恢复、重新累计。
   如需完整数据库备份，请在服务器上直接备份 SQLite 文件（data/durlinks.db）或 PostgreSQL 库。
-`, now.Format("2006-01-02 15:04:05"), claims.UniqueName, len(items), len(libs), stats["siteHiddenLibraries"], stats["siteHiddenLinks"], pendingInPackage, hiddenPending, memoryPoints)
+`, now.Format("2006-01-02 15:04:05"), claims.UniqueName, len(items), len(libs), stats["siteHiddenLibraries"], stats["siteHiddenLinks"], pendingInPackage, hiddenPending, memoryPoints, manualOk)
 
 	w.Header().Set("Content-Type", "application/zip")
 	a.auditLog(r, auditExportPackage, "export", "", auditDetailf("导出数据包：链接 %d 条，发布库 %d 个", len(items), len(libs)))
@@ -313,9 +322,11 @@ var packageEntryNames = map[string]bool{
 //     empty libraries the admin can delete).
 //   - Restored links become ImportManual (the export does not carry the
 //     original source), keep their original "添加时间", sort order, tags,
-//     sub-links, extract codes and memory points (the package sheet's
-//     trailing 「记忆点」 column; an old package without that column
-//     restores with empty notes). Fields the export does not carry —
+//     sub-links, extract codes, memory points and manual-ok marks
+//     (the package sheet's trailing 「记忆点」/「人工可用」/
+//     「人工标记人」 columns; an old package without them restores
+//     with empty notes and no marks, a restored mark lands with its
+//     ok/manual verdict). Fields the export does not carry —
 //     per-link library, hidden flag, probe/check data, extra LinkUrls
 //     lines — are not restored. Pending submissions exported from
 //     site-visible libraries therefore publish directly on restore

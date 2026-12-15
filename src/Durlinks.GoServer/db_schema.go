@@ -81,8 +81,10 @@ func (d *DB) schemaStatements() []string {
 		"IconAt" %s NULL,
 		"ClickCount" INTEGER NOT NULL DEFAULT 0,
 		"LastClickedAt" %s NULL,
-		"MemoryPoint" %s NOT NULL DEFAULT ''
-	)`, pkf("PK_Links"), text, text, text, text, text, text, text, text, text, text, ts, boolT, boolT, boolT, boolDef, ts, text, text, ts, ts, ts, text, ts, text, text, ts, ts, text))...)
+		"MemoryPoint" %s NOT NULL DEFAULT '',
+		"ManualOkAt" %s NULL,
+		"ManualOkBy" %s NOT NULL DEFAULT ''
+	)`, pkf("PK_Links"), text, text, text, text, text, text, text, text, text, text, ts, boolT, boolT, boolT, boolDef, ts, text, text, ts, ts, ts, text, ts, text, text, ts, ts, text, ts, text))...)
 	for _, idx := range []struct{ name, col string }{
 		{"IX_Links_IsDeleted", "IsDeleted"},
 		// NOTE: no IX_Links_IsStarred here. The index is created by migrate()

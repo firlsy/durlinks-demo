@@ -77,7 +77,11 @@ func (a *App) buildWeeklyDigestWindow(end, since time.Time, window time.Duration
 	// unreviewed row is not a published link, and approval clears its
 	// probe state anyway, so a pre-review failure must not surface in
 	// the digest as a newly broken published link.
-	where := `l."IsDeleted" = ` + a.db.False() + ` AND l."SubmissionState" <> 1 AND ` + a.db.siteVisibleLinkCond("l") + ` AND COALESCE(l."CheckSource",'') <> 'browser' AND ` + checkFailedSQL(`l."CheckStatus"`) +
+	// Manual-ok rows never count either: marking cleared CheckFailedAt
+	// and pinned the status to ok, and the explicit ManualOkAt guard
+	// keeps even an inconsistent marked-but-failed row out of the
+	// newly-failed digest — the admin vouched for it.
+	where := `l."IsDeleted" = ` + a.db.False() + ` AND l."SubmissionState" <> 1 AND ` + a.db.siteVisibleLinkCond("l") + ` AND COALESCE(l."CheckSource",'') <> 'browser' AND l."ManualOkAt" IS NULL AND ` + checkFailedSQL(`l."CheckStatus"`) +
 		` AND l."CheckFailedAt" IS NOT NULL AND l."CheckFailedAt" > ? AND l."CheckFailedAt" <= ?`
 	args := []any{isoTime(start), isoTime(end)}
 	var total int

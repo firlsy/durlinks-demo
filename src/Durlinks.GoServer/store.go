@@ -212,7 +212,10 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (join, where string, args 
 		switch q.CheckStatus {
 		case "failed":
 			failed := checkFailedStatuses()
-			conds = append(conds, `l."CheckStatus" IN (`+placeholders(len(failed))+`)`)
+			// Manual-ok rows are ok by construction; the explicit
+			// guard keeps an inconsistent marked-but-failed row out
+			// of the 已失效 filter, matching checkCounts.
+			conds = append(conds, `l."CheckStatus" IN (`+placeholders(len(failed))+`) AND l."ManualOkAt" IS NULL`)
 			for _, s := range failed {
 				args = append(args, s)
 			}
@@ -325,7 +328,7 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckSource",
 		l."CheckFailStreak", l."AutoHiddenAt", l."SubmissionState",
 		COALESCE(l."IconUrl", ''), l."IsStarred", l."StarredAt", l."StarredSort", l."ClickCount", l."LastClickedAt",
-		COALESCE(l."PendingTags", ''), COALESCE(l."MemoryPoint", '')` + base +
+		COALESCE(l."PendingTags", ''), COALESCE(l."MemoryPoint", ''), l."ManualOkAt", COALESCE(l."ManualOkBy", '')` + base +
 		orderBy + ` LIMIT ? OFFSET ?`)
 	rows, err := d.sql.Query(listSQL, append(append(args, orderArgs...), q.PageSize, offset)...)
 	if err != nil {
@@ -360,13 +363,15 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 			lastClickedAt                      any
 			pendingTagJSON                     string
 			memoryPoint                        string
+			manualOkAt                         any
+			manualOkBy                         string
 		)
 		if err := rows.Scan(&it.ID, &sortOrder, &it.LinkType, &it.GroupName, &it.Title, &it.URL,
 			&extract, &expire, &platform, &version, &remark, &summary,
 			&createdAt, &importSource, &isHidden, &isDeleted, &libraryID, &libraryName, &libVisible,
 			&checkStatus, &checkHTTP, &checkError, &checkLatency, &checkedAt, &checkSource,
 			&checkFailStreak, &autoHiddenAt, &subState, &it.IconURL, &isStarred, &starredAt, &starredSort,
-			&clickCount, &lastClickedAt, &pendingTagJSON, &memoryPoint); err != nil {
+			&clickCount, &lastClickedAt, &pendingTagJSON, &memoryPoint, &manualOkAt, &manualOkBy); err != nil {
 			return nil, err
 		}
 		it.SubmissionState = subState
@@ -431,6 +436,13 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 			// MemoryPoint is admin-only (E round): the public DTO
 			// keeps the zero value "" however the row is filled.
 			it.MemoryPoint = memoryPoint
+			// ManualOkAt/By are admin-only too: the public DTO keeps
+			// nil/"" — visitors see only the resulting ok status.
+			if t := scanTime(manualOkAt); !t.IsZero() {
+				s := isoTime(t)
+				it.ManualOkAt = &s
+			}
+			it.ManualOkBy = manualOkBy
 			it.StarredSort = starredSort
 			it.ClickCount = clickCount
 			if t := scanTime(lastClickedAt); !t.IsZero() {

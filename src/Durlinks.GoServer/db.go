@@ -131,6 +131,7 @@ func (d *DB) Init(logf func(string, ...any)) error {
 	// core link queries hard-reference (see verifyMemoryPointColumn).
 	d.verifyMemoryPointColumn(logf)
 	d.verifyStarredSortColumn(logf)
+	d.verifyManualOkColumns(logf)
 	if err := d.seed(logf); err != nil {
 		return err
 	}

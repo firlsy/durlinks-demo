@@ -1145,10 +1145,14 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, r *http.Request, id int, dto
 	var storedVersion, storedExtract, storedExpire, storedRemark, storedSummary, storedMemoryPoint sql.NullString
 	var storedHiddenRaw any
 	var storedAutoHiddenRaw any
+	var storedManualOkAtRaw, storedCheckFailedAtRaw any
+	var storedCheckStatus, storedCheckSource string
+	var storedCheckStreak int
 	var storedSubState int
 	var storedLibID sql.NullInt64
 	storedQuery := `SELECT "Url", COALESCE("IconUrl", ''), "AutoHiddenAt", "SubmissionState", "LibraryId",
-		"Title", "LinkType", "GroupName", "Platform", "Version", "ExtractCode", "ExpireAt", "Remark", "Summary", "MemoryPoint", "IsHidden"
+		"Title", "LinkType", "GroupName", "Platform", "Version", "ExtractCode", "ExpireAt", "Remark", "Summary", "MemoryPoint", "IsHidden",
+		"ManualOkAt", "CheckStatus", "CheckSource", "CheckFailStreak", "CheckFailedAt"
 		FROM "Links" WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False()
 	if a.db.pg {
 		storedQuery += ` FOR UPDATE`
@@ -1156,7 +1160,8 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, r *http.Request, id int, dto
 	if err := tx.QueryRow(a.db.Rebind(storedQuery), id).
 		Scan(&storedURL, &storedIcon, &storedAutoHiddenRaw, &storedSubState, &storedLibID,
 			&storedTitle, &storedLinkType, &storedGroup, &storedPlatform, &storedVersion,
-			&storedExtract, &storedExpire, &storedRemark, &storedSummary, &storedMemoryPoint, &storedHiddenRaw); err != nil {
+			&storedExtract, &storedExpire, &storedRemark, &storedSummary, &storedMemoryPoint, &storedHiddenRaw,
+			&storedManualOkAtRaw, &storedCheckStatus, &storedCheckSource, &storedCheckStreak, &storedCheckFailedAtRaw); err != nil {
 		if err == sql.ErrNoRows {
 			// Deleted concurrently (or never existed): 404, not 500.
 			writeErr(w, http.StatusNotFound, "链接不存在")
@@ -1273,7 +1278,19 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, r *http.Request, id int, dto
 
 	sets := []string{}
 	args := []any{}
+	setIndex := map[string]int{}
+	// add records one column assignment; adding the same column again
+	// replaces the earlier value instead of emitting a duplicate SET
+	// assignment (PostgreSQL rejects those outright). The URL-change
+	// clear, the visibility change and the manual-ok switch below all
+	// touch overlapping columns, and the last writer — in the order
+	// the blocks run — is the intended winner.
 	add := func(col string, v any) {
+		if i, ok := setIndex[col]; ok {
+			args[i] = v
+			return
+		}
+		setIndex[col] = len(sets)
 		sets = append(sets, `"`+col+`" = ?`)
 		args = append(args, v)
 	}
@@ -1281,6 +1298,7 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, r *http.Request, id int, dto
 	// be resolved against exactly that address.
 	finalURL := storedURL.String
 	iconStale := false
+	urlChanged := false
 	if targetLibID != nil {
 		add("LibraryId", *targetLibID)
 	}
@@ -1349,7 +1367,14 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, r *http.Request, id int, dto
 		// is the admin's own choice and stays, unless this same edit
 		// explicitly changes visibility.
 		if extractFirstURL(u) != extractFirstURL(storedURL.String) {
+			urlChanged = true
 			add("CheckStatus", "")
+			// The manual-ok mark vouched for the OLD address, so it
+			// goes with the probe state — unless this same edit
+			// explicitly re-marks via ManualOk=true, handled after
+			// this block (URL clear first, explicit switch second).
+			add("ManualOkAt", nil)
+			add("ManualOkBy", "")
 			add("CheckSource", "")
 			add("CheckHttp", 0)
 			add("CheckError", "")
@@ -1375,6 +1400,69 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, r *http.Request, id int, dto
 				writeInternalErr(w, err)
 				return true
 			}
+		}
+	}
+	// Edit-form 人工可用 switch, applied after the URL-change clear
+	// above so the explicit value wins over it: URL changed +
+	// ManualOk=true re-marks the new address (fresh time/operator),
+	// URL changed + ManualOk nil/false leaves the mark cleared.
+	// Idempotent like the endpoints: switching on an already-marked
+	// (and consistent) row keeps the original ManualOkAt/By, and
+	// switching off a never-marked row is a no-op — it must not wipe
+	// a real probe verdict back to unchecked just because the form
+	// submitted the switch's off state.
+	storedManual := scanManualOkState(storedManualOkAtRaw, storedCheckStatus, storedCheckSource,
+		storedCheckStreak, storedCheckFailedAtRaw, storedAutoHiddenRaw, storedHiddenRaw)
+	switch {
+	case dto.ManualOk != nil && *dto.ManualOk:
+		if urlChanged || storedManual.needsMark() {
+			add("ManualOkAt", a.db.now())
+			add("ManualOkBy", manualOkOperator(r))
+			add("CheckStatus", checkOK)
+			add("CheckSource", checkSourceManual)
+			add("CheckFailStreak", 0)
+			add("CheckFailedAt", nil)
+			add("AutoHiddenAt", nil)
+			add("CheckHttp", 0)
+			add("CheckError", "")
+			add("CheckLatency", 0)
+			add("CheckAi", "")
+			add("CheckAiAt", nil)
+			// Unhide an auto-hidden row (the mark overrides the
+			// probe's hide), even when the form echoes the row's
+			// current IsHidden=true back: that echo is the auto-hide
+			// itself, not a fresh manual-hide choice, and honouring
+			// it would convert the grey link into a manual hide the
+			// admin never asked for. A manual hide (AutoHiddenAt
+			// NULL) is untouched, and hiding an already-marked row
+			// still works — that edit takes the needsMark()=false
+			// path above and never reaches this override.
+			if !storedAutoHidden.IsZero() {
+				add("IsHidden", a.db.BoolValue(false))
+			}
+			markChanged("人工可用", true)
+		}
+	case dto.ManualOk != nil && !*dto.ManualOk:
+		if storedManual.needsClear() {
+			add("ManualOkAt", nil)
+			add("ManualOkBy", "")
+			add("CheckStatus", "")
+			add("CheckSource", "")
+			add("CheckFailStreak", 0)
+			add("CheckFailedAt", nil)
+			add("CheckedAt", nil)
+			add("CheckHttp", 0)
+			add("CheckError", "")
+			add("CheckLatency", 0)
+			add("CheckAi", "")
+			add("CheckAiAt", nil)
+			markChanged("人工可用", true)
+		}
+	default:
+		// No switch in this edit: a URL change already cleared the
+		// mark above; name it in the audit detail when it did.
+		if urlChanged && storedManual.needsClear() {
+			markChanged("人工可用", true)
 		}
 	}
 	if len(sets) > 0 {
@@ -1434,7 +1522,7 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, r *http.Request, id int, dto
 		a.refreshLinkIcon(id, finalURL)
 	}
 	changedNames := []string{}
-	for _, name := range []string{"发布库", "标题", "URL", "链接形式", "分组", "平台", "版本", "提取码", "有效期", "备注", "摘要", "记忆点", "标签", "附属链接", "隐藏状态"} {
+	for _, name := range []string{"发布库", "标题", "URL", "链接形式", "分组", "平台", "版本", "提取码", "有效期", "备注", "摘要", "记忆点", "标签", "附属链接", "隐藏状态", "人工可用"} {
 		if changedSet[name] {
 			changedNames = append(changedNames, name)
 		}
@@ -1601,7 +1689,11 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 	var skippedPending, skippedSiteHidden int
 	_ = tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" = 1 AND "Id" IN (`+placeholders(len(req.IDs))+`)`), intsToArgs(req.IDs)...).Scan(&skippedPending)
 	_ = tx.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND NOT `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (`+placeholders(len(req.IDs))+`)`), intsToArgs(req.IDs)...).Scan(&skippedSiteHidden)
-	rows, err := tx.Query(a.db.Rebind(`SELECT "Id","SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","MemoryPoint","ImportSource","IsHidden","IsDeleted"
+	// The manual-ok mark rides along with the copy: it vouches for the
+	// URL, and the copy points at the same URL, so the endorsement
+	// (ManualOkAt/By, pinned ok/manual via insertLink) carries over
+	// instead of the copy starting life as a fresh probe failure.
+	rows, err := tx.Query(a.db.Rebind(`SELECT "Id","SortOrder","LinkType","GroupName","Title","Url","ExtractCode","ExpireAt","Platform","Version","Remark","Summary","MemoryPoint","ImportSource","IsHidden","IsDeleted","ManualOkAt",COALESCE("ManualOkBy",'')
 		FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (`+placeholders(len(req.IDs))+`)`), intsToArgs(req.IDs)...)
 	if err != nil {
 		writeInternalErr(w, err)
@@ -1615,9 +1707,10 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 			extract, expire, platform, version sql.NullString
 			remark, summary                    sql.NullString
 			isHidden, isDeleted                any
+			manualOkAtRaw                      any
 		)
 		if err := rows.Scan(&l.ID, &l.SortOrder, &l.LinkType, &l.GroupName, &l.Title, &l.URL,
-			&extract, &expire, &platform, &version, &remark, &summary, &l.MemoryPoint, &importSource, &isHidden, &isDeleted); err != nil {
+			&extract, &expire, &platform, &version, &remark, &summary, &l.MemoryPoint, &importSource, &isHidden, &isDeleted, &manualOkAtRaw, &l.ManualOkBy); err != nil {
 			rows.Close()
 			writeInternalErr(w, err)
 			return
@@ -1630,6 +1723,11 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 		l.Summary = nullableString(summary)
 		l.ImportSource = ImportSource(importSource)
 		l.IsHidden = scanBool(isHidden)
+		if tm := scanTime(manualOkAtRaw); !tm.IsZero() {
+			l.ManualOkAt = &tm
+		} else {
+			l.ManualOkBy = ""
+		}
 		srcs = append(srcs, &l)
 	}
 	if err := rows.Err(); err != nil {

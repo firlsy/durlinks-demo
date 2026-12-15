@@ -84,6 +84,10 @@ var xlsxImportColumns = []string{
 	// the last column; older sheets without it import with an empty
 	// note, and the ordinary Excel export deliberately omits it.
 	"记忆点",
+	// 人工可用/人工标记人： the manual-ok mark (mark time + operator),
+	// carried only by the data-package sheet; older packages and
+	// ordinary templates without them import unmarked.
+	"人工可用", "人工标记人",
 }
 
 // xlsxImportColumnAliases maps accepted header spellings to the
@@ -309,9 +313,17 @@ type parsedLink struct {
 	// nil = the producer carried no note (old template, bookmark/OPML,
 	// AI JSON without the field), which imports as the empty note.
 	MemoryPoint *string
-	CreatedAt   time.Time
-	URLs        []string
-	SubLinks    []struct {
+	// ManualOkAt/ManualOkBy restore the 人工可用 mark from a data
+	// package sheet （人工可用 = mark time, 人工标记人 = operator).
+	// nil ManualOkAt = no mark (old packages without the columns,
+	// ordinary templates, bookmark/OPML/AI producers). The shared
+	// xlsx parser fills them, so a hand-added column in an ordinary
+	// Excel import restores marks too — admin-only either way.
+	ManualOkAt *time.Time
+	ManualOkBy string
+	CreatedAt  time.Time
+	URLs       []string
+	SubLinks   []struct {
 		URL   string
 		Title *string
 	}
@@ -696,6 +708,10 @@ func validateParsedLink(l *parsedLink, rowNo int) error {
 	if err := over("记忆点", ptrStr(l.MemoryPoint), linkCapMemoryPoint); err != nil {
 		return err
 	}
+	l.ManualOkBy = strings.TrimSpace(l.ManualOkBy)
+	if err := over("人工标记人", l.ManualOkBy, 100); err != nil {
+		return err
+	}
 	if err := over("版本", ptrStr(l.Version), linkCapVersion); err != nil {
 		return err
 	}
@@ -759,6 +775,23 @@ func mapXlsxRow(cells xlsxRow, rowNo, sortOrder int, warnings *[]string) (*parse
 			l.CreatedAt = t
 		}
 	}
+	// 人工可用 (data-package column): the mark time, or empty. A
+	// hand-written truthy token （是/true/1/yes) marks at import time;
+	// anything else unparseable rejects the row instead of silently
+	// dropping — or inventing — an admin's vouch. Old packages and
+	// ordinary templates have no such column: get returns "" and the
+	// row imports unmarked, exactly as before.
+	if raw := get("人工可用"); raw != "" {
+		if t := parseExcelTime(raw); !t.IsZero() {
+			l.ManualOkAt = &t
+		} else if isManualOkTruthy(raw) {
+			now := time.Now().UTC()
+			l.ManualOkAt = &now
+		} else {
+			return nil, fmt.Errorf("第 %d 行：人工可用列无法识别（应为标记时间或留空）", rowNo)
+		}
+		l.ManualOkBy = get("人工标记人")
+	}
 
 	for i, line := range splitLines(url) {
 		l.URLs = append(l.URLs, line)
@@ -818,6 +851,16 @@ func splitMulti(s string, seps []string) []string {
 		}
 	}
 	return out
+}
+
+// isManualOkTruthy accepts the hand-written tokens an admin might put
+// in the 人工可用 column instead of a timestamp.
+func isManualOkTruthy(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "是", "true", "1", "yes", "y", "✓", "✔":
+		return true
+	}
+	return false
 }
 
 // parseExcelTime supports Excel serial numbers and common date formats; sheet times
@@ -1157,6 +1200,7 @@ func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, 
 					URL: pl.URL, ExtractCode: pl.ExtractCode, ExpireAt: pl.ExpireAt, Platform: pl.Platform,
 					Version: pl.Version, Remark: pl.Remark, Summary: pl.Summary,
 					MemoryPoint: ptrStr(pl.MemoryPoint), ImportSource: source,
+					ManualOkAt: pl.ManualOkAt, ManualOkBy: pl.ManualOkBy,
 					LibraryID: &libraryID, CreatedAt: created,
 				})
 				if err != nil {
@@ -1294,6 +1338,12 @@ func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, 
 		}
 		key := normalizeURLKey(extractFirstURL(pl.URL))
 		if key != "" && (seen[key] || batchSeen[key]) {
+			// Exact-duplicate skip: the existing row is not touched
+			// at all — in particular its manual-ok mark (if any) is
+			// kept as-is, and a mark carried by the skipped import
+			// row is NOT applied over it. Restoring a package over
+			// a live library therefore never strips or overwrites
+			// marks the admin set since.
 			skipped++
 			// Phase 3: a skipped row that matches an auto-hidden failed
 			// link is offered as a replace candidate (first occurrence
@@ -2018,23 +2068,27 @@ func (a *App) collectLinks(limit int, libraryID *int, excludePending bool) ([]Li
 }
 
 // buildLinksXLSX builds an xlsx with the same structure as the import template (14 columns, re-importable).
-// The admin-only memory point is deliberately NOT a column here:
-// this builder backs the ordinary Excel export, which must never
-// carry internal notes out of the console. Only the data package
-// (whole-site backup) uses buildLinksXLSXWithMemoryPoint.
+// The admin-only memory point and manual-ok mark are deliberately
+// NOT columns here: this builder backs the ordinary Excel export,
+// which must never carry internal notes or operator names out of the
+// console. Only the data package (whole-site backup) uses
+// buildLinksXLSXWithMemoryPoint.
 func (a *App) buildLinksXLSX(items []LinkDto) ([]byte, error) {
 	return a.buildLinksXLSXMode(items, false)
 }
 
-// buildLinksXLSXWithMemoryPoint is buildLinksXLSX plus a trailing
-// 「记忆点」 column (15 columns), for the data-package export: a
-// restore must bring the admin notes back, so the package sheet
-// carries them and its README warns against sharing the package.
+// buildLinksXLSXWithMemoryPoint is buildLinksXLSX plus the trailing
+// admin-only package columns — 「记忆点」, 「人工可用」 (mark time or
+// empty) and 「人工标记人」 (17 columns) — for the data-package
+// export: a restore must bring the admin notes and manual-ok marks
+// back, so the package sheet carries them and its README warns
+// against sharing the package. The ordinary Excel export
+// (buildLinksXLSX) carries none of the three.
 func (a *App) buildLinksXLSXWithMemoryPoint(items []LinkDto) ([]byte, error) {
 	return a.buildLinksXLSXMode(items, true)
 }
 
-func (a *App) buildLinksXLSXMode(items []LinkDto, includeMemoryPoint bool) ([]byte, error) {
+func (a *App) buildLinksXLSXMode(items []LinkDto, includePackageColumns bool) ([]byte, error) {
 	f := excelize.NewFile()
 	sheet := "链接"
 	idx, _ := f.NewSheet(sheet)
@@ -2042,8 +2096,8 @@ func (a *App) buildLinksXLSXMode(items []LinkDto, includeMemoryPoint bool) ([]by
 	// excelize.NewFile ships with an empty Sheet1 by default; without deleting it, users see an empty sheet first
 	_ = f.DeleteSheet("Sheet1")
 	headers := []string{"序号", "链接形式", "分类", "名称", "链接", "附属链接", "提取码", "网盘过期时间", "平台", "版本", "备注", "AI摘要", "标签", "添加时间"}
-	if includeMemoryPoint {
-		headers = append(headers, "记忆点")
+	if includePackageColumns {
+		headers = append(headers, "记忆点", "人工可用", "人工标记人")
 	}
 	for i, h := range headers {
 		cell, _ := excelize.CoordinatesToCellName(i+1, 1)
@@ -2058,8 +2112,12 @@ func (a *App) buildLinksXLSXMode(items []LinkDto, includeMemoryPoint bool) ([]by
 		values := []any{it.SortOrder, it.LinkType, it.GroupName, it.Title, it.URL, strings.Join(subs, "\n"),
 			ptrStr(it.ExtractCode), ptrStr(it.ExpireAt), ptrStr(it.Platform), ptrStr(it.Version),
 			ptrStr(it.Remark), ptrStr(it.Summary), strings.Join(it.Tags, ";"), it.CreatedAt}
-		if includeMemoryPoint {
-			values = append(values, it.MemoryPoint)
+		if includePackageColumns {
+			manualOkAt := ""
+			if it.ManualOkAt != nil {
+				manualOkAt = *it.ManualOkAt
+			}
+			values = append(values, it.MemoryPoint, manualOkAt, it.ManualOkBy)
 		}
 		for c, v := range values {
 			cell, _ := excelize.CoordinatesToCellName(c+1, row)

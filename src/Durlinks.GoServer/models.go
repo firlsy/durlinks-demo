@@ -50,19 +50,25 @@ type User struct {
 }
 
 type Link struct {
-	ID           int
-	SortOrder    int
-	LinkType     string
-	GroupName    string
-	Title        string
-	URL          string
-	ExtractCode  *string
-	ExpireAt     *string
-	Platform     *string
-	Version      *string
-	Remark       *string
-	Summary      *string
-	MemoryPoint  string // admin-only internal note (E round); NOT NULL DEFAULT ''
+	ID          int
+	SortOrder   int
+	LinkType    string
+	GroupName   string
+	Title       string
+	URL         string
+	ExtractCode *string
+	ExpireAt    *string
+	Platform    *string
+	Version     *string
+	Remark      *string
+	Summary     *string
+	MemoryPoint string // admin-only internal note (E round); NOT NULL DEFAULT ''
+	// ManualOkAt/ManualOkBy: the 人工可用 mark — an admin vouched the
+	// link works despite failing probes. While ManualOkAt is set,
+	// CheckStatus='ok' / CheckSource='manual' and probe verdicts do
+	// not land (checks.go). Admin-only, like MemoryPoint.
+	ManualOkAt   *time.Time
+	ManualOkBy   string
 	CreatedAt    time.Time
 	ImportSource ImportSource
 	IsHidden     bool
@@ -200,6 +206,11 @@ type LinkDto struct {
 	CheckError       string  `json:"checkError"`
 	CheckLatency     int     `json:"checkLatency"`
 	CheckedAt        *string `json:"checkedAt"`
+	// ManualOkAt/ManualOkBy are the 人工可用 mark (admin-only: the
+	// public DTO leaves them nil/"" — visitors only see the resulting
+	// CheckStatus='ok' as 检测可用， never who vouched for it).
+	ManualOkAt *string `json:"manualOkAt"`
+	ManualOkBy string  `json:"manualOkBy"`
 }
 
 type PagedResult struct {
@@ -377,6 +388,12 @@ type LinkUpdateRequest struct {
 	// SubLinks is a pointer: nil = leave unchanged this time, empty array = clear all
 	SubLinks *[]SubLinkDto `json:"subLinks"`
 	IsHidden *bool         `json:"isHidden"`
+	// ManualOk is the edit-form 人工可用 switch: nil = leave the mark
+	// as-is (except a URL change clears it — the mark vouched for the
+	// old address), true = (re)mark, false = clear the mark and return
+	// the row to unchecked. Create deliberately has no such field: a
+	// brand-new link is marked after saving, via the manual-ok endpoint.
+	ManualOk *bool `json:"manualOk"`
 }
 
 type HiddenDto struct {
@@ -402,6 +419,20 @@ type BatchIdsDto struct {
 type BatchStarDto struct {
 	IDs     []int `json:"ids"`
 	Starred *bool `json:"starred"`
+}
+
+// ManualOkDto is the body of POST /api/admin/links/{id}/manual-ok: an
+// explicit value, not a toggle (same rule as StarredDto). ManualOk is a
+// pointer so a missing field is a 400 instead of silently clearing the
+// mark and dropping the row back to unchecked.
+type ManualOkDto struct {
+	ManualOk *bool `json:"manualOk"`
+}
+
+// BatchManualOkDto is the body of POST /api/admin/links/batch/manual-ok.
+type BatchManualOkDto struct {
+	IDs      []int `json:"ids"`
+	ManualOk *bool `json:"manualOk"`
 }
 
 // FeaturedOrderDto is the body of POST /api/admin/links/featured/order:

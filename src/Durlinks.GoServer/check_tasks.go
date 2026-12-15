@@ -1278,15 +1278,13 @@ func (r *checkTaskRun) snapshotComplete() bool {
 // tx commits; on failure the error is returned and memory still matches
 // the DB, so the round can fail the task instead of misjudging it done.
 func (r *checkTaskRun) recordResult(id int, res checkResult) error {
+	// Counter deltas are decided inside the tx below, once the row's
+	// manual-ok mark is read on the same footing as the verdict store:
+	// a marked row's failed probe counts as ok, not failed (see
+	// effectiveCheckStatusForCount), so the task's Failed, its
+	// completion message and the notification 异常 count agree with
+	// the check-list chips and the (mark-filtered) failure samples.
 	var okD, failD, unsupD int
-	switch res.Status {
-	case checkUnsupported:
-		unsupD = 1
-	case checkOK:
-		okD = 1
-	default:
-		failD = 1
-	}
 	r.mu.Lock()
 	remaining := make([]int, 0, len(r.pendingOrder))
 	for _, pid := range r.pendingOrder {
@@ -1329,6 +1327,18 @@ func (r *checkTaskRun) recordResult(id int, res checkResult) error {
 		r.pendingDone[id] = true
 		r.mu.Unlock()
 		return nil
+	}
+	marked, err := r.a.manualOkMarkedQ(tx, id)
+	if err != nil {
+		return err
+	}
+	switch effectiveCheckStatusForCount(res.Status, marked) {
+	case checkUnsupported:
+		unsupD = 1
+	case checkOK:
+		okD = 1
+	default:
+		failD = 1
 	}
 	if _, err := tx.Exec(r.a.db.Rebind(`UPDATE "CheckTasks"
 		SET "Done" = "Done" + 1, "Ok" = "Ok" + ?, "Failed" = "Failed" + ?, "Unsupported" = "Unsupported" + ?, "PendingIds" = ?, "UpdatedAt" = ? WHERE "Id" = ?`),
