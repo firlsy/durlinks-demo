@@ -31,6 +31,8 @@ button { cursor: pointer; font-family: inherit; }
 .link-draft { border:1px solid #e3e8ef; border-radius:10px; padding:14px; background:#fbfcfe; }
 .link-draft-head { display:flex; align-items:center; gap:8px; margin-bottom:10px; }
 .link-draft-head b { margin-right:auto; color:#475569; }
+/* Recognition note per draft row: failure reason or local-inference marker */
+.draft-reason { margin:0 0 8px 31px; padding:6px 8px; border:1px solid #fde68a; border-radius:6px; background:#fffbeb; color:#92400e; font-size:11.5px; line-height:1.5; word-break:break-word; }
 .link-draft input, .link-draft select { width:100%; }
 .link-draft select[multiple] { min-height:76px; }
 /* New link: single-row horizontal layout, all fields spread across one row, horizontally scrollable on narrow screens */

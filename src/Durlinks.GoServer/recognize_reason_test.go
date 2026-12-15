@@ -60,7 +60,7 @@ func TestParseLinksReturnsFailureReason(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/import/links/parse",
-		strings.NewReader(`{"text":"https://example.com/download"}`))
+		strings.NewReader(`{"text":"https://example.com/article"}`))
 	rec := httptest.NewRecorder()
 	a.handleParseLinks(rec, req)
 	if rec.Code != http.StatusOK {
@@ -91,7 +91,7 @@ func TestParseLinksReturnsFailureReason(t *testing.T) {
 func TestParseLinksWithoutLLMHasNoReason(t *testing.T) {
 	a := newTestApp(t)
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/import/links/parse",
-		strings.NewReader(`{"text":"https://example.com/download"}`))
+		strings.NewReader(`{"text":"https://example.com/article"}`))
 	rec := httptest.NewRecorder()
 	a.handleParseLinks(rec, req)
 	if rec.Code != http.StatusOK {

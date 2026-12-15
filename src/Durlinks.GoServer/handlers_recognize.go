@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
 
 // importLinkPattern matches the link forms the paste import accepts: http(s), ftp,
@@ -32,8 +33,17 @@ type linkInfo struct {
 	Reason      string // why the model call failed, shown to the admin instead of a bare "识别失败"
 }
 
-// recognizeLink asks the model to extract a block of text into structured fields.
+// recognizeLink asks the model to extract a block of text into structured
+// fields, with the synchronous model timeout (the caller may be behind a
+// reverse proxy that cuts at ~30s).
 func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string) linkInfo {
+	return a.recognizeLinkWithModelTimeout(ctx, cfg, rawText, llmRecognizeTimeout)
+}
+
+// recognizeLinkWithModelTimeout is recognizeLink with an explicit model-call
+// budget: background recognition tasks pass llmBackgroundRecognizeTimeout
+// (60s — no browser/proxy is waiting), synchronous paths keep 25s.
+func (a *App) recognizeLinkWithModelTimeout(ctx context.Context, cfg *LlmConfig, rawText string, modelTimeout time.Duration) linkInfo {
 	// One pasted line is bounded before it reaches page fetch / prompt.
 	rawText = clampRunes(rawText, maxTaskRawTextRunes)
 	// A pasted GitHub link is often just a URL: without the repo About the model
@@ -49,6 +59,7 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 	// infer from the URL itself — domain, path and query parameters often
 	// encode the product, platform and build (dv=win, build=stable).
 	urlInference := false
+	downloadPage := false
 	if about == nil {
 		page = a.pageMetaFor(ctx, rawText)
 		if page.isSecurityVerification() {
@@ -67,6 +78,7 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 			a.logf("下载触发页无有用信息，改用 URL 推断识别：%s", extractURL(rawText))
 			page = nil
 			urlInference = true
+			downloadPage = true
 		} else if page == nil {
 			// Fetch failed, non-HTML (binary direct link), or a scheme with
 			// no page at all (magnet/ed2k/thunder): same URL-inference path.
@@ -82,9 +94,25 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 		}
 		return "", ""
 	}
+	// Deterministic URL inference for download thank-you pages / direct
+	// links, computed up front but only used when the model cannot answer:
+	// a working model still wins, a dead upstream no longer turns a
+	// perfectly inferable dv=win link into a failed row. It is gated on
+	// having no better source: a fetched page with normal content (an
+	// ordinary /download landing page) or a GitHub About always outranks
+	// URL guessing, and a challenge page is not evidence of a download.
+	var local linkInfo
+	hasLocal := false
+	if about == nil && !verificationBlocked && (downloadPage || page == nil || !page.usable()) {
+		local, hasLocal = localDownloadInference(rawText, downloadPage)
+	}
 	// A failed model call still knows the repository name / page title and About;
 	// returning them turns "github.com" with no summary into a usable row.
 	failed := func(reason string) linkInfo {
+		if hasLocal {
+			local.Reason = localInferenceReason(reason)
+			return clampLinkInfo(local)
+		}
 		summary, from := blurbFromSource()
 		title := ""
 		if about != nil {
@@ -93,6 +121,9 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 			title = page.Title
 		}
 		return clampLinkInfo(linkInfo{Title: title, Summary: summary, SummaryFrom: from, Reason: reason})
+	}
+	if cfg == nil {
+		return failed("未配置可用模型")
 	}
 	schema := `{"title":"标题","linkType":"下载直链|普通网址|网盘|磁力","groupName":"分类","platform":"平台(Windows/Android/iOS/Mac/Linux/Web/跨平台等,不确定留空)","tags":["标签1","标签2"],"summary":"一句话摘要","memoryPoint":"一句话记忆点"}`
 	prompt := "你是链接信息整理助手。根据下面的文本，输出 JSON（只输出 JSON，不要解释）：\n" +
@@ -123,9 +154,11 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 			"不认识该站点时 groupName 与 platform 留空，不要猜；确实推断不出时 title 用完整 URL、其余字段留空。"
 	}
 
-	text, err := a.callChat(ctx, cfg, "你是信息抽取助手，只输出合法 JSON。", prompt, 700)
+	modelCtx, modelCancel := context.WithTimeout(ctx, modelTimeout)
+	text, err := a.callChat(modelCtx, cfg, "你是信息抽取助手，只输出合法 JSON。", prompt, 700)
+	modelCancel()
 	if err != nil {
-		reason := describeLLMError(err, llmRecognizeTimeout)
+		reason := describeLLMError(err, modelTimeout)
 		a.logf("链接识别失败（%s）：%v", reason, err)
 		return failed(reason)
 	}
@@ -140,7 +173,7 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 	}
 	if err := json.Unmarshal([]byte(extractJSONBlock(text)), &parsed); err != nil {
 		reason := "模型输出不是合法 JSON（可能被截断，或接口不支持 JSON 模式）"
-		a.logf("识别结果解析失败（%s）：%v；原始输出：%s", reason, err, truncate(text, 200))
+		a.logf("识别结果解析失败（%s）：%v；原始输出：%s", reason, err, sanitizeUpstreamText(text, 200))
 		return failed(reason)
 	}
 
@@ -183,6 +216,30 @@ func (a *App) recognizeLink(ctx context.Context, cfg *LlmConfig, rawText string)
 		}
 		if out.Summary != "" {
 			out.SummaryFrom = "ai" // 来自模型自身知识/URL 推断，而非页面抓取
+		}
+	}
+	// A model that answered but left the download row blank (or echoed the
+	// thank-you page, blanked above) still loses to the deterministic URL
+	// draft for the empty fields; non-empty model fields always win.
+	if hasLocal && out.Title == "" {
+		out.Title = local.Title
+		if out.LinkType == "" {
+			out.LinkType = local.LinkType
+		}
+		if out.GroupName == "" {
+			out.GroupName = local.GroupName
+		}
+		if out.Platform == "" {
+			out.Platform = local.Platform
+		}
+		if out.Summary == "" {
+			out.Summary = local.Summary
+			out.SummaryFrom = "local"
+		}
+		// Keep the local provenance visible through every merge layer,
+		// even when the summary itself came from the model.
+		if out.Reason == "" {
+			out.Reason = localInferenceReason("")
 		}
 	}
 	// Bounded tag scan (model output is untrusted): examine at most
@@ -265,24 +322,46 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := make([]map[string]any, len(cleaned))
-	fallback := func(i int) map[string]any {
+	// Local download inference in the fallback row is a no-model safety
+	// net only. With a model configured, recognition goes through
+	// recognizeLink alone — it already decides (page/GitHub first, local
+	// inference only when the model cannot answer), and a second,
+	// ungated inference here would resurrect rows the model path
+	// deliberately left unrecognized.
+	fallback := func(i int, allowLocal bool) map[string]any {
 		raw := clampRunes(cleaned[i], maxTaskRawTextRunes)
 		urlText := extractURL(raw)
 		if urlText == "" {
 			urlText = raw
 		}
 		title := clampRunes(fallbackTitle(urlText), linkCapTitle)
-		return map[string]any{
+		item := map[string]any{
 			"rawText": raw, "title": title, "linkType": "普通网址",
 			"groupName": "未分类", "platform": "", "summary": "",
 			"tags": []string{}, "recognized": false, "memoryPoint": "",
 		}
+		// Download thank-you / direct links are inferable from the URL
+		// alone; without a model they still land as recognized drafts
+		// instead of bare-URL rows.
+		if local, ok := localDownloadInference(raw, false); allowLocal && ok {
+			item["title"] = local.Title
+			item["linkType"] = local.LinkType
+			item["groupName"] = local.GroupName
+			item["platform"] = local.Platform
+			item["summary"] = local.Summary
+			item["tags"] = local.Tags
+			item["memoryPoint"] = local.MemoryPoint
+			item["recognized"] = true
+			item["summaryFrom"] = "local"
+			item["reason"] = localInferenceReason("未配置可用模型")
+		}
+		return item
 	}
 
 	if cfg == nil {
 		// No usable LLM: return everything as unrecognized so the user can still confirm the import
 		for i := range cleaned {
-			out[i] = fallback(i)
+			out[i] = fallback(i, true)
 		}
 		writeOK(w, out)
 		return
@@ -317,7 +396,7 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 
 	for i := range cleaned {
 		info := results[i]
-		item := fallback(i)
+		item := fallback(i, false)
 		// The repository name is known even when the model failed, so apply the title
 		// outside the recognized block (it beats the bare domain fallback).
 		if info.Title != "" {
@@ -346,11 +425,18 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 		// fallbacks never fabricate one), so this is "" whenever the model
 		// failed or echoed the title/summary.
 		item["memoryPoint"] = info.MemoryPoint
+		// Provenance survives the merge verbatim: a local-inference row
+		// from recognizeLink keeps its summaryFrom/reason annotation, and
+		// a plain model row never inherits one from the fallback.
 		if info.SummaryFrom != "" {
 			item["summaryFrom"] = info.SummaryFrom
+		} else {
+			delete(item, "summaryFrom")
 		}
 		if info.Reason != "" {
 			item["reason"] = info.Reason
+		} else {
+			delete(item, "reason")
 		}
 		out[i] = item
 	}

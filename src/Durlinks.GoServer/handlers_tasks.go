@@ -72,6 +72,10 @@ type TaskItem struct {
 	SubLinks    []string `json:"subLinks"`
 	Recognized  bool     `json:"recognized"`
 	Reason      string   `json:"reason"`
+	// SummaryFrom records summary provenance ("local" for deterministic
+	// URL inference, "github"/"page"/"ai" otherwise) so the merge into a
+	// task row does not lose where the draft came from.
+	SummaryFrom string `json:"summaryFrom,omitempty"`
 }
 
 type ImportTaskDto struct {
@@ -293,9 +297,9 @@ func (a *App) runTaskRecognition(taskID int, lines []string) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			ctx, cancel := context.WithTimeout(context.Background(), recognizeBudget)
+			ctx, cancel := context.WithTimeout(context.Background(), backgroundRecognizeBudget)
 			defer cancel()
-			results[i] = a.recognizeTaskLine(ctx, cfg, lines[i])
+			results[i] = a.recognizeTaskLineWithModelTimeout(ctx, cfg, lines[i], llmBackgroundRecognizeTimeout)
 			mu.Lock()
 			items[i] = results[i]
 			done++
@@ -309,18 +313,28 @@ func (a *App) runTaskRecognition(taskID int, lines []string) {
 	wg.Wait()
 
 	recognized := 0
+	localRows := 0
 	failedRows := 0
 	for _, it := range results {
 		if it.Recognized {
 			recognized++
+			if strings.HasPrefix(it.Reason, "本地推断") {
+				localRows++
+			}
 		} else if it.Reason != "" {
 			failedRows++
 		}
 	}
 	status := taskReady
-	msg := "识别完成：" + itoa(recognized) + "/" + itoa(len(results)) + " 行由模型识别"
+	msg := "识别完成：" + itoa(recognized) + "/" + itoa(len(results)) + " 行已识别"
+	if localRows > 0 {
+		msg += "（其中 " + itoa(localRows) + " 行本地推断）"
+	}
 	if cfg == nil {
 		msg = "未配置可用模型：已按网页标题与简介填充基础信息"
+		if localRows > 0 {
+			msg += "，" + itoa(localRows) + " 行下载链接已本地推断"
+		}
 	}
 	if failedRows > 0 {
 		msg += "，" + itoa(failedRows) + " 行失败（可预览后手动补全）"
@@ -330,18 +344,37 @@ func (a *App) runTaskRecognition(taskID int, lines []string) {
 
 // recognizeTaskLine is one row: LLM recognition when a model is configured,
 // otherwise the page's own title/description so the row is still useful.
+// Synchronous callers (submission recognition) keep the 25s model budget.
 func (a *App) recognizeTaskLine(ctx context.Context, cfg *LlmConfig, line string) TaskItem {
+	return a.recognizeTaskLineWithModelTimeout(ctx, cfg, line, llmRecognizeTimeout)
+}
+
+func (a *App) recognizeTaskLineWithModelTimeout(ctx context.Context, cfg *LlmConfig, line string, modelTimeout time.Duration) TaskItem {
 	item := taskItemFallback(line)
 	if cfg != nil {
-		info := a.recognizeLink(ctx, cfg, line)
+		info := a.recognizeLinkWithModelTimeout(ctx, cfg, line, modelTimeout)
 		applyLinkInfo(&item, info)
 		return item
 	}
 	// A security-verification page ("安全验证" / "Just a moment…") is not site
-	// content; using it would write the challenge into the title/summary.
-	// A download-trigger page ("Thanks for downloading…") is the same: it
-	// names the act, not the file, so the domain fallback title beats it.
-	if meta := a.pageMetaFor(ctx, line); meta != nil && !meta.isSecurityVerification() && !meta.isDownloadInterstitial() {
+	// content; using it would write the challenge into the title/summary,
+	// and it is not evidence of a download either, so it also suppresses
+	// local download inference below.
+	meta := a.pageMetaFor(ctx, line)
+	// No model: a download thank-you / direct link is still inferable from
+	// the URL alone (dv=win, build=stable), so it lands recognized instead
+	// of as a bare-URL row. A download-trigger page ("Thanks for
+	// downloading…") names the act, not the file, so the URL draft beats
+	// it — but a fetched page with normal content (an ordinary /download
+	// landing page) outranks URL guessing and suppresses inference.
+	if meta == nil || meta.isDownloadInterstitial() {
+		if local, ok := localDownloadInference(line, meta != nil && meta.isDownloadInterstitial()); ok {
+			local.Reason = localInferenceReason("未配置可用模型")
+			applyLinkInfo(&item, local)
+			return item
+		}
+	}
+	if meta != nil && !meta.isSecurityVerification() && !meta.isDownloadInterstitial() {
 		if meta.Title != "" {
 			item.Title = meta.Title
 		}
@@ -488,6 +521,9 @@ func applyLinkInfo(item *TaskItem, info linkInfo) {
 		item.MemoryPoint = info.MemoryPoint
 	}
 	item.Reason = info.Reason
+	if info.SummaryFrom != "" {
+		item.SummaryFrom = info.SummaryFrom
+	}
 	clampTaskItem(item)
 }
 

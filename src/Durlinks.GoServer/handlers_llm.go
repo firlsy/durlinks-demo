@@ -763,9 +763,9 @@ func (a *App) probeLLM(ctx context.Context, endpoint, apiKey, protocol string) l
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		// Do not echo the upstream body back to the admin: it may contain request
-		// details, and the probe is one of the few paths that carries a stored key.
-		return llmProbeResult{Message: llmStatusMessage(resp.StatusCode), LatencyMs: latency}
+		// Only the structured upstream message travels back, sanitized and
+		// truncated — never the raw body, which may echo request details.
+		return llmProbeResult{Message: llmStatusMessageWithBody(resp.StatusCode, body), LatencyMs: latency}
 	}
 
 	var parsed struct {

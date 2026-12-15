@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -173,7 +174,7 @@ func extractChatText(payload []byte, protocol string) (string, error) {
 		return "", fmt.Errorf("%w: %v", errLLMFormat, err)
 	}
 	if parsed.Error != nil && parsed.Error.Message != "" {
-		return "", fmt.Errorf("模型返回错误: %s", parsed.Error.Message)
+		return "", fmt.Errorf("模型返回错误: %s", sanitizeUpstreamMessage(parsed.Error.Message))
 	}
 	var b strings.Builder
 	switch protocol {
@@ -369,10 +370,21 @@ func (e *llmCallError) Unwrap() error { return e.err }
 // sees a bare "recognition failed", with the real cause buried in the log.
 const llmRecognizeTimeout = 25 * time.Second
 
+// llmBackgroundRecognizeTimeout bounds one line's model call inside a
+// background recognition task. No browser or reverse proxy waits on a task,
+// and reasoning-style models routinely need more than the synchronous 25s,
+// so the background budget is 60s. Synchronous recognition keeps
+// llmRecognizeTimeout so its response still beats the proxy cutoff.
+const llmBackgroundRecognizeTimeout = 60 * time.Second
+
 // recognizeBudget is the per-line ceiling including the page-source fetch that
 // now happens before the model call. Background tasks have no browser or proxy
 // waiting on them, so the extra headroom costs nothing.
 const recognizeBudget = llmRecognizeTimeout + 10*time.Second
+
+// backgroundRecognizeBudget is recognizeBudget for background tasks: page
+// fetch headroom plus the 60s model budget.
+const backgroundRecognizeBudget = llmBackgroundRecognizeTimeout + 10*time.Second
 
 // recognizeTotalBudget bounds a whole synchronous recognition request: the
 // front reverse proxy cuts the connection at ~30s, so a request that runs
@@ -421,9 +433,9 @@ func describeLLMError(err error, timeout time.Duration) string {
 		case "empty":
 			return "模型返回空内容"
 		case "server":
-			return cerr.Error()
+			return sanitizeUpstreamText(cerr.Error(), 300)
 		}
-		return cerr.Error()
+		return sanitizeUpstreamText(cerr.Error(), 300)
 	}
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
@@ -431,9 +443,9 @@ func describeLLMError(err error, timeout time.Duration) string {
 	}
 	var ue *url.Error
 	if errors.As(err, &ue) && ue.Err != nil {
-		return "无法连接模型接口：" + ue.Err.Error()
+		return "无法连接模型接口：" + sanitizeUpstreamText(ue.Err.Error(), 300)
 	}
-	return err.Error()
+	return sanitizeUpstreamText(err.Error(), 300)
 }
 
 // defaultRetryOn is the built-in transient set used by the "default" policy.
@@ -505,8 +517,7 @@ func classifyLLMStatus(code int, body []byte, h http.Header) (string, time.Durat
 	}
 }
 
-// llmStatusMessage keeps the upstream response body out of error messages (it can echo
-// request details); the body is logged server-side instead.
+// llmStatusMessage is the admin-facing summary of an upstream HTTP failure.
 func llmStatusMessage(code int) string {
 	switch {
 	case code == 401 || code == 403:
@@ -520,6 +531,110 @@ func llmStatusMessage(code int) string {
 	default:
 		return "上游返回 HTTP " + itoa(code)
 	}
+}
+
+var (
+	// Assignment forms, including JSON-quoted keys/values:
+	// api_key=…, "api_key": "…", 'password': '…', x-api-key: …
+	upstreamSecretAssignRe = regexp.MustCompile(`(?i)["']?\b((?:x-)?api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|auth|authorization|password|passwd|secret|token)["']?(\s*[:=]\s*)["']?[^\s,;'"）)\]}]+`)
+	// Space forms with no separator: "API key abc123", "access token is …".
+	upstreamSecretSpaceRe = regexp.MustCompile(`(?i)\b(api\s*key|access\s*token|auth\s*token|secret\s*key)(\s*[:=]?\s+(?:is\s+)?)[A-Za-z0-9._~+/=-]{6,}`)
+	// Query-string credentials: ?key=…&api_key=…&access_token=…
+	upstreamQueryCredRe = regexp.MustCompile(`(?i)([?&](?:key|api[_-]?key|access[_-]?token|refresh[_-]?token|auth|token|password|secret)=)[^&\s"'）)\]}]+`)
+	upstreamBearerRe    = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+`)
+	// JWTs (three base64url segments, header starts with eyJ).
+	upstreamJWTRe = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	// Well-known key prefixes, wherever they appear bare.
+	upstreamKeyPrefixRe = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|dop_v1_[a-f0-9]{32,}|shpat_[a-fA-F0-9]{32,}|AIzaSy[0-9A-Za-z_-]{20,})\b`)
+	upstreamURLCredRe   = regexp.MustCompile(`(?i)\b(https?://)[^/\s@]+@`)
+	upstreamSpaceRe     = regexp.MustCompile(`\s+`)
+)
+
+// sanitizeUpstreamText redacts credentials from upstream text, collapses
+// whitespace and bounds the length. Used for the admin-facing Reason
+// (180 runes) and for the server log copy of an error body (300 runes) —
+// the log must not keep what the UI is protected from.
+func sanitizeUpstreamText(s string, limit int) string {
+	s = upstreamBearerRe.ReplaceAllString(s, "$1 <redacted>")
+	s = upstreamJWTRe.ReplaceAllString(s, "<redacted>")
+	s = upstreamQueryCredRe.ReplaceAllString(s, "$1<redacted>")
+	s = upstreamSecretAssignRe.ReplaceAllString(s, "$1$2<redacted>")
+	s = upstreamSecretSpaceRe.ReplaceAllString(s, "$1$2<redacted>")
+	s = upstreamKeyPrefixRe.ReplaceAllString(s, "<redacted>")
+	s = upstreamURLCredRe.ReplaceAllString(s, "$1<redacted>@")
+	s = upstreamSpaceRe.ReplaceAllString(strings.TrimSpace(s), " ")
+	return truncateRunes(s, limit)
+}
+
+// sanitizeUpstreamMessage makes an upstream error message safe to show the
+// admin: credentials redacted, whitespace collapsed, length bounded. The
+// message itself ("chat_completions_disabled: use /v1/responses") is often
+// the one actionable detail, so it travels into Reason instead of living
+// only in the server log.
+func sanitizeUpstreamMessage(s string) string {
+	return sanitizeUpstreamText(s, 180)
+}
+
+// upstreamErrorMessage extracts the structured error message from an
+// upstream response body (error.message / message / detail / errors[0]),
+// never the raw body. Plain-text bodies are accepted only when short and
+// not HTML, so an error page cannot flood the admin UI.
+func upstreamErrorMessage(payload []byte) string {
+	var decoded any
+	if err := json.Unmarshal(payload, &decoded); err == nil {
+		if msg := findUpstreamMessage(decoded, 0); msg != "" {
+			return sanitizeUpstreamMessage(msg)
+		}
+		return ""
+	}
+	text := strings.TrimSpace(string(payload))
+	if text == "" || strings.HasPrefix(text, "<") || len([]rune(text)) > 300 {
+		return ""
+	}
+	return sanitizeUpstreamMessage(text)
+}
+
+func findUpstreamMessage(v any, depth int) string {
+	if depth > 4 {
+		return ""
+	}
+	switch node := v.(type) {
+	case map[string]any:
+		for _, key := range []string{"message", "detail", "error_description", "msg"} {
+			if s, ok := node[key].(string); ok && strings.TrimSpace(s) != "" {
+				return s
+			}
+		}
+		if raw, ok := node["error"]; ok {
+			if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+				return s
+			}
+			if msg := findUpstreamMessage(raw, depth+1); msg != "" {
+				return msg
+			}
+		}
+		if raw, ok := node["errors"]; ok {
+			return findUpstreamMessage(raw, depth+1)
+		}
+	case []any:
+		for _, item := range node {
+			if msg := findUpstreamMessage(item, depth+1); msg != "" {
+				return msg
+			}
+		}
+	}
+	return ""
+}
+
+// llmStatusMessageWithBody appends the sanitized upstream message, when the
+// body carries one, to the status summary.
+func llmStatusMessageWithBody(code int, payload []byte) string {
+	base := llmStatusMessage(code)
+	msg := upstreamErrorMessage(payload)
+	if msg == "" || strings.Contains(base, msg) {
+		return base
+	}
+	return base + "：" + msg
 }
 
 // callChat sends a chat request and returns the raw model output, retrying transient
@@ -651,11 +766,11 @@ func (a *App) callChatOnce(ctx context.Context, endpoint string, headers map[str
 	defer resp.Body.Close()
 	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		a.logf("LLM 上游返回 HTTP %d: %s", resp.StatusCode, truncate(string(payload), 300))
+		a.logf("LLM 上游返回 HTTP %d: %s", resp.StatusCode, sanitizeUpstreamText(string(payload), 300))
 		category, retryAfter := classifyLLMStatus(resp.StatusCode, payload, resp.Header)
 		return "", &llmCallError{
 			category: category, retryAfter: retryAfter,
-			err: fmt.Errorf("%s", llmStatusMessage(resp.StatusCode)),
+			err: fmt.Errorf("%s", llmStatusMessageWithBody(resp.StatusCode, payload)),
 		}
 	}
 	text, err := extractChatText(payload, protocol)

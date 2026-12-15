@@ -1593,6 +1593,7 @@
       '</div>';
     }
     return '<div class="link-draft" data-seq="' + (++draftSeq) + '">' +
+      (opt.reason ? '<div class="draft-reason">' + esc(opt.reason) + '</div>' : '') +
       '<div class="draft-row">' +
         '<span class="draft-no"></span>' +
         multiCell('draft-type', 'cat-linktype-list', '形式', opt.linkType, 1) +
@@ -2682,7 +2683,7 @@
         linkType: it.linkType, title: it.title, url: it.url || it.rawText,
         groupName: it.groupName, platform: it.platform, tags: it.tags || [],
         version: it.version, remark: it.remark, summary: it.summary,
-        memoryPoint: it.memoryPoint,
+        memoryPoint: it.memoryPoint, reason: it.reason,
         extractCode: it.extractCode, expireAt: it.expireAt,
         subLinks: (it.subLinks || []).join(',')
       });
