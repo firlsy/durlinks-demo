@@ -46,7 +46,10 @@
 #   never override it (they only fill keys the file lacks).
 #   --feature-string is a string only the new build contains (e.g. a new
 #   admin.js identifier); the post-deploy check greps the served admin.js
-#   for it and fails when the count is 0.
+#   for it and fails when the count is 0. It is preflight-checked against
+#   the local admin.js before anything runs: the served file is embedded
+#   from that source, so a string absent locally can never pass after
+#   deploy — fail in seconds instead of after the upload.
 #
 # Environment overrides: GO (go binary, default go), GOPROXY (default
 # https://goproxy.cn,direct when unset), DEPLOY_PY (python with paramiko,
@@ -109,6 +112,17 @@ for arg in "$ARCH" "$ENV_FILE" "$FEATURE_STRING" ${SSH_GUARD_VALUES[@]+"${SSH_GU
             ;;
     esac
 done
+
+# --- 1b. feature-string preflight -------------------------------------------
+if [ -n "$FEATURE_STRING" ]; then
+    LOCAL_ADMIN_JS="$ROOT/src/Durlinks.GoServer/webadmin/static/admin.js"
+    if ! grep -qF -- "$FEATURE_STRING" "$LOCAL_ADMIN_JS"; then
+        echo "error: --feature-string '$FEATURE_STRING' does not occur in local admin.js ($LOCAL_ADMIN_JS)." >&2
+        echo "The post-deploy check greps the served admin.js for it, so this deploy could only fail after the upload. Pick a string the new admin.js actually contains." >&2
+        exit 2
+    fi
+    echo "==> Preflight: feature string present in local admin.js"
+fi
 
 if [ ! -f "$ENV_FILE" ]; then
     echo "env file not found: $ENV_FILE" >&2

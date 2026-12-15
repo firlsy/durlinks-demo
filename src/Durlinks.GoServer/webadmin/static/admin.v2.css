@@ -1042,6 +1042,11 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .console .badge.check-timeout { background: #fef9e7; color: #92700c; border-color: #f6e7b0; }
 .console .badge.check-unsupported,
 .console .badge.check-none { background: #f2f5f9; color: var(--ink-400); border-color: var(--line); }
+/* 人工可用：管理员钉住的可用状态，天蓝虚线框与「有效」绿徽记分开，
+   一眼看出这是人工判定而非探针结论。 */
+.console .badge.manual-ok { background: #e0f2fe; color: #0369a1; border-color: #bae6fd; border-style: dashed; }
+/* 发布列表标题列是纵向 flex，徽记别被拉满整行。 */
+.console .cell-name .badge.manual-ok { align-self: flex-start; margin-top: 2px; }
 
 /* ---------- 数据备份与恢复 ---------- */
 .console .backup-panel { margin-top: 16px; }
@@ -1062,3 +1067,139 @@ h1, h2, h3 { letter-spacing: -.01em; }
   .console .topbar { padding: 0 14px; }
   .console .stats-grid { grid-template-columns: 1fr; }
 }
+
+/* ============================================================
+   Brand layer (2026-12-15 UI refresh)
+   Same palette as the icon / public site: deep navy #102542,
+   teal chain link, mint, peach, cream. Loaded last; appearance
+   only, no structure or JS contract changes.
+   ============================================================ */
+:root {
+  --brand: #0e7c86;
+  --brand-600: #0a5f68;
+  --brand-050: #e7f4f1;
+  --brand-line: #bfe3d4;
+  --brand-navy: #102542;
+  --brand-peach: #ffe3d3;
+  --brand-peach-ink: #9a4a12;
+  --bg: #f5f6f2;
+  --line: #e4e8e0;
+  --line-soft: #eef1ea;
+  --r-lg: 16px;
+  --shadow: 0 1px 2px rgba(16,37,66,.04), 0 12px 28px -20px rgba(16,37,66,.28);
+}
+::selection { background: #bfe8d8; }
+:focus-visible { outline: 2px solid rgba(14,124,134,.55); outline-offset: 1px; }
+
+/* Sidebar: mint active pill, count badge no longer alarm-red
+   (featured count is inventory, not an alert). */
+.console .sidebar nav button.active {
+  background: #dff3ec;
+  color: var(--brand-navy);
+}
+.console .sidebar nav button.active::before { background: var(--brand); }
+.console .sidebar nav button.active .ico { color: var(--brand-600); }
+.console .nav-count { background: #e8edea; color: var(--ink-600); }
+.console .sidebar nav button.active .nav-count { background: #fff; color: var(--brand-600); }
+
+/* Primary actions: teal-to-navy, consistent radius/shadow */
+.console .toolbar button.primary,
+.console .btn-row button.primary,
+.console .panel > button.primary,
+.console .modal-foot button.primary,
+.console .task-toolbar button.primary,
+.console .cat-tool-btn.primary,
+.console .enrich-bar button.primary,
+.console .ip-rule-form button.primary,
+.console .content button.primary,
+.console .panel button.primary,
+.console .panel-title button.primary,
+.console .modal button.primary {
+  background: linear-gradient(135deg, var(--brand), var(--brand-navy));
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 8px 16px -12px rgba(14,124,134,.9);
+}
+.console .toolbar button.primary:hover,
+.console .btn-row button.primary:hover,
+.console .modal-foot button.primary:hover,
+.console .task-toolbar button.primary:hover,
+.console .cat-tool-btn.primary:hover,
+.console .content button.primary:hover,
+.console .panel button.primary:hover,
+.console .modal button.primary:hover {
+  background: linear-gradient(135deg, var(--brand-600), var(--brand-navy));
+  border-color: transparent;
+  color: #fff;
+}
+
+/* Inputs & selects: one focus language everywhere (task toolbar
+   selects previously rendered as raw native controls). */
+.console input[type="text"], .console input[type="search"],
+.console input[type="number"], .console input[type="password"],
+.console input[type="email"], .console input[type="url"],
+.console select, .console textarea {
+  border-radius: 9px;
+}
+.console input:focus, .console select:focus, .console textarea:focus {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px rgba(14,124,134,.15);
+  outline: none;
+}
+.console .task-toolbar select,
+.console .toolbar select {
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink-700);
+  font-size: 13px;
+}
+
+/* Toolbar buttons: uniform height so mixed rows align */
+.console .toolbar button, .console .task-toolbar button {
+  min-height: 32px;
+  border-radius: 9px;
+}
+
+/* Table: dead rows get a peach tint + accent instead of a full
+   grey wash; row hover for scanability. */
+.console .grid tr.row-dead td { background: #fdf6ef; }
+.console .grid tr.row-dead td:first-child { box-shadow: inset 3px 0 0 #eda97c; }
+.console .grid tbody tr:hover td { background: #f7faf8; }
+.console .grid tr.row-dead:hover td { background: #fbf0e4; }
+.console .grid thead th {
+  background: #f7f9f6;
+  color: var(--ink-600);
+  letter-spacing: .02em;
+}
+
+/* Bookmarklet card: mint/peach brand treatment, styled copy btn */
+.bookmarklet-box {
+  border: 1px dashed var(--brand-line);
+  background: linear-gradient(120deg, #eef8f3, #fff7f0);
+  border-radius: 14px;
+}
+.bookmarklet-box button {
+  height: 32px; padding: 0 14px;
+  border: 1px solid #f3cdb2; border-radius: 999px;
+  background: #fff; color: var(--brand-peach-ink);
+  font-size: 13px; font-weight: 600;
+}
+.bookmarklet-box button:hover { background: var(--brand-peach); }
+.bookmarklet-btn {
+  background: linear-gradient(135deg, var(--brand), var(--brand-navy)) !important;
+  color: #fff !important;
+  box-shadow: 0 8px 16px -12px rgba(14,124,134,.9);
+}
+
+/* Empty states: quiet dashed mint instead of grey */
+.console .empty, .console .empty-state {
+  border-color: var(--brand-line);
+  background: #f7fbf8;
+  color: var(--ink-500);
+  border-radius: 14px;
+}
+
+/* Panels: softer large radius to match the public cards */
+.console .panel { border-radius: var(--r-lg); box-shadow: var(--shadow); }

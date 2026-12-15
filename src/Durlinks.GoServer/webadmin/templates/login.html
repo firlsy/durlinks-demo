@@ -13,7 +13,7 @@
 <style>
   :root { color-scheme: light;
     --ink-900:#101828; --ink-700:#344054; --ink-600:#475467; --ink-500:#667085; --ink-400:#98a2b3; --ink-300:#c4cddb;
-    --line:#e6ecf4; --brand:#2563eb; --brand-600:#1d4ed8; --brand-050:#eff4ff; --brand-line:#c9dbff;
+    --line:#e6ecf4; --brand:#0e7c86; --brand-600:#0a5f68; --brand-050:#e7f4f1; --brand-line:#bfe3d4;
     --rose:#e11d48; --green:#047857;
   }
   * { box-sizing: border-box; }
@@ -30,14 +30,14 @@
   .login-brand {
     position: relative; overflow: hidden; color: #fff;
     padding: 44px 56px; display: flex; flex-direction: column;
-    background: radial-gradient(circle at 74% 14%, rgba(59,130,246,.62) 0%, transparent 44%),
+    background: radial-gradient(circle at 74% 14%, rgba(45,212,191,.5) 0%, transparent 44%), radial-gradient(circle at 12% 88%, rgba(255,185,138,.35) 0%, transparent 42%),
                 linear-gradient(150deg, #08152a 0%, #102542 46%, #1a3a63 100%);
   }
   .login-brand::after {
     content: ""; position: absolute; right: -140px; bottom: -160px;
     width: 460px; height: 460px; border-radius: 50%;
-    background: rgba(96,165,250,.12);
-    box-shadow: 0 0 0 60px rgba(96,165,250,.05);
+    background: rgba(94,234,212,.12);
+    box-shadow: 0 0 0 60px rgba(94,234,212,.05);
   }
   .brand { display: flex; align-items: center; gap: 10px; }
   .brand-logo {
@@ -51,14 +51,14 @@
 
   .login-hero { margin-top: auto; margin-bottom: auto; position: relative; z-index: 2; }
   .login-hero h1 { font-size: 34px; line-height: 1.32; font-weight: 650; margin: 0; letter-spacing: .01em; }
-  .login-hero h1 em { font-style: normal; color: #7dd3fc; }
+  .login-hero h1 em { font-style: normal; color: #5eead4; }
   .login-hero p { margin: 14px 0 0; font-size: 13.5px; line-height: 1.9; color: rgba(255,255,255,.66); max-width: 400px; }
   .login-feats { display: flex; flex-direction: column; gap: 10px; margin-top: 30px; font-size: 12.5px; color: rgba(255,255,255,.8); }
   .login-feats span { display: flex; align-items: center; gap: 9px; }
   .login-feats i {
     width: 18px; height: 18px; border-radius: 6px; flex: none;
     display: grid; place-items: center; font-style: normal; font-size: 10px;
-    background: rgba(125,211,252,.16); color: #7dd3fc;
+    background: rgba(94,234,212,.16); color: #5eead4;
   }
   .login-foot { font-size: 11px; color: rgba(255,255,255,.34); position: relative; z-index: 2; }
 
@@ -102,7 +102,7 @@
   #submitBtn {
     width: 100%; height: 44px; margin-top: 6px;
     border: 0; border-radius: 10px; cursor: pointer;
-    background: linear-gradient(135deg, #1d4ed8, #3b82f6);
+    background: linear-gradient(135deg, #0e7c86, #102542);
     color: #fff; font-size: 14px; font-weight: 650; letter-spacing: .08em;
     font-family: inherit;
     box-shadow: 0 10px 22px -12px rgba(37,99,235,.9);
