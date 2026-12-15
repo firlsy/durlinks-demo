@@ -1,6 +1,8 @@
 # Versioning Policy
 
-## Current version: v1.9.0
+## Current version: v1.9.1
+
+> v1.9.1: bookmark import + RSS/OPML; check history (90d) + audit log (180d, super-admin) + last-7-days hot list; memory point (admin-only one-liner, AI draft fills empty only); featured count badges/batch star/manual order; bookmarklet collect + URL-variant suspected-duplicate hints; manual-ok marking for probe-misjudged links; download thank-you local inference fallback; brand-colour UI refresh and link-table edit/more-menu redesign; medium/low review fixes (browser weak verdicts no longer auto-hide, MFA step-up password, per-row import skip report, deploy host-key pinning).
 
 > v1.9.0: consolidation release since v1.8.35. Highlights: featured channel （精选） and click-statistics hot list; publishing-library whole-site show/hide with full isolation (dashboard, featured/hot, clicks, check tasks, selectors and ordinary export exclude site-hidden libraries, whole-site backup still includes them, statistics disclose hidden counts); check tasks freeze a target snapshot at submit time (progress counts only the task's own targets, duplicate same-scope submissions return the running task, server/browser sources no longer steal each other's targets); grey-link （失效自动隐藏） bulk recheck; empty-category detection and cleanup for groups/tags/platforms/link types under one counting rule (all undeleted links, including site-hidden libraries, hidden links and pending submissions; deletion rechecks atomically in one transaction); submission-review full-field editing; two-step MFA login page; new link-folder brand icon across public site, admin console, login and MFA; admin category-list scroll preservation and clear-selection fixes. Startup dictionary backfill now reads undeleted links only and built-in link types seed on first startup only, so deleted empty items no longer revive on restart.
 

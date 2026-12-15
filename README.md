@@ -16,7 +16,7 @@ Durlinks collects links scattered across browser bookmarks, chat history, and Ex
 - Deployment: no runtime dependency; build one binary and run it on Linux or Windows
 - Default admin account: `admin`; the initial password is generated on first start and written to `data/admin-initial-password.txt`
 
-> Version v1.9.0 · Both ports are rendered directly by the Go server (`Web.Mode=go`, `Web.AdminMode=go`); no separate static site is required.
+> Version v1.9.1 · Both ports are rendered directly by the Go server (`Web.Mode=go`, `Web.AdminMode=go`); no separate static site is required.
 >
 > New in v1.9.0: a large consolidation release — featured channel and hot list with click statistics, whole-site show/hide for publishing libraries with full isolation, check-task target snapshots with duplicate-submission dedupe, grey-link bulk recheck, empty-category detection and cleanup for groups/tags/platforms/link types, submission-review editing, two-step MFA login, a new link-folder brand icon across public/admin/login/MFA, and admin list scroll preservation. Category usage counting now follows one rule (all undeleted links, including site-hidden libraries and pending submissions) shared by empty detection, deletion rechecks and case-duplicate merging.
 >

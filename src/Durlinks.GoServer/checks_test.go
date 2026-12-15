@@ -750,6 +750,31 @@ func TestLinkTableColumnParity(t *testing.T) {
 		if !tc.withSelect && !hasAI {
 			t.Fatalf("%s 应保留单行 AI 按钮", tc.name)
 		}
+		// 操作列只剩「更多 ▾」下拉（2026-12-16）：其余动作都在菜单里，
+		// 删除是红色菜单项；未精选的行名称前不带星号。
+		for _, marker := range []string{"toggleOpsMenu(this)", "ops-menu", ">删除</button>"} {
+			if !strings.Contains(body.String(), marker) {
+				t.Fatalf("%s 操作列缺少更多菜单标记 %s", tc.name, marker)
+			}
+		}
+		if strings.Contains(body.String(), "star-mark") {
+			t.Fatalf("%s 未精选行不应渲染名称星号", tc.name)
+		}
+	}
+}
+
+// 精选链接名称前带 ★（2026-12-16），三页共用行模板，口径一致。
+func TestStarredRowNameMark(t *testing.T) {
+	var out bytes.Buffer
+	err := adminTemplate.ExecuteTemplate(&out, "linkRows", linkRowsOf([]LinkDto{{
+		ID: 9, Title: "精选示例", URL: "https://example.com", IsStarred: true,
+		CheckStatusLabel: "未检测",
+	}}, true, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `<span class="star-mark" title="精选">★</span>精选示例`) {
+		t.Fatalf("精选行名称前缺少星号：%s", out.String())
 	}
 }
 

@@ -516,6 +516,72 @@
       });
   };
 
+  // ---------- Link table: 操作 column 更多 ▾ dropdown ----------
+  // The menu stays inside its row (so moveStarred/setStar keep working
+  // through btn.closest('tr')) but is position:fixed, so the table's
+  // scroll container and the sticky columns never clip it. One menu at
+  // a time; it closes on outside click, Esc, any scroll/resize, and
+  // after an item is chosen.
+  var opsOpen = null; // { btn, menu, td }
+  function closeOpsMenu(refocus) {
+    if (!opsOpen) return;
+    opsOpen.menu.hidden = true;
+    opsOpen.btn.setAttribute('aria-expanded', 'false');
+    if (opsOpen.td) opsOpen.td.classList.remove('ops-open');
+    if (refocus) opsOpen.btn.focus();
+    opsOpen = null;
+  }
+  function placeOpsMenu(btn, menu) {
+    var r = btn.getBoundingClientRect();
+    var w = menu.offsetWidth, h = menu.offsetHeight;
+    var left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8));
+    var top = r.bottom + 4;
+    if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - h - 4);
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+  }
+  window.toggleOpsMenu = function (btn) {
+    var menu = btn.parentNode.querySelector('.ops-menu');
+    if (!menu) return;
+    if (opsOpen && opsOpen.menu === menu) { closeOpsMenu(false); return; }
+    closeOpsMenu(false);
+    menu.hidden = false;
+    placeOpsMenu(btn, menu);
+    btn.setAttribute('aria-expanded', 'true');
+    // The sticky td is a stacking context: without lifting it, later
+    // rows' sticky 编辑/操作 cells paint over the fixed menu.
+    var td = btn.closest ? btn.closest('td') : null;
+    if (td) td.classList.add('ops-open');
+    opsOpen = { btn: btn, menu: menu, td: td };
+    var first = menu.querySelector('button:not([disabled])');
+    if (first) first.focus({ preventScroll: true });
+  };
+  document.addEventListener('mousedown', function (e) {
+    if (opsOpen && !opsOpen.btn.parentNode.contains(e.target)) closeOpsMenu(false);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (!opsOpen) return;
+    if (e.key === 'Escape') { closeOpsMenu(true); return; }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    var items = opsOpen.menu.querySelectorAll('button:not([disabled])');
+    if (!items.length) return;
+    e.preventDefault();
+    var idx = Array.prototype.indexOf.call(items, document.activeElement);
+    idx = e.key === 'ArrowDown'
+      ? (idx + 1) % items.length
+      : (idx <= 0 ? items.length - 1 : idx - 1);
+    items[idx].focus({ preventScroll: true });
+  });
+  // Capture phase: scrolling the table container (not just the page)
+  // must close the fixed menu before it detaches from its button.
+  window.addEventListener('scroll', function () { closeOpsMenu(false); }, true);
+  window.addEventListener('resize', function () { closeOpsMenu(false); });
+  document.addEventListener('click', function (e) {
+    if (!opsOpen) return;
+    var item = e.target.closest ? e.target.closest('.ops-menu button') : null;
+    if (item && opsOpen.menu.contains(item)) closeOpsMenu(false);
+  });
+
   window.setHidden = function (id, hide) {
     api('/api/admin/links/' + id + '/hidden', 'PATCH', { hidden: hide }).then(function (r) {
       if (r.ok) location.reload(); else flash(r.data.message || '操作失败', true);
@@ -540,6 +606,19 @@
         if (nowStarred) btn.classList.add('on'); else btn.classList.remove('on');
         btn.textContent = nowStarred ? '★ 精选' : '☆ 精选';
         btn.title = nowStarred ? '取消精选' : '加入精选';
+        // Keep the ★ before the link name in sync without a reload.
+        var row = btn.closest ? btn.closest('tr') : null;
+        var titleEl = row ? row.querySelector('.cell-title') : null;
+        if (titleEl) {
+          var mark = titleEl.querySelector('.star-mark');
+          if (nowStarred && !mark) {
+            mark = document.createElement('span');
+            mark.className = 'star-mark';
+            mark.title = '精选';
+            mark.textContent = '★';
+            titleEl.insertBefore(mark, titleEl.firstChild);
+          } else if (!nowStarred && mark) mark.remove();
+        }
         flash(nowStarred ? '已加入精选' : '已取消精选');
         // On the featured view, an unstar drops the row from this list at
         // once: the view only lists starred links, so the row no longer
@@ -5786,7 +5865,10 @@
     var heads = table.querySelectorAll('thead th');
     if (!cols.length || cols.length !== heads.length) return;
 
-    var STORE_KEY = 'durlinks_link_col_widths';
+    // v2: 操作 collapsed to the 更多 button (2026-12-16); widths saved
+    // under v1 would resurrect the old wide 操作 column at the same
+    // column count, so they are deliberately not read.
+    var STORE_KEY = 'durlinks_link_col_widths_v2';
     var defaults = [], i;
     for (i = 0; i < heads.length; i++) defaults.push(Math.round(heads[i].getBoundingClientRect().width));
 

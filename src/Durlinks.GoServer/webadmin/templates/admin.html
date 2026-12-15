@@ -3,35 +3,34 @@
 {{ end }}
 
 {{ define "linksTableHead" }}
-  {{/* Column budget (2026-12-16 split): 编辑 gets its own narrow column and
-       操作 keeps the rest, so neither is squeezed. The name column is the
-       only auto-width one: it absorbs whatever the panel leaves over, which
-       keeps the link column from ballooning into blank space on wide
-       screens (featured) while 形式/分组/平台/发布库 get fixed widths wide
-       enough for their usual values. Variants: publish (WithSelect, no
-       per-row AI button), featured (WithCheck, AI + star-sort in 操作),
-       categories (no check column, AI kept). --ops-w on the table mirrors
-       the 操作 width for the sticky edit column offset. */}}
+  {{/* Column budget (2026-12-16 更多 menu): 编辑 stands alone and 操作 is
+       just the 更多 ▾ dropdown button, so 操作 is a narrow fixed column
+       and the width it used to take goes to 链接/形式/分组/平台/发布库
+       (形式 shows 普通网址 in full) plus the name column, the only
+       auto-width one. Variants: publish (WithSelect, no per-row AI item),
+       featured (WithCheck, AI + star-sort in the menu), categories (no
+       check column, AI kept). --ops-w on the table mirrors the 操作
+       width for the sticky edit column offset. */}}
   {{ if .WithSelect }}
               <colgroup>
-                <col style="width:30px"><col><col style="width:118px"><col style="width:62px">
-                <col style="width:78px"><col style="width:74px"><col style="width:74px">
+                <col style="width:30px"><col><col style="width:150px"><col style="width:76px">
+                <col style="width:96px"><col style="width:88px"><col style="width:88px">
                 <col style="width:50px"><col style="width:64px"><col style="width:52px">
-                <col style="width:52px"><col style="width:48px"><col style="width:186px">
+                <col style="width:52px"><col style="width:48px"><col style="width:76px">
               </colgroup>
   {{ else if .WithCheck }}
               <colgroup>
-                <col><col style="width:205px"><col style="width:68px">
-                <col style="width:90px"><col style="width:90px"><col style="width:90px">
+                <col><col style="width:240px"><col style="width:80px">
+                <col style="width:110px"><col style="width:100px"><col style="width:110px">
                 <col style="width:56px"><col style="width:64px"><col style="width:62px">
-                <col style="width:52px"><col style="width:54px"><col style="width:276px">
+                <col style="width:52px"><col style="width:54px"><col style="width:76px">
               </colgroup>
   {{ else }}
               <colgroup>
-                <col><col style="width:152px"><col style="width:62px">
-                <col style="width:80px"><col style="width:80px"><col style="width:80px">
+                <col><col style="width:190px"><col style="width:76px">
+                <col style="width:96px"><col style="width:92px"><col style="width:92px">
                 <col style="width:54px"><col style="width:64px">
-                <col style="width:48px"><col style="width:50px"><col style="width:178px">
+                <col style="width:48px"><col style="width:50px"><col style="width:76px">
               </colgroup>
   {{ end }}
               <thead><tr>
@@ -52,7 +51,7 @@
                     <div class="cell-main">
                       {{ template "linkIconBadge" . }}
                       <span class="cell-name">
-                        <a class="cell-title" href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .Title }}">{{ .Title }}</a>
+                        <a class="cell-title" href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .Title }}">{{ if .IsStarred }}<span class="star-mark" title="精选">★</span>{{ end }}{{ .Title }}</a>
                         {{ if .ManualOkAt }}<span class="badge manual-ok" title="人工标记可用：检测结果不再改变状态{{ if .ManualOkBy }} · 标记人 {{ .ManualOkBy }}{{ end }} · {{ ptr .ManualOkAt }}">人工可用</span>{{ end }}
                         {{ if .MemoryPoint }}<span class="cell-memory" title="记忆点（仅管理员可见）：{{ .MemoryPoint }}">记忆点：{{ .MemoryPoint }}</span>{{ end }}
                         <span class="cell-sub" title="{{ ptr .Summary }}">{{ ptr .Summary }}</span>
@@ -74,13 +73,16 @@
                     </div>
                   </td>
                   <td class="row-actions col-ops">
-                    <div class="row-actions-in">
-                    {{ if $withCheck }}<button onclick="runCheckOne({{ .ID }},this)" title="检测这条链接是否有效">检测</button>{{ end }}
-                    {{ if eq .SubmissionState 1 }}<button disabled title="待审核的投稿不能更改隐藏状态，请先审核">待审核</button>{{ else }}<button onclick="setHidden({{ .ID }},{{ if .IsHidden }}false{{ else }}true{{ end }})">{{ if .IsHidden }}显示{{ else }}隐藏{{ end }}</button>{{ end }}
-                    <button class="star-btn{{ if .IsStarred }} on{{ end }}" data-starred="{{ if .IsStarred }}1{{ else }}0{{ end }}" onclick="setStar({{ .ID }},this)" title="{{ if .IsStarred }}取消精选{{ else }}加入精选{{ end }}">{{ if .IsStarred }}★ 精选{{ else }}☆ 精选{{ end }}</button>
-                    {{ if $withStarSort }}<button onclick="moveStarred({{ .ID }},-1,this)" title="精选排序上移">↑</button><button onclick="moveStarred({{ .ID }},1,this)" title="精选排序下移">↓</button>{{ end }}
-                    {{ if not $withSelect }}<button onclick="enrichOne({{ .ID }})" title="AI 补料这条链接">AI</button>{{ end }}
-                    <button class="danger" onclick="delOne({{ .ID }})" title="删除这条链接">×</button>
+                    <div class="row-actions-in ops-wrap">
+                    <button type="button" class="ops-more" aria-haspopup="menu" aria-expanded="false" onclick="toggleOpsMenu(this)">更多 <span aria-hidden="true">▾</span></button>
+                    <div class="ops-menu" role="menu" hidden>
+                    {{ if $withCheck }}<button type="button" role="menuitem" onclick="runCheckOne({{ .ID }},this)" title="检测这条链接是否有效">检测</button>{{ end }}
+                    {{ if eq .SubmissionState 1 }}<button type="button" role="menuitem" disabled title="待审核的投稿不能更改隐藏状态，请先审核">待审核</button>{{ else }}<button type="button" role="menuitem" onclick="setHidden({{ .ID }},{{ if .IsHidden }}false{{ else }}true{{ end }})">{{ if .IsHidden }}显示{{ else }}隐藏{{ end }}</button>{{ end }}
+                    <button type="button" role="menuitem" class="star-btn{{ if .IsStarred }} on{{ end }}" data-starred="{{ if .IsStarred }}1{{ else }}0{{ end }}" onclick="setStar({{ .ID }},this)" title="{{ if .IsStarred }}取消精选{{ else }}加入精选{{ end }}">{{ if .IsStarred }}★ 精选{{ else }}☆ 精选{{ end }}</button>
+                    {{ if $withStarSort }}<button type="button" role="menuitem" onclick="moveStarred({{ .ID }},-1,this)" title="精选排序上移">↑ 上移</button><button type="button" role="menuitem" onclick="moveStarred({{ .ID }},1,this)" title="精选排序下移">↓ 下移</button>{{ end }}
+                    {{ if not $withSelect }}<button type="button" role="menuitem" onclick="enrichOne({{ .ID }})" title="AI 补料这条链接">AI 补料</button>{{ end }}
+                    <button type="button" role="menuitem" class="danger" onclick="delOne({{ .ID }})" title="删除这条链接">删除</button>
+                    </div>
                     </div>
                   </td>
                 </tr>

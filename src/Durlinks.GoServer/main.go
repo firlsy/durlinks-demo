@@ -22,7 +22,7 @@ const claimsKey ctxKey = 1
 
 // AppVersion is the release number: `durlinks-server --version` prints it and the admin
 // console footer shows the same string. Bump it together with docs/VERSION.md.
-const AppVersion = "1.9.0"
+const AppVersion = "1.9.1"
 
 type App struct {
 	db           *DB

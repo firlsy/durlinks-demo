@@ -1204,21 +1204,53 @@ h1, h2, h3 { letter-spacing: -.01em; }
 /* Panels: softer large radius to match the public cards */
 .console .panel { border-radius: var(--r-lg); box-shadow: var(--shadow); }
 
-/* ---------- Link table split columns (2026-12-16) ----------
-   编辑 stands alone, 操作 merges the rest. The link column has a fixed
-   width and the name column absorbs the slack, so no blank band opens up
-   after the URL on wide panels; 形式/分组/平台/发布库 are wide enough for
-   their usual values (longer ones ellipsis with a title tooltip).
+/* ---------- Link table split columns + 更多 menu (2026-12-16) ----------
+   编辑 stands alone; 操作 is only the 更多 ▾ button and the rest of the
+   row actions live in its dropdown, so 操作 is narrow and the freed
+   width goes to 链接/形式/分组/平台/发布库. The name column absorbs
+   the slack, so no blank band opens up after the URL on wide panels.
    When the panel is narrower than the table min-width, the table scrolls
    inside .table-scroll and 编辑/操作 stay pinned to the right edge
    (--ops-w mirrors the 操作 colgroup width; the column-resize JS keeps
-   it in sync when the user drags that border). */
+   it in sync when the user drags that border). The menu itself is
+   position:fixed (placed by JS) so neither the scroll container nor
+   the sticky columns clip it. */
 .console .grid .url-cell { max-width: none; }
 .console .grid .multi-cell { max-width: none; }
-.console .links-grid { --ops-w: 186px; }
-.console .links-column .publish-links-grid { min-width: 1060px; }
-.console .links-column .featured-links-grid { --ops-w: 276px; min-width: 1280px; }
-.console .catlinks-column .links-grid { --ops-w: 178px; min-width: 1008px; }
+.console .links-grid { --ops-w: 76px; }
+.console .links-column .publish-links-grid { min-width: 1020px; }
+.console .links-column .featured-links-grid { min-width: 1180px; }
+.console .catlinks-column .links-grid { min-width: 980px; }
+.console .grid .star-mark {
+  color: #c2570b; font-size: 12px; margin-right: 4px;
+}
+.console .links-grid .ops-more { white-space: nowrap; }
+.console .links-grid .ops-menu {
+  position: fixed; z-index: 1200; min-width: 136px;
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 5px; background: #fff;
+  border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(16, 24, 40, .18);
+}
+.console .links-grid .ops-menu[hidden] { display: none; }
+.console .links-grid td.col-ops.ops-open { z-index: 60; }
+.console .links-grid td.col-ops .ops-menu button {
+  flex: none; width: 100%; height: 28px; padding: 0 10px;
+  border: 0; border-radius: 7px; background: transparent;
+  font-size: 12px; line-height: 1; text-align: left; color: var(--ink-700);
+  display: flex; align-items: center; justify-content: flex-start; cursor: pointer;
+}
+.console .links-grid td.col-ops .ops-menu button:hover:not(:disabled),
+.console .links-grid td.col-ops .ops-menu button:focus-visible:not(:disabled) {
+  background: #eef6f1; color: var(--ink-900); outline: none;
+}
+.console .links-grid td.col-ops .ops-menu button.star-btn.on { color: #b45309; font-weight: 600; }
+.console .links-grid td.col-ops .ops-menu button.danger { color: #be123c; }
+.console .links-grid td.col-ops .ops-menu button.danger:hover:not(:disabled),
+.console .links-grid td.col-ops .ops-menu button.danger:focus-visible:not(:disabled) {
+  background: var(--rose-050); color: #be123c;
+}
+.console .links-grid td.col-ops .ops-menu button:disabled { color: var(--ink-400); cursor: default; }
 .console .grid.featured-links-grid .row-actions button {
   flex: 0 0 auto; margin-right: 0;
   height: 26px; padding: 0 8px;
