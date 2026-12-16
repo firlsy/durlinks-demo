@@ -131,7 +131,6 @@
       <button class="{{ if eq .View "users" }}active{{ end }}" onclick="go('{{ .Link "view" "users" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9.2" cy="8" r="3.2"/><path d="M3.6 19c0-2.9 2.5-4.7 5.6-4.7s5.6 1.8 5.6 4.7"/><path d="M16.2 5.6a3 3 0 0 1 0 5.6M17.8 14.8c2 .5 3.4 1.9 3.4 4.2"/></svg></span>用户管理</button>
       <button class="{{ if eq .View "llm" }}active{{ end }}" onclick="go('{{ .Link "view" "llm" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 3.5l1.7 4.8 4.8 1.7-4.8 1.7L11 16.5 9.3 11.7 4.5 10l4.8-1.7z"/><path d="M18 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg></span>LLM 设置</button>
       <button class="{{ if eq .View "account" }}active{{ end }}" onclick="go('{{ .Link "view" "account" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 3.2v2.3M12 18.5v2.3M4.8 4.8l1.6 1.6M17.6 17.6l1.6 1.6M3.2 12h2.3M18.5 12h2.3M4.8 19.2l1.6-1.6M17.6 6.4l1.6-1.6"/></svg></span>系统设置</button>
-      <button class="{{ if eq .View "profile" }}active{{ end }}" onclick="go('{{ .Link "view" "profile" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c1.2-3.4 4-5 7.5-5s6.3 1.6 7.5 5"/></svg></span>个人设置</button>
       {{ if .IsSuperAdmin }}<button class="{{ if eq .View "audit" }}active{{ end }}" onclick="go('{{ .Link "view" "audit" }}')" title="查看管理端写操作的审计记录"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h9L19 7.5v13H6z"/><path d="M14.5 3.5v4.5H19"/><path d="M9 12h6M9 15.5h6"/></svg></span>审计日志</button>{{ end }}
     </nav>
     <div class="side-spacer"></div>
@@ -154,7 +153,7 @@
     <header class="topbar">
       <div>
         <h1>{{ .Title }}</h1>
-        <div class="top-sub">{{ if eq .View "dashboard" }}链接仓库运行概览 · 数据实时统计{{ else if eq .View "publish" }}按发布库维护链接，支持批量补料、导入与去重{{ else if eq .View "featured" }}管理前台精选频道 · 加星的链接集中展示{{ else if eq .View "tasks" }}AI 识别任务队列 · 后台执行，完成后入库{{ else if eq .View "submissions" }}审核用户提交的链接 · 支持整批处理与 IP 风控{{ else if eq .View "categories" }}维护分组、标签、平台与链接形式{{ else if eq .View "users" }}管理员账号、角色与登录安全策略{{ else if eq .View "llm" }}配置识别与补料使用的模型服务{{ else if eq .View "account" }}站点信息、外观主题、通知与数据备份{{ else if eq .View "profile" }}我的主题、密码与两步验证{{ else if eq .View "audit" }}管理端写操作审计 · 仅超级管理员可见，保留 180 天{{ end }}</div>
+        <div class="top-sub">{{ if eq .View "dashboard" }}链接仓库运行概览 · 数据实时统计{{ else if eq .View "publish" }}按发布库维护链接，支持批量补料、导入与去重{{ else if eq .View "featured" }}管理前台精选频道 · 加星的链接集中展示{{ else if eq .View "tasks" }}AI 识别任务队列 · 后台执行，完成后入库{{ else if eq .View "submissions" }}审核用户提交的链接 · 支持整批处理与 IP 风控{{ else if eq .View "categories" }}维护分组、标签、平台与链接形式{{ else if eq .View "users" }}管理员账号、角色与登录安全策略{{ else if eq .View "llm" }}配置识别与补料使用的模型服务{{ else if eq .View "account" }}站点信息、外观主题、通知、数据备份与个人设置{{ else if eq .View "audit" }}管理端写操作审计 · 仅超级管理员可见，保留 180 天{{ end }}</div>
       </div>
       <div class="top-actions">
         <button class="ghost" onclick="location.reload()">⟳ 刷新</button>
@@ -977,8 +976,8 @@
             <button class="primary" onclick="createUser()">创建管理员</button>
             <input id="userSearch" class="user-search" type="search" placeholder="搜索用户名…" oninput="filterUsers()" autocomplete="off" spellcheck="false" aria-label="搜索用户名">
           </div>
-          <p class="hint">新建账号为普通管理员（Admin）；超级管理员可在列表中提升或降级他人角色。禁用后账号立即无法登录；角色、禁用、关闭 MFA 操作都会使该账号所有已登录会话立即失效，需重新登录。关闭 MFA 仅用于普通管理员丢失验证器的应急，关闭后由本人在「个人设置」重新绑定；超级管理员的 MFA 不可在此关闭。至少保留一位启用的超级管理员。</p>
-          <table class="grid" data-me="{{ .User }}" data-account-url="{{ .Link "view" "profile" }}">
+          <p class="hint">新建账号为普通管理员（Admin）；超级管理员可在列表中提升或降级他人角色。禁用后账号立即无法登录；角色、禁用、关闭 MFA 操作都会使该账号所有已登录会话立即失效，需重新登录。关闭 MFA 仅用于普通管理员丢失验证器的应急，关闭后由本人在系统设置「个人设置」标签重新绑定；超级管理员的 MFA 不可在此关闭。至少保留一位启用的超级管理员。</p>
+          <table class="grid" data-me="{{ .User }}" data-account-url="{{ .Link "view" "account" "stab" "profile" }}">
             <thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>MFA</th><th>创建时间（UTC）</th><th>操作</th></tr></thead>
             <tbody id="userRows">
             {{ range .Users }}
@@ -1074,13 +1073,16 @@
           </div>
         </div>
         <div class="settings-tabs" role="tablist">
+          {{ if .IsSuperAdmin }}
           <button type="button" role="tab" data-stab-btn="site" onclick="switchSettingsTab('site')">站点信息</button>
           <button type="button" role="tab" data-stab-btn="theme" onclick="switchSettingsTab('theme')">外观主题</button>
           <button type="button" role="tab" data-stab-btn="notify" onclick="switchSettingsTab('notify')">通知</button>
           <button type="button" role="tab" data-stab-btn="data" onclick="switchSettingsTab('data')">数据与备份</button>
+          {{ end }}
+          <button type="button" role="tab" data-stab-btn="profile" onclick="switchSettingsTab('profile')">个人设置</button>
         </div>
-        <div class="settings-pane" data-stab-pane="site">
         {{ if .IsSuperAdmin }}
+        <div class="settings-pane" data-stab-pane="site">
         <div class="set-grid">
           <div class="set-field">
             <label>站点名称</label>
@@ -1120,14 +1122,12 @@
         </div>
         <p class="hint">站点 Logo / favicon 上传暂未开放，当前使用内置品牌图标。</p>
         <p class="msg" id="siteInfoMsg" style="display:none"></p>
-        {{ else }}
-        <p class="hint">站点信息仅超级管理员可修改。你的个人选项在「个人设置」中。</p>
-        {{ end }}
         </div>
+        {{ end }}
+        {{ if .IsSuperAdmin }}
         <div class="settings-pane" data-stab-pane="theme" hidden>
       <div class="panel" id="themePanel">
         <div class="panel-title">全站主题</div>
-        {{ if .IsSuperAdmin }}
         <p class="hint">全站默认：管理端默认主题与前台主题，保存后全站生效；登录 / MFA 页用全站管理端主题。改管理端默认会即时预览（若你设了个人主题，预览以个人为准），点保存后持久化。</p>
         <label>管理端默认主题
           <select id="adminThemeSel" onchange="previewAdminTheme()">
@@ -1154,30 +1154,35 @@
         <div class="btn-row">
           <button class="primary" onclick="saveThemes()">保存全站主题</button>
         </div>
-        {{ end }}
-        {{ if not .IsSuperAdmin }}<p class="hint">全站主题仅超级管理员可修改。</p>{{ end }}
-        <p class="hint">个人主题在「个人设置」中修改，仅对你的账户生效并优先于全站默认。<button type="button" class="link-btn" onclick="go('{{ .Link "view" "profile" }}')">去个人设置</button></p>
+        <p class="hint">个人主题在「个人设置」标签中修改，仅对你的账户生效并优先于全站默认。<button type="button" class="link-btn" onclick="switchSettingsTab('profile')">去个人设置</button></p>
         <p class="msg" id="themeMsg" style="display:none"></p>
       </div>
         </div>
+        {{ end }}
+        {{ if .IsSuperAdmin }}
         <div class="settings-pane" data-stab-pane="notify" hidden>
-      {{ if .IsSuperAdmin }}
-      <div class="panel" id="notifyPanel">
-        <div class="panel-title">通知渠道（投稿提醒）</div>
-        <p class="hint">用户提交投稿后，按下面启用的渠道推送一条消息，内容包含投稿ID、提交 IP 与每条链接；推送内容可用下方模板自定义。</p>
-
+      <div class="notify-compact" id="notifyPanel">
+        <div class="notify-head">
+          <div>
+            <span class="notify-head-title">通知渠道（投稿提醒）</span>
+            <span class="notify-head-hint">投稿后按启用渠道推送（投稿ID / IP / 链接），内容可用下方模板自定义；测试发送使用已保存配置，改后先保存。</span>
+          </div>
+          <div class="notify-head-btns">
+            <button onclick="testNotify()">发送测试通知</button>
+            <button class="primary" onclick="saveNotify()">保存通知设置</button>
+          </div>
+        </div>
         <div class="notify-grid">
           <div class="notify-card">
             <label class="notify-switch"><input type="checkbox" id="dingEnabled"> 钉钉机器人</label>
             <label>Webhook 地址</label>
             <input id="dingWebhook" placeholder="https://oapi.dingtalk.com/robot/send?access_token=…" autocomplete="off" spellcheck="false">
-            <label>加签密钥（安全设置选「加签」时填）</label>
+            <label>加签密钥 <span class="notify-tip">安全设置选「加签」时填，留空不修改</span></label>
             <div class="secret-row">
               <input id="dingSecret" type="password" placeholder="留空表示不修改" autocomplete="new-password" spellcheck="false">
               <button type="button" class="secret-toggle" id="dingSecretToggle" onclick="toggleSecret('dingSecret','dingSecretToggle')">显示</button>
             </div>
           </div>
-
           <div class="notify-card">
             <label class="notify-switch"><input type="checkbox" id="mailEnabled"> 邮件</label>
             <div class="notify-row2">
@@ -1192,77 +1197,62 @@
               <div><label>发件人</label><input id="mailFrom" placeholder="留空则用账号" autocomplete="off"></div>
               <div><label>收件人</label><input id="mailTo" placeholder="多个用逗号分隔" autocomplete="off"></div>
             </div>
-            <label class="notify-switch" style="margin-top:6px"><input type="checkbox" id="smtpUseTls"> 使用 SSL/TLS 直连（465 端口）</label>
-            <p class="hint">465 端口通常配合 SSL/TLS 直连；587 端口通常不勾选。</p>
+            <label class="notify-switch notify-tls"><input type="checkbox" id="smtpUseTls"> SSL/TLS 直连 <span class="notify-tip">465 端口勾选，587 通常不勾</span></label>
           </div>
         </div>
-
-        <div class="notify-card" style="margin-top:10px">
-          <label class="notify-switch"><input type="checkbox" id="digestEnabled"> 失效周汇总推送</label>
-          <p class="hint">按下面的时间推送一次新增失效（标题、域名、失效原因），超 20 条只列前 20 条加总数；没有新增失效时推送一条“无新增失效”。未启用任何通知渠道时不推送。建议间隔不小于 1 天。</p>
-          <div class="notify-row2">
-            <div><label>推送时间（cron 表达式：分 时 日 月 周）</label><input id="digestCron" placeholder="0 9 * * 1" autocomplete="off" spellcheck="false"></div>
-            <div><label>上次推送</label><input id="digestLastDeliveredAt" readonly autocomplete="off"></div>
+        <div class="notify-card notify-digest">
+          <div class="notify-digest-row">
+            <label class="notify-switch"><input type="checkbox" id="digestEnabled"> 失效周汇总</label>
+            <div class="notify-digest-field"><label>推送时间 <span class="notify-tip">cron：分 时 日 月 周</span></label><input id="digestCron" placeholder="0 9 * * 1" autocomplete="off" spellcheck="false"></div>
+            <div class="notify-digest-field"><label>上次推送</label><input id="digestLastDeliveredAt" readonly autocomplete="off"></div>
+            <div class="notify-digest-field"><label>下次推送</label><input id="digestNextRun" readonly autocomplete="off"></div>
+            <button onclick="testDigest()">发送测试汇总</button>
           </div>
-          <div class="notify-row2">
-            <div><label>下次推送</label><input id="digestNextRun" readonly autocomplete="off"></div>
-            <div style="align-self:end"><button onclick="testDigest()">发送测试汇总</button></div>
-          </div>
-          <p class="hint">测试发送使用已保存的配置，不影响本周的正式推送；修改后请先点「保存通知设置」再测试。</p>
-          <label id="digestPreviewLabel" style="display:none;margin-top:8px">上次测试汇总内容</label>
-          <textarea id="digestPreview" rows="8" readonly spellcheck="false" style="display:none" placeholder="测试汇总内容"></textarea>
+          <p class="notify-digest-hint">按时推送新增失效（标题/域名/原因），超 20 条列前 20 条加总数，无新增时推「无新增失效」；未启用渠道不推送，建议间隔 ≥1 天。测试不影响正式推送。</p>
+          <label id="digestPreviewLabel" style="display:none">上次测试汇总内容</label>
+          <textarea id="digestPreview" rows="5" readonly spellcheck="false" style="display:none" placeholder="测试汇总内容"></textarea>
         </div>
-
-        <label>推送内容模板 <span class="notify-tip">可用占位符：{code} {ip} {count} {library} {items} {time}</span></label>
-        <textarea id="notifyTemplate" rows="8" spellcheck="false" placeholder="【新投稿】{code}&#10;IP：{ip}&#10;{items}"></textarea>
-
-        <div class="btn-row">
-          <button class="primary" onclick="saveNotify()">保存通知设置</button>
-          <button onclick="testNotify()">发送测试通知</button>
-        </div>
-        <p class="hint">测试发送使用已保存的配置；修改渠道后请先点「保存通知设置」再测试。</p>
+        <details class="notify-template">
+          <summary>推送内容模板 <span class="notify-tip">占位符：{code} {ip} {count} {library} {items} {time}</span></summary>
+          <textarea id="notifyTemplate" rows="4" spellcheck="false" placeholder="【新投稿】{code}&#10;IP：{ip}&#10;{items}"></textarea>
+        </details>
         <p class="msg" id="notifyMsg" style="display:none"></p>
       </div>
-      {{ end }}
-          {{ if not .IsSuperAdmin }}<p class="hint">通知渠道仅超级管理员可配置。</p>{{ end }}
         </div>
+        {{ end }}
+        {{ if .IsSuperAdmin }}
         <div class="settings-pane" data-stab-pane="data" hidden>
-          <div class="acct-grid">
-      <div class="panel">
+          <div class="data-grid">
+      <div class="panel data-card">
         <div class="panel-title">导出数据</div>
-        <p class="hint">导出链接、发布库、数量统计与部署/备份信息（zip）。<b>包内含待审核投稿，恢复导入后将直接发布、不再走审核</b>，请确认后再分发或恢复。包内不含数据库口令、JWT 密钥、LLM API Key 或用户密码。</p>
+        <p class="hint">链接、发布库与统计打包为 zip（不含口令/密钥）。<b>包内含待审核投稿，恢复导入后直接发布、不再走审核</b>，分发或恢复前请确认。</p>
         <label>输入当前账号密码以确认</label>
-        <input type="password" id="exportPwd" placeholder="••••••••" autocomplete="new-password" onkeydown="if(event.key==='Enter')exportPackage()">
-        <div class="btn-row">
+        <div class="data-action-row">
+          <input type="password" id="exportPwd" placeholder="••••••••" autocomplete="new-password" onkeydown="if(event.key==='Enter')exportPackage()">
           <button class="primary" id="exportPkgBtn" onclick="exportPackage()">生成并下载压缩包</button>
         </div>
         <p class="msg" id="exportMsg" style="display:none"></p>
       </div>
-      {{ if .IsSuperAdmin }}
-      <div class="panel">
+      <div class="panel data-card">
         <div class="panel-title">导入备份包</div>
-        <p class="hint">上传之前导出的备份包（zip）恢复数据。链接恢复到下方选定的发布库；已存在的链接（按链接地址判断）会跳过，不重复建链接；包里没有的发布库会按名新建。<b>包内若含待审核投稿，恢复后将直接发布、不再走审核。</b>文件不超过 10MB，包内不含任何密码或密钥，导入也不会写入密钥类内容。</p>
-        <label>恢复到发布库</label>
-        <select id="importPkgLib">{{ if not .Libs }}<option value="">无可用发布库（全部已全站隐藏）</option>{{ end }}{{ range .Libs }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select>
-        <label>选择备份包</label>
-        <input type="file" id="importPkgFile" accept=".zip,application/zip">
+        <p class="hint">上传导出的 zip 恢复（≤10MB，不含/不写入密钥）：链接恢复到选定发布库，已存在（按地址）跳过，缺失发布库按名新建。<b>包内待审核投稿恢复后直接发布。</b></p>
+        <div class="notify-row2">
+          <div><label>恢复到发布库</label>
+        <select id="importPkgLib">{{ if not .Libs }}<option value="">无可用发布库（全部已全站隐藏）</option>{{ end }}{{ range .Libs }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select></div>
+          <div><label>选择备份包</label>
+        <input type="file" id="importPkgFile" accept=".zip,application/zip"></div>
+        </div>
         <label>输入当前账号密码以确认</label>
-        <input type="password" id="importPkgPwd" placeholder="••••••••" autocomplete="new-password" onkeydown="if(event.key==='Enter')importPackage()">
-        <div class="btn-row">
+        <div class="data-action-row">
+          <input type="password" id="importPkgPwd" placeholder="••••••••" autocomplete="new-password" onkeydown="if(event.key==='Enter')importPackage()">
           <button class="primary" id="importPkgBtn" onclick="importPackage()"{{ if not .Libs }} disabled title="没有可用的发布库（全部已全站隐藏）"{{ end }}>上传并恢复</button>
         </div>
         <p class="msg" id="importMsg" style="display:none"></p>
       </div>
-      {{ end }}
           </div>
         </div>
-      </div>
-      <div class="panel settings-savebar">
-        <span class="hint" id="settingsDirtyHint">修改后点右侧保存，未保存的改动刷新后会丢失。</span>
-        <button type="button" class="primary" id="settingsSaveBtn2" onclick="saveSettingsTab()">保存设置</button>
-      </div>
-
-    {{ else if eq .View "profile" }}
+        {{ end }}
+        <div class="settings-pane" data-stab-pane="profile" hidden>
       <div class="acct-grid">
       <div class="panel">
         <div class="panel-title">账号信息</div>
@@ -1270,7 +1260,7 @@
         <div class="kv-row"><span>角色</span><b>{{ .Role }}</b></div>
         {{ if .MyCreatedAt }}<div class="kv-row"><span>账号创建</span><b>{{ .MyCreatedAt }}</b></div>{{ end }}
       </div>
-      <div class="panel" id="themePanel">
+      <div class="panel" id="myThemePanel">
         <div class="panel-title">我的主题</div>
         <p class="hint">仅对你的账户生效（管理端与收藏页），优先于全站默认；选「跟随全站」则用全站管理端主题。</p>
         <label>个人主题
@@ -1285,7 +1275,7 @@
         <div class="btn-row">
           <button class="primary" onclick="saveMyTheme()">保存我的主题</button>
         </div>
-        <p class="msg" id="themeMsg" style="display:none"></p>
+        <p class="msg" id="myThemeMsg" style="display:none"></p>
       </div>
       <div class="panel">
         <div class="panel-title">修改密码</div>
@@ -1346,6 +1336,12 @@
         {{ end }}
         <p class="msg" id="mfaMsg" style="display:none"></p>
       </div>
+      </div>
+        </div>
+      </div>
+      <div class="panel settings-savebar">
+        <span class="hint" id="settingsDirtyHint">修改后点右侧保存，未保存的改动刷新后会丢失。</span>
+        <button type="button" class="primary" id="settingsSaveBtn2" onclick="saveSettingsTab()">保存设置</button>
       </div>
 
     {{ else if eq .View "audit" }}

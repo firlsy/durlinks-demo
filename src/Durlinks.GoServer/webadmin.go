@@ -98,7 +98,6 @@ var navTitles = map[string]string{
 	"users":       "用户管理",
 	"llm":         "LLM 设置",
 	"account":     "系统设置",
-	"profile":     "个人设置",
 	"audit":       "审计日志",
 }
 
@@ -233,7 +232,7 @@ type adminData struct {
 	// Site is the configured site information with defaults filled in
 	// (sidebar brand + browser title).
 	Site siteInfo
-	// SettingsTab is the active 系统设置 tab (site/theme/notify/data).
+	// SettingsTab is the active 系统设置 tab (site/theme/notify/data/profile).
 	SettingsTab string
 	FoldNext    string
 	PageNums    []int
@@ -425,6 +424,11 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 	}
 	qs := r.URL.Query()
 	view := strings.ToLower(strings.TrimSpace(qs.Get("view")))
+	// 个人设置 merged into 系统设置 as its profile tab; old bookmarks land there.
+	if view == "profile" {
+		http.Redirect(w, r, "/console?view=account&stab=profile", http.StatusFound)
+		return
+	}
 	if _, ok := navTitles[view]; !ok {
 		view = "dashboard"
 	}
@@ -485,12 +489,17 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch view {
-	case "account", "profile":
+	case "account":
 		switch qs.Get("stab") {
-		case "theme", "notify", "data":
+		case "theme", "notify", "data", "profile":
 			data.SettingsTab = qs.Get("stab")
 		default:
 			data.SettingsTab = "site"
+		}
+		// Ordinary admins only get the 个人设置 tab (site-wide tabs are not
+		// rendered for them), so land there whatever stab was requested.
+		if claims.Role != "SuperAdmin" {
+			data.SettingsTab = "profile"
 		}
 		// The import-backup-package panel needs the library list for its
 		// target selector; other account cards do not use it.

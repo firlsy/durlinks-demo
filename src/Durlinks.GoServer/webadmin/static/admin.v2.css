@@ -1403,3 +1403,55 @@ html[data-theme="dark"] .console .grid .url-cell { background: transparent; }
 .console .link-btn { border:none; background:none; color:var(--brand); cursor:pointer; padding:0 2px; font-size:inherit; }
 .console .settings-head-btns button:disabled, .console .settings-savebar button:disabled {
   opacity:.45; cursor:not-allowed; box-shadow:none; }
+
+/* 通知/数据标签紧凑化：去掉嵌套 panel 的双层内边距，字段间距收紧，
+   周汇总一行排布，模板折叠；1600 宽一屏看全。 */
+.console .notify-compact { max-width: 1180px; }
+.console .notify-head { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; margin-bottom:10px; }
+.console .notify-head-title { font-size:14px; font-weight:600; color:var(--ink-900); margin-right:10px; }
+.console .notify-head-hint { font-size:11.5px; color:var(--ink-400, #94a3b8); line-height:1.5; }
+.console .notify-head-btns { display:flex; gap:8px; flex:none; }
+.console .notify-compact .notify-grid { gap:12px; margin-bottom:12px; }
+.console .notify-compact .notify-card { padding:10px 14px 12px; }
+.console .notify-compact .notify-card label { display:block; margin-top:7px; }
+.console .notify-compact .notify-card label.notify-switch { display:flex; margin-top:0; }
+.console .notify-compact .notify-card input:not([type=checkbox]) { width:100%; height:31px; margin-top:3px; box-sizing:border-box; }
+.console .notify-compact .notify-row2 { gap:12px; }
+.console .notify-compact .notify-tls { margin-top:9px !important; }
+.console .notify-digest { margin-bottom:12px; }
+.console .notify-digest-row { display:grid; grid-template-columns:auto 1.2fr 1fr 1fr auto; gap:12px; align-items:end; }
+.console .notify-digest-row .notify-switch { padding-bottom:7px; }
+.console .notify-digest-field label { margin-top:0 !important; }
+.console .notify-digest-hint { margin:7px 0 0; font-size:11.5px; color:var(--ink-400, #94a3b8); line-height:1.5; }
+.console .notify-compact textarea { width:100%; box-sizing:border-box; margin-top:6px; padding:7px 10px;
+  border:1px solid var(--line); background:#fff; color:var(--ink-900); font-size:12.5px; font-family:inherit; line-height:1.55; }
+.console .notify-template { border:1px solid var(--line); border-radius:var(--r); background:var(--surface-2); padding:8px 14px 10px; }
+.console .notify-template summary { cursor:pointer; font-size:12.5px; font-weight:600; color:var(--ink-800); }
+.console .notify-template textarea { margin-bottom:2px; }
+@media (max-width: 1100px) { .console .notify-digest-row { grid-template-columns:1fr 1fr; } }
+html[data-theme="dark"] .console .notify-compact textarea { background:var(--surface-2); }
+
+/* 数据与备份：双卡并排紧凑，密码+按钮同行 */
+.console .data-grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; max-width:1180px; align-items:start; }
+@media (max-width: 1100px) { .console .data-grid { grid-template-columns:1fr; } }
+.console .data-card { margin-bottom:0; padding:12px 16px 14px; }
+.console .data-card .panel-title { margin-bottom:6px; }
+.console .data-card .hint { margin:0 0 4px; line-height:1.55; }
+.console .data-card label { margin-top:8px; }
+.console .data-card input:not([type=checkbox]):not([type=file]),
+.console .data-card select { margin:3px 0 4px; }
+.console .data-action-row { display:flex; gap:8px; align-items:center; }
+.console .data-action-row input { flex:1; min-width:0; }
+.console .data-action-row button { flex:none; }
+.console .notify-compact .notify-grid { align-items:start; }
+.console .notify-head-btns button, .console .notify-digest-row > button {
+  height:32px; padding:0 13px; border:1px solid var(--line); border-radius:8px;
+  background:#fff; color:var(--ink-700); font-size:12.5px; font-family:inherit; cursor:pointer; white-space:nowrap; }
+.console .notify-head-btns button.primary { background:var(--brand); border-color:var(--brand); color:#fff; font-weight:600; }
+.console .notify-head-btns button:hover, .console .notify-digest-row > button:hover { filter:brightness(.97); }
+html[data-theme="dark"] .console .notify-head-btns button:not(.primary),
+html[data-theme="dark"] .console .notify-digest-row > button { background:var(--surface-2); }
+.console .data-card select { height:31px; padding:0 8px; border:1px solid var(--line); background:#fff;
+  color:var(--ink-900); font-size:12.5px; font-family:inherit; width:100%; box-sizing:border-box; }
+.console .data-card input[type=file] { font-size:12px; color:var(--ink-600); margin:5px 0 4px; }
+#myThemePanel select { margin-left:8px; height:32px; padding:0 8px; }

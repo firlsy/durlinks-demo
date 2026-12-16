@@ -102,34 +102,36 @@ func TestSiteInfoRendersFrontAndAdmin(t *testing.T) {
 			t.Fatalf("系统设置页缺少 %q", want)
 		}
 	}
-	// Personal settings view: account info, my theme, password, MFA.
-	buf.Reset()
-	data = adminData{View: "profile", Title: "个人设置", User: "boss", Role: "SuperAdmin",
-		Site: a.loadSiteInfo().withDefaults(), IsSuperAdmin: true}
-	if err := adminTemplate.Execute(&buf, data); err != nil {
-		t.Fatal(err)
-	}
-	html = buf.String()
-	for _, want := range []string{"账号信息", "我的主题", "修改密码", "两步验证（MFA）", `id="myThemeSel"`} {
+	// 个人设置 is a tab inside 系统设置 now (no sidebar entry, no own view):
+	// the super-admin account page carries it alongside the site-wide tabs.
+	for _, want := range []string{`data-stab-btn="profile"`, `data-stab-pane="profile"`,
+		"账号信息", "我的主题", "修改密码", "两步验证（MFA）", `id="myThemeSel"`} {
 		if !strings.Contains(html, want) {
-			t.Fatalf("个人设置页缺少 %q", want)
+			t.Fatalf("系统设置个人标签缺少 %q", want)
 		}
 	}
-	if strings.Contains(html, `id="siteName"`) || strings.Contains(html, `id="notifyPanel"`) {
-		t.Fatal("个人设置不应含全站设置表单")
+	if strings.Contains(html, `view=profile`) {
+		t.Fatal("不应再有 view=profile 入口")
 	}
-	// Ordinary admin on system settings: no site-info form fields.
+	// Ordinary admin on system settings: only the 个人设置 tab renders.
 	buf.Reset()
-	data = adminData{View: "account", Title: "系统设置", SettingsTab: "site",
+	data = adminData{View: "account", Title: "系统设置", SettingsTab: "profile",
+		User: "op", Role: "Admin",
 		Site: a.loadSiteInfo().withDefaults(), IsSuperAdmin: false}
 	if err := adminTemplate.Execute(&buf, data); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(buf.String(), `id="siteName"`) {
-		t.Fatal("普通管理员不应看到站点信息表单")
+	html = buf.String()
+	for _, want := range []string{`data-stab-btn="profile"`, "账号信息", `id="myThemeSel"`} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("普通管理员个人标签缺少 %q", want)
+		}
 	}
-	if !strings.Contains(buf.String(), "站点信息仅超级管理员可修改") {
-		t.Fatal("普通管理员应看到权限提示")
+	for _, banned := range []string{`data-stab-btn="site"`, `data-stab-btn="notify"`,
+		`id="siteName"`, `id="notifyPanel"`, `id="exportPwd"`} {
+		if strings.Contains(html, banned) {
+			t.Fatalf("普通管理员不应渲染全站标签 %q", banned)
+		}
 	}
 }
 

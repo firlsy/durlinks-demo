@@ -7046,7 +7046,7 @@
   function notifyVal(id) { var e = notifyEl(id); return e ? e.value.trim() : ''; }
   function notifyOn(id) { var e = notifyEl(id); return !!(e && e.checked); }
 
-  // ---------- 系统设置标签页 (站点信息/外观主题/通知/数据与备份) ----------
+  // ---------- 系统设置标签页 (站点信息/外观主题/通知/数据与备份/个人设置) ----------
   // One save bar for the whole page: 保存设置 saves the ACTIVE tab via
   // that tab's existing endpoint (site-info / theme / notify); the
   // 数据与备份 tab holds action panels (export/import) with their own
@@ -7076,11 +7076,11 @@
     for (var j = 0; j < panes.length; j++) {
       panes[j].hidden = panes[j].getAttribute('data-stab-pane') !== tab;
     }
-    var saveable = tab !== 'data';
+    var saveable = tab !== 'data' && tab !== 'profile';
     var restorable = tab === 'site' || tab === 'theme';
     ['settingsSaveBtn', 'settingsSaveBtn2'].forEach(function (id) {
       var b = settingsEl(id);
-      if (b) { b.disabled = !saveable; b.title = saveable ? '' : '数据与备份使用面板内的按钮操作'; }
+      if (b) { b.disabled = !saveable; b.title = saveable ? '' : (tab === 'profile' ? '个人设置使用面板内的按钮操作' : '数据与备份使用面板内的按钮操作'); }
     });
     var rb = settingsEl('settingsRestoreBtn');
     if (rb) { rb.disabled = !restorable; rb.title = restorable ? '只恢复当前标签的表单默认值，保存后生效' : '当前标签没有可恢复的默认值'; }
@@ -7094,6 +7094,7 @@
     if (settingsTab === 'site') saveSiteInfo();
     else if (settingsTab === 'theme') { if (window.saveThemes) saveThemes(); clearSettingsDirty(); }
     else if (settingsTab === 'notify') { if (window.saveNotify) saveNotify(); clearSettingsDirty(); }
+    else if (settingsTab === 'profile') flash('个人设置使用面板内的按钮操作');
     else flash('数据与备份使用面板内的按钮操作');
   };
   window.restoreSettingsDefaults = function () {
@@ -7125,7 +7126,7 @@
     var pn = settingsEl('sitePreviewName'), ps = settingsEl('sitePreviewSub'), pb = settingsEl('sitePreviewBadge');
     if (pn) pn.textContent = name.trim() || 'DurLinks-demo';
     if (ps) ps.textContent = sub.trim() || '链接仓库';
-    if (pb) pb.textContent = short.trim() || (name.trim() ? name.trim().slice(0, 2) : 'DL');
+    if (pb) pb.textContent = short.trim() || (name.trim() ? name.trim().slice(0, 2) : '链');
   }
   window.loadSiteInfo = function () {
     if (!settingsEl('siteName')) return;
@@ -7158,8 +7159,13 @@
   };
   if (settingsEl('settingsWrap')) {
     var wrap = settingsEl('settingsWrap');
-    wrap.addEventListener('input', function () { markSettingsDirty(); updateSitePreview(); });
-    wrap.addEventListener('change', markSettingsDirty);
+    // 数据与备份/个人设置 are action panels with their own buttons: typing
+    // a confirmation password there is not an unsaved settings change.
+    var inActionPane = function (e) {
+      return e.target && e.target.closest && e.target.closest('[data-stab-pane="data"], [data-stab-pane="profile"]');
+    };
+    wrap.addEventListener('input', function (e) { if (!inActionPane(e)) { markSettingsDirty(); updateSitePreview(); } });
+    wrap.addEventListener('change', function (e) { if (!inActionPane(e)) markSettingsDirty(); });
     window.addEventListener('beforeunload', function (e) {
       if (settingsDirty) { e.preventDefault(); e.returnValue = ''; }
     });
@@ -7185,7 +7191,7 @@
   window.previewAdminTheme = applyEffectiveTheme;
   window.previewMyTheme = applyEffectiveTheme;
   window.loadThemes = function () {
-    if (!document.getElementById('themePanel')) return;
+    if (!document.getElementById('themePanel') && !document.getElementById('myThemeSel')) return;
     api('/api/admin/theme', 'GET').then(function (r) {
       if (!r.ok) return;
       themeState = r.data;
@@ -7226,7 +7232,7 @@
       }
     }).catch(function () { flash('主题保存失败', true); });
   };
-  if (document.getElementById('themePanel')) {
+  if (document.getElementById('themePanel') || document.getElementById('myThemeSel')) {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadThemes);
     else loadThemes();
   }
