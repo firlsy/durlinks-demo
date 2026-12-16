@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>DurLinks-demo 链接仓库 · 搜索</title>
+<title>{{ .Site.Name }} {{ .Site.Subtitle }} · 搜索</title>
 <link rel="stylesheet" href="/assets/css/app.css?v={{ .AssetCSS }}">
 <link rel="icon" href="/assets/favicon.ico" type="image/x-icon" sizes="16x16 32x32 48x48 64x64">
 <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32x32.png">
@@ -11,10 +11,10 @@
 <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
 <link rel="manifest" href="/assets/site.webmanifest">
 <meta name="theme-color" content="#fdf5de">
-<link rel="alternate" type="application/rss+xml" title="DurLinks-demo 最新收录" href="/rss.xml">
-<link rel="alternate" type="application/rss+xml" title="DurLinks-demo 精选" href="/rss.xml?featured=1">
-<link rel="alternate" type="application/rss+xml" title="DurLinks-demo 热门" href="/rss.xml?hot=1">
-<link rel="alternate" type="application/rss+xml" title="DurLinks-demo 近7天热门" href="/rss.xml?hot=week">
+<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} 最新收录" href="/rss.xml">
+<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} 精选" href="/rss.xml?featured=1">
+<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} 热门" href="/rss.xml?hot=1">
+<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} 近7天热门" href="/rss.xml?hot=week">
 </head>
 <body>
 
@@ -22,7 +22,7 @@
   <div class="top-inner">
     <div class="brand">
       <img class="brand-mark" src="/assets/logo.png" alt="" width="36" height="36">
-      <h1 class="brand-name">DurLinks-demo<span>链接仓库</span></h1>
+      <h1 class="brand-name">{{ .Site.Name }}<span>{{ .Site.Subtitle }}</span></h1>
     </div>
     <p class="tagline">搜索、筛选 —— 所有链接一目了然</p>
 
@@ -152,6 +152,14 @@
   </main>
 
 </div>
+
+{{ if or .Site.Contact .Site.Icp .Site.Copyright }}
+<footer class="site-foot">
+  {{ if .Site.Copyright }}<span>{{ .Site.Copyright }}</span>{{ end }}
+  {{ if .Site.Icp }}<span>{{ .Site.Icp }}</span>{{ end }}
+  {{ if .Site.Contact }}<span>联系方式：{{ .Site.Contact }}</span>{{ end }}
+</footer>
+{{ end }}
 
 {{ if .Libraries }}
 <dialog class="dlg dlg-submit" id="submitDialog" aria-labelledby="submitTitle">

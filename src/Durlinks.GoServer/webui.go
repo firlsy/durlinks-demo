@@ -167,6 +167,9 @@ type webData struct {
 	AssetCSS string
 	// Theme is the public front theme (data-theme on <html>).
 	Theme string
+	// Site is the configured site information (name/subtitle/contact/
+	// ICP/copyright) with built-in defaults filled in.
+	Site siteInfo
 
 	base url.Values
 }
@@ -362,6 +365,7 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 		Filters: filters, Libraries: libs, Cats: cats,
 		AssetCSS: webAssetVersion(),
 		Theme:    a.loadThemes().PublicTheme,
+		Site:     a.loadSiteInfo().withDefaults(),
 		Featured: lq.StarredOnly,
 		Hot:      lq.HotOnly || lq.HotWeek,
 		HotMode:  hotModeOf(lq),

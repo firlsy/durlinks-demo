@@ -422,6 +422,14 @@ func (d *DB) migrate() error {
 		"PublicTheme" TEXT,
 		"UpdatedAt" TEXT
 	)`)
+	// Site information columns (站点信息 tab): added after the table
+	// exists so legacy databases that already have SiteSettings get the
+	// new columns too. Empty = built-in DurLinks-demo branding.
+	for _, col := range []string{"SiteName", "SiteShortName", "SiteSubtitle", "SiteContact", "SiteIcp", "SiteCopyright"} {
+		if !d.columnExists("SiteSettings", col) {
+			d.execIgnore(`ALTER TABLE "SiteSettings" ADD COLUMN "` + col + `" TEXT NOT NULL DEFAULT ''`)
+		}
+	}
 
 	// A recognition task runs in a goroutine: a task still marked running after a
 	// restart has no worker behind it, so it must not sit in "识别中" forever.

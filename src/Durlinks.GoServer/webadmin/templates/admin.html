@@ -95,7 +95,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DurLinks-demo · 管理控制台</title>
+<title>{{ .Site.Name }} · 管理控制台</title>
 <link rel="stylesheet" href="/console/assets/admin.css?v={{ .AssetCSS }}">
 <link rel="stylesheet" href="/console/assets/admin.v2.css?v={{ .AssetCSS }}">
 <link rel="icon" href="/console/assets/favicon.ico" type="image/x-icon" sizes="16x16 32x32 48x48 64x64">
@@ -113,7 +113,7 @@
     <div class="side-brand">
       <div class="side-logo"><img src="/console/assets/logo.png" alt="" width="32" height="32"></div>
       <div class="side-id">
-        <div class="side-name">DurLinks-demo</div>
+        <div class="side-name">{{ .Site.Name }}</div>
         <div class="side-sub">管理控制台 <span class="ver">v{{ver}}</span></div>
       </div>
     </div>
@@ -131,6 +131,7 @@
       <button class="{{ if eq .View "users" }}active{{ end }}" onclick="go('{{ .Link "view" "users" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9.2" cy="8" r="3.2"/><path d="M3.6 19c0-2.9 2.5-4.7 5.6-4.7s5.6 1.8 5.6 4.7"/><path d="M16.2 5.6a3 3 0 0 1 0 5.6M17.8 14.8c2 .5 3.4 1.9 3.4 4.2"/></svg></span>用户管理</button>
       <button class="{{ if eq .View "llm" }}active{{ end }}" onclick="go('{{ .Link "view" "llm" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 3.5l1.7 4.8 4.8 1.7-4.8 1.7L11 16.5 9.3 11.7 4.5 10l4.8-1.7z"/><path d="M18 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg></span>LLM 设置</button>
       <button class="{{ if eq .View "account" }}active{{ end }}" onclick="go('{{ .Link "view" "account" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 3.2v2.3M12 18.5v2.3M4.8 4.8l1.6 1.6M17.6 17.6l1.6 1.6M3.2 12h2.3M18.5 12h2.3M4.8 19.2l1.6-1.6M17.6 6.4l1.6-1.6"/></svg></span>系统设置</button>
+      <button class="{{ if eq .View "profile" }}active{{ end }}" onclick="go('{{ .Link "view" "profile" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c1.2-3.4 4-5 7.5-5s6.3 1.6 7.5 5"/></svg></span>个人设置</button>
       {{ if .IsSuperAdmin }}<button class="{{ if eq .View "audit" }}active{{ end }}" onclick="go('{{ .Link "view" "audit" }}')" title="查看管理端写操作的审计记录"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h9L19 7.5v13H6z"/><path d="M14.5 3.5v4.5H19"/><path d="M9 12h6M9 15.5h6"/></svg></span>审计日志</button>{{ end }}
     </nav>
     <div class="side-spacer"></div>
@@ -153,7 +154,7 @@
     <header class="topbar">
       <div>
         <h1>{{ .Title }}</h1>
-        <div class="top-sub">{{ if eq .View "dashboard" }}链接仓库运行概览 · 数据实时统计{{ else if eq .View "publish" }}按发布库维护链接，支持批量补料、导入与去重{{ else if eq .View "featured" }}管理前台精选频道 · 加星的链接集中展示{{ else if eq .View "tasks" }}AI 识别任务队列 · 后台执行，完成后入库{{ else if eq .View "submissions" }}审核用户提交的链接 · 支持整批处理与 IP 风控{{ else if eq .View "categories" }}维护分组、标签、平台与链接形式{{ else if eq .View "users" }}管理员账号、角色与登录安全策略{{ else if eq .View "llm" }}配置识别与补料使用的模型服务{{ else if eq .View "account" }}账号安全、数据导出与投稿通知{{ else if eq .View "audit" }}管理端写操作审计 · 仅超级管理员可见，保留 180 天{{ end }}</div>
+        <div class="top-sub">{{ if eq .View "dashboard" }}链接仓库运行概览 · 数据实时统计{{ else if eq .View "publish" }}按发布库维护链接，支持批量补料、导入与去重{{ else if eq .View "featured" }}管理前台精选频道 · 加星的链接集中展示{{ else if eq .View "tasks" }}AI 识别任务队列 · 后台执行，完成后入库{{ else if eq .View "submissions" }}审核用户提交的链接 · 支持整批处理与 IP 风控{{ else if eq .View "categories" }}维护分组、标签、平台与链接形式{{ else if eq .View "users" }}管理员账号、角色与登录安全策略{{ else if eq .View "llm" }}配置识别与补料使用的模型服务{{ else if eq .View "account" }}站点信息、外观主题、通知与数据备份{{ else if eq .View "profile" }}我的主题、密码与两步验证{{ else if eq .View "audit" }}管理端写操作审计 · 仅超级管理员可见，保留 180 天{{ end }}</div>
       </div>
       <div class="top-actions">
         <button class="ghost" onclick="location.reload()">⟳ 刷新</button>
@@ -976,8 +977,8 @@
             <button class="primary" onclick="createUser()">创建管理员</button>
             <input id="userSearch" class="user-search" type="search" placeholder="搜索用户名…" oninput="filterUsers()" autocomplete="off" spellcheck="false" aria-label="搜索用户名">
           </div>
-          <p class="hint">新建账号为普通管理员（Admin）；超级管理员可在列表中提升或降级他人角色。禁用后账号立即无法登录；角色、禁用、关闭 MFA 操作都会使该账号所有已登录会话立即失效，需重新登录。关闭 MFA 仅用于普通管理员丢失验证器的应急，关闭后由本人在「系统设置」重新绑定；超级管理员的 MFA 不可在此关闭。至少保留一位启用的超级管理员。</p>
-          <table class="grid" data-me="{{ .User }}" data-account-url="{{ .Link "view" "account" }}">
+          <p class="hint">新建账号为普通管理员（Admin）；超级管理员可在列表中提升或降级他人角色。禁用后账号立即无法登录；角色、禁用、关闭 MFA 操作都会使该账号所有已登录会话立即失效，需重新登录。关闭 MFA 仅用于普通管理员丢失验证器的应急，关闭后由本人在「个人设置」重新绑定；超级管理员的 MFA 不可在此关闭。至少保留一位启用的超级管理员。</p>
+          <table class="grid" data-me="{{ .User }}" data-account-url="{{ .Link "view" "profile" }}">
             <thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>MFA</th><th>创建时间（UTC）</th><th>操作</th></tr></thead>
             <tbody id="userRows">
             {{ range .Users }}
@@ -1064,94 +1065,69 @@
       </div>
 
     {{ else if eq .View "account" }}
-      <div class="acct-grid">
-      <div class="panel">
-        <div class="panel-title">账号信息</div>
-        <div class="kv-row"><span>用户名</span><b>{{ .User }}</b></div>
-        <div class="kv-row"><span>角色</span><b>{{ .Role }}</b></div>
-        {{ if .MyCreatedAt }}<div class="kv-row"><span>账号创建</span><b>{{ .MyCreatedAt }}</b></div>{{ end }}
-      </div>
-
-      <div class="panel">
-        <div class="panel-title">
-          两步验证（MFA）
-          <span class="badge {{ if .MyMfa }}ai{{ else }}manual{{ end }}" style="margin-left:8px">{{ if .MyMfa }}已开启{{ else }}未开启{{ end }}</span>
-        </div>
-        <p class="hint">开启后登录需额外输入验证器 App 的 6 位动态码，显著提升账号安全性。</p>
-
-        {{ if not .MyMfa }}
-        <p class="hint">绑定 MFA 需要先校验当前密码，防止会话被盗后被他人绑定验证器。</p>
-        <div class="toolbar" style="margin:0">
-          <input id="mfaPwdSetup" type="password" placeholder="当前密码" autocomplete="current-password" style="width:180px">
-          <button class="primary" id="mfaEnableBtn" onclick="mfaStart()">开启 MFA</button>
-        </div>
-        <div class="mfa-setup" id="mfaSetup" style="display:none">
-          <p class="hint">1. 用验证器 App（Google Authenticator / Microsoft Authenticator 等）扫码添加账号：</p>
-          <div class="mfa-qr">
-            <img id="mfaQrImg" alt="扫码绑定 MFA" style="display:none">
-          </div>
-          <p class="hint">或手动添加账号，密钥如下：</p>
-          <div class="secret-box">
-            <code id="mfaSecret"></code>
-            <button type="button" onclick="copySecret()">复制</button>
-          </div>
-          <p class="hint">或复制下面的绑定链接，直接粘贴到验证器 App 导入（与上方密钥等效）：</p>
-          <div class="secret-box">
-            <code id="mfaQrUri"></code>
-            <button type="button" onclick="copyQrUri()">复制链接</button>
-          </div>
-          <p class="hint">2. 输入 App 显示的 6 位动态码完成绑定：</p>
-          <div class="toolbar" style="margin:0">
-            <input id="mfaCode" placeholder="000000" maxlength="6" style="width:130px">
-            <button class="primary" id="mfaConfirmBtn" onclick="mfaConfirm()">确认开启</button>
-            <button onclick="mfaCancel()">取消</button>
-            <button onclick="mfaRegenerate()">重新生成</button>
+      <div class="panel settings-panel" id="settingsWrap" data-stab="{{ .SettingsTab }}">
+        <div class="settings-head">
+          <div class="panel-title">系统设置</div>
+          <div class="settings-head-btns">
+            <button type="button" id="settingsRestoreBtn" onclick="restoreSettingsDefaults()">恢复默认</button>
+            <button type="button" class="primary" id="settingsSaveBtn" onclick="saveSettingsTab()">保存设置</button>
           </div>
         </div>
-        {{ else }}
-        <p class="hint">关闭 MFA 需要同时校验动态码与当前密码，防止密码泄露后被单独关闭第二因子。</p>
-        <label>当前动态码</label>
-        <div class="toolbar" style="margin:0">
-          <input id="mfaCodeOff" placeholder="000000" maxlength="6" style="width:130px">
-          <input id="mfaPwdOff" type="password" placeholder="当前密码" autocomplete="current-password" style="width:180px">
-          <button class="danger" onclick="mfaDisable()">关闭 MFA</button>
+        <div class="settings-tabs" role="tablist">
+          <button type="button" role="tab" data-stab-btn="site" onclick="switchSettingsTab('site')">站点信息</button>
+          <button type="button" role="tab" data-stab-btn="theme" onclick="switchSettingsTab('theme')">外观主题</button>
+          <button type="button" role="tab" data-stab-btn="notify" onclick="switchSettingsTab('notify')">通知</button>
+          <button type="button" role="tab" data-stab-btn="data" onclick="switchSettingsTab('data')">数据与备份</button>
         </div>
-        {{ end }}
-        <p class="msg" id="mfaMsg" style="display:none"></p>
-      </div>
-
-      <div class="panel">
-        <div class="panel-title">导出数据</div>
-        <p class="hint">导出链接、发布库、数量统计与部署/备份信息（zip）。<b>包内含待审核投稿，恢复导入后将直接发布、不再走审核</b>，请确认后再分发或恢复。包内不含数据库口令、JWT 密钥、LLM API Key 或用户密码。</p>
-        <label>输入当前账号密码以确认</label>
-        <input type="password" id="exportPwd" placeholder="••••••••" autocomplete="new-password" onkeydown="if(event.key==='Enter')exportPackage()">
-        <div class="btn-row">
-          <button class="primary" id="exportPkgBtn" onclick="exportPackage()">生成并下载压缩包</button>
-        </div>
-        <p class="msg" id="exportMsg" style="display:none"></p>
-      </div>
-
-      {{ if .IsSuperAdmin }}
-      <div class="panel">
-        <div class="panel-title">导入备份包</div>
-        <p class="hint">上传之前导出的备份包（zip）恢复数据。链接恢复到下方选定的发布库；已存在的链接（按链接地址判断）会跳过，不重复建链接；包里没有的发布库会按名新建。<b>包内若含待审核投稿，恢复后将直接发布、不再走审核。</b>文件不超过 10MB，包内不含任何密码或密钥，导入也不会写入密钥类内容。</p>
-        <label>恢复到发布库</label>
-        <select id="importPkgLib">{{ if not .Libs }}<option value="">无可用发布库（全部已全站隐藏）</option>{{ end }}{{ range .Libs }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select>
-        <label>选择备份包</label>
-        <input type="file" id="importPkgFile" accept=".zip,application/zip">
-        <label>输入当前账号密码以确认</label>
-        <input type="password" id="importPkgPwd" placeholder="••••••••" autocomplete="new-password" onkeydown="if(event.key==='Enter')importPackage()">
-        <div class="btn-row">
-          <button class="primary" id="importPkgBtn" onclick="importPackage()"{{ if not .Libs }} disabled title="没有可用的发布库（全部已全站隐藏）"{{ end }}>上传并恢复</button>
-        </div>
-        <p class="msg" id="importMsg" style="display:none"></p>
-      </div>
-      {{ end }}
-
-      <div class="panel" id="themePanel">
-        <div class="panel-title">主题</div>
+        <div class="settings-pane" data-stab-pane="site">
         {{ if .IsSuperAdmin }}
-        <b>全站主题</b>
+        <div class="set-grid">
+          <div class="set-field">
+            <label>站点名称</label>
+            <input id="siteName" placeholder="DurLinks-demo" maxlength="60" autocomplete="off">
+            <p class="set-hint">显示在前台页眉、浏览器标题、管理端侧边栏与登录页；留空用默认 DurLinks-demo。</p>
+          </div>
+          <div class="set-field">
+            <label>站点简称</label>
+            <input id="siteShortName" placeholder="如 DL" maxlength="20" autocomplete="off">
+            <p class="set-hint">未上传 Logo 时的角标文字（当前版本仅保存并在预览中展示）。</p>
+          </div>
+          <div class="set-field">
+            <label>副标题</label>
+            <input id="siteSubtitle" placeholder="链接仓库" maxlength="60" autocomplete="off">
+            <p class="set-hint">跟在站点名称后显示；留空用默认「链接仓库」。</p>
+          </div>
+          <div class="set-field">
+            <label>客服联系方式</label>
+            <input id="siteContact" placeholder="如：微信 wx_xxx / 电话 400-xxx" maxlength="120" autocomplete="off">
+            <p class="set-hint">显示在前台页脚；留空不显示。</p>
+          </div>
+          <div class="set-field">
+            <label>ICP 备案号</label>
+            <input id="siteIcp" placeholder="如：京ICP备2024000000号" maxlength="60" autocomplete="off">
+            <p class="set-hint">显示在前台页脚；留空不显示。</p>
+          </div>
+          <div class="set-field">
+            <label>版权信息</label>
+            <input id="siteCopyright" placeholder="如：© 2026 某某科技有限公司" maxlength="120" autocomplete="off">
+            <p class="set-hint">显示在前台页脚；留空不显示。</p>
+          </div>
+        </div>
+        <div class="set-preview">
+          <span class="set-preview-label">预览：</span>
+          <span class="set-preview-badge" id="sitePreviewBadge">链</span>
+          <span><b id="sitePreviewName">DurLinks-demo</b><br><small id="sitePreviewSub">链接仓库</small></span>
+        </div>
+        <p class="hint">站点 Logo / favicon 上传暂未开放，当前使用内置品牌图标。</p>
+        <p class="msg" id="siteInfoMsg" style="display:none"></p>
+        {{ else }}
+        <p class="hint">站点信息仅超级管理员可修改。你的个人选项在「个人设置」中。</p>
+        {{ end }}
+        </div>
+        <div class="settings-pane" data-stab-pane="theme" hidden>
+      <div class="panel" id="themePanel">
+        <div class="panel-title">全站主题</div>
+        {{ if .IsSuperAdmin }}
         <p class="hint">全站默认：管理端默认主题与前台主题，保存后全站生效；登录 / MFA 页用全站管理端主题。改管理端默认会即时预览（若你设了个人主题，预览以个人为准），点保存后持久化。</p>
         <label>管理端默认主题
           <select id="adminThemeSel" onchange="previewAdminTheme()">
@@ -1179,36 +1155,12 @@
           <button class="primary" onclick="saveThemes()">保存全站主题</button>
         </div>
         {{ end }}
-        <b>我的主题</b>
-        <p class="hint">仅对你的账户生效（管理端与收藏页），优先于全站默认；选「跟随全站」则用全站管理端主题。</p>
-        <label>个人主题
-          <select id="myThemeSel" onchange="previewMyTheme()">
-            <option value="">跟随全站</option>
-            <option value="cream">品牌奶油</option>
-            <option value="blue">经典蓝白</option>
-            <option value="dark">深色</option>
-            <option value="mint">薄荷清新</option>
-          </select>
-        </label>
-        <div class="btn-row">
-          <button class="primary" onclick="saveMyTheme()">保存我的主题</button>
-        </div>
+        {{ if not .IsSuperAdmin }}<p class="hint">全站主题仅超级管理员可修改。</p>{{ end }}
+        <p class="hint">个人主题在「个人设置」中修改，仅对你的账户生效并优先于全站默认。<button type="button" class="link-btn" onclick="go('{{ .Link "view" "profile" }}')">去个人设置</button></p>
         <p class="msg" id="themeMsg" style="display:none"></p>
       </div>
-
-      <div class="panel">
-        <div class="panel-title">修改密码</div>
-        <label>当前密码</label>
-        <input type="password" id="oldPwd" autocomplete="new-password" oninput="pwdLiveCheck()">
-        <label>新密码</label>
-        <input type="password" id="newPwd1" placeholder="至少 8 位" autocomplete="new-password" oninput="pwdLiveCheck()">
-        <label>确认新密码</label>
-        <input type="password" id="newPwd2" autocomplete="new-password" oninput="pwdLiveCheck()">
-        <p class="hint" id="pwdHint" style="display:none"></p>
-        <button class="primary" id="pwdBtn" onclick="changePwd()">保存</button>
-        <p class="msg" id="pwdMsg" style="display:none"></p>
-      </div>
-
+        </div>
+        <div class="settings-pane" data-stab-pane="notify" hidden>
       {{ if .IsSuperAdmin }}
       <div class="panel" id="notifyPanel">
         <div class="panel-title">通知渠道（投稿提醒）</div>
@@ -1271,9 +1223,129 @@
         <p class="hint">测试发送使用已保存的配置；修改渠道后请先点「保存通知设置」再测试。</p>
         <p class="msg" id="notifyMsg" style="display:none"></p>
       </div>
-      {{ else }}
-      <p class="hint">通知渠道仅超级管理员可配置。</p>
       {{ end }}
+          {{ if not .IsSuperAdmin }}<p class="hint">通知渠道仅超级管理员可配置。</p>{{ end }}
+        </div>
+        <div class="settings-pane" data-stab-pane="data" hidden>
+          <div class="acct-grid">
+      <div class="panel">
+        <div class="panel-title">导出数据</div>
+        <p class="hint">导出链接、发布库、数量统计与部署/备份信息（zip）。<b>包内含待审核投稿，恢复导入后将直接发布、不再走审核</b>，请确认后再分发或恢复。包内不含数据库口令、JWT 密钥、LLM API Key 或用户密码。</p>
+        <label>输入当前账号密码以确认</label>
+        <input type="password" id="exportPwd" placeholder="••••••••" autocomplete="new-password" onkeydown="if(event.key==='Enter')exportPackage()">
+        <div class="btn-row">
+          <button class="primary" id="exportPkgBtn" onclick="exportPackage()">生成并下载压缩包</button>
+        </div>
+        <p class="msg" id="exportMsg" style="display:none"></p>
+      </div>
+      {{ if .IsSuperAdmin }}
+      <div class="panel">
+        <div class="panel-title">导入备份包</div>
+        <p class="hint">上传之前导出的备份包（zip）恢复数据。链接恢复到下方选定的发布库；已存在的链接（按链接地址判断）会跳过，不重复建链接；包里没有的发布库会按名新建。<b>包内若含待审核投稿，恢复后将直接发布、不再走审核。</b>文件不超过 10MB，包内不含任何密码或密钥，导入也不会写入密钥类内容。</p>
+        <label>恢复到发布库</label>
+        <select id="importPkgLib">{{ if not .Libs }}<option value="">无可用发布库（全部已全站隐藏）</option>{{ end }}{{ range .Libs }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}</select>
+        <label>选择备份包</label>
+        <input type="file" id="importPkgFile" accept=".zip,application/zip">
+        <label>输入当前账号密码以确认</label>
+        <input type="password" id="importPkgPwd" placeholder="••••••••" autocomplete="new-password" onkeydown="if(event.key==='Enter')importPackage()">
+        <div class="btn-row">
+          <button class="primary" id="importPkgBtn" onclick="importPackage()"{{ if not .Libs }} disabled title="没有可用的发布库（全部已全站隐藏）"{{ end }}>上传并恢复</button>
+        </div>
+        <p class="msg" id="importMsg" style="display:none"></p>
+      </div>
+      {{ end }}
+          </div>
+        </div>
+      </div>
+      <div class="panel settings-savebar">
+        <span class="hint" id="settingsDirtyHint">修改后点右侧保存，未保存的改动刷新后会丢失。</span>
+        <button type="button" class="primary" id="settingsSaveBtn2" onclick="saveSettingsTab()">保存设置</button>
+      </div>
+
+    {{ else if eq .View "profile" }}
+      <div class="acct-grid">
+      <div class="panel">
+        <div class="panel-title">账号信息</div>
+        <div class="kv-row"><span>用户名</span><b>{{ .User }}</b></div>
+        <div class="kv-row"><span>角色</span><b>{{ .Role }}</b></div>
+        {{ if .MyCreatedAt }}<div class="kv-row"><span>账号创建</span><b>{{ .MyCreatedAt }}</b></div>{{ end }}
+      </div>
+      <div class="panel" id="themePanel">
+        <div class="panel-title">我的主题</div>
+        <p class="hint">仅对你的账户生效（管理端与收藏页），优先于全站默认；选「跟随全站」则用全站管理端主题。</p>
+        <label>个人主题
+          <select id="myThemeSel" onchange="previewMyTheme()">
+            <option value="">跟随全站</option>
+            <option value="cream">品牌奶油</option>
+            <option value="blue">经典蓝白</option>
+            <option value="dark">深色</option>
+            <option value="mint">薄荷清新</option>
+          </select>
+        </label>
+        <div class="btn-row">
+          <button class="primary" onclick="saveMyTheme()">保存我的主题</button>
+        </div>
+        <p class="msg" id="themeMsg" style="display:none"></p>
+      </div>
+      <div class="panel">
+        <div class="panel-title">修改密码</div>
+        <label>当前密码</label>
+        <input type="password" id="oldPwd" autocomplete="new-password" oninput="pwdLiveCheck()">
+        <label>新密码</label>
+        <input type="password" id="newPwd1" placeholder="至少 8 位" autocomplete="new-password" oninput="pwdLiveCheck()">
+        <label>确认新密码</label>
+        <input type="password" id="newPwd2" autocomplete="new-password" oninput="pwdLiveCheck()">
+        <p class="hint" id="pwdHint" style="display:none"></p>
+        <button class="primary" id="pwdBtn" onclick="changePwd()">保存</button>
+        <p class="msg" id="pwdMsg" style="display:none"></p>
+      </div>
+      <div class="panel">
+        <div class="panel-title">
+          两步验证（MFA）
+          <span class="badge {{ if .MyMfa }}ai{{ else }}manual{{ end }}" style="margin-left:8px">{{ if .MyMfa }}已开启{{ else }}未开启{{ end }}</span>
+        </div>
+        <p class="hint">开启后登录需额外输入验证器 App 的 6 位动态码，显著提升账号安全性。</p>
+
+        {{ if not .MyMfa }}
+        <p class="hint">绑定 MFA 需要先校验当前密码，防止会话被盗后被他人绑定验证器。</p>
+        <div class="toolbar" style="margin:0">
+          <input id="mfaPwdSetup" type="password" placeholder="当前密码" autocomplete="current-password" style="width:180px">
+          <button class="primary" id="mfaEnableBtn" onclick="mfaStart()">开启 MFA</button>
+        </div>
+        <div class="mfa-setup" id="mfaSetup" style="display:none">
+          <p class="hint">1. 用验证器 App（Google Authenticator / Microsoft Authenticator 等）扫码添加账号：</p>
+          <div class="mfa-qr">
+            <img id="mfaQrImg" alt="扫码绑定 MFA" style="display:none">
+          </div>
+          <p class="hint">或手动添加账号，密钥如下：</p>
+          <div class="secret-box">
+            <code id="mfaSecret"></code>
+            <button type="button" onclick="copySecret()">复制</button>
+          </div>
+          <p class="hint">或复制下面的绑定链接，直接粘贴到验证器 App 导入（与上方密钥等效）：</p>
+          <div class="secret-box">
+            <code id="mfaQrUri"></code>
+            <button type="button" onclick="copyQrUri()">复制链接</button>
+          </div>
+          <p class="hint">2. 输入 App 显示的 6 位动态码完成绑定：</p>
+          <div class="toolbar" style="margin:0">
+            <input id="mfaCode" placeholder="000000" maxlength="6" style="width:130px">
+            <button class="primary" id="mfaConfirmBtn" onclick="mfaConfirm()">确认开启</button>
+            <button onclick="mfaCancel()">取消</button>
+            <button onclick="mfaRegenerate()">重新生成</button>
+          </div>
+        </div>
+        {{ else }}
+        <p class="hint">关闭 MFA 需要同时校验动态码与当前密码，防止密码泄露后被单独关闭第二因子。</p>
+        <label>当前动态码</label>
+        <div class="toolbar" style="margin:0">
+          <input id="mfaCodeOff" placeholder="000000" maxlength="6" style="width:130px">
+          <input id="mfaPwdOff" type="password" placeholder="当前密码" autocomplete="current-password" style="width:180px">
+          <button class="danger" onclick="mfaDisable()">关闭 MFA</button>
+        </div>
+        {{ end }}
+        <p class="msg" id="mfaMsg" style="display:none"></p>
+      </div>
       </div>
 
     {{ else if eq .View "audit" }}

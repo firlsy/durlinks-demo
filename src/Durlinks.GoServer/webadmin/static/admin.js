@@ -5489,7 +5489,7 @@
   // authenticator. The account must re-enroll from its own account settings.
   window.disableUserMfa = function (id, username) {
     if (userOpBusy) return;
-    ask('关闭 MFA', '确定关闭 ' + username + ' 的 MFA 吗？关闭后该账号登录时不再要求动态码，需重新登录，并由本人在「系统设置」中重新绑定。', 'delete', '', function () {
+    ask('关闭 MFA', '确定关闭 ' + username + ' 的 MFA 吗？关闭后该账号登录时不再要求动态码，需重新登录，并由本人在「个人设置」中重新绑定。', 'delete', '', function () {
       userOpBusy = true;
       api('/api/auth/users/' + id + '/mfa-disable', 'POST', {}).then(function (r) {
         userOpBusy = false;
@@ -7045,6 +7045,131 @@
   function notifyEl(id) { return document.getElementById(id); }
   function notifyVal(id) { var e = notifyEl(id); return e ? e.value.trim() : ''; }
   function notifyOn(id) { var e = notifyEl(id); return !!(e && e.checked); }
+
+  // ---------- 系统设置标签页 (站点信息/外观主题/通知/数据与备份) ----------
+  // One save bar for the whole page: 保存设置 saves the ACTIVE tab via
+  // that tab's existing endpoint (site-info / theme / notify); the
+  // 数据与备份 tab holds action panels (export/import) with their own
+  // buttons, so the save/restore buttons disable there. 恢复默认 only
+  // resets the active tab's form to defaults (confirm first) — nothing
+  // persists until 保存设置 is clicked.
+  var settingsTab = 'site';
+  var settingsDirty = false;
+  function settingsEl(id) { return document.getElementById(id); }
+  function markSettingsDirty() {
+    settingsDirty = true;
+    var h = settingsEl('settingsDirtyHint');
+    if (h) h.textContent = '有未保存的改动，点右侧「保存设置」生效；刷新页面会丢失。';
+  }
+  function clearSettingsDirty() {
+    settingsDirty = false;
+    var h = settingsEl('settingsDirtyHint');
+    if (h) h.textContent = '修改后点右侧保存，未保存的改动刷新后会丢失。';
+  }
+  window.switchSettingsTab = function (tab) {
+    settingsTab = tab;
+    var btns = document.querySelectorAll('[data-stab-btn]');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].classList.toggle('on', btns[i].getAttribute('data-stab-btn') === tab);
+    }
+    var panes = document.querySelectorAll('[data-stab-pane]');
+    for (var j = 0; j < panes.length; j++) {
+      panes[j].hidden = panes[j].getAttribute('data-stab-pane') !== tab;
+    }
+    var saveable = tab !== 'data';
+    var restorable = tab === 'site' || tab === 'theme';
+    ['settingsSaveBtn', 'settingsSaveBtn2'].forEach(function (id) {
+      var b = settingsEl(id);
+      if (b) { b.disabled = !saveable; b.title = saveable ? '' : '数据与备份使用面板内的按钮操作'; }
+    });
+    var rb = settingsEl('settingsRestoreBtn');
+    if (rb) { rb.disabled = !restorable; rb.title = restorable ? '只恢复当前标签的表单默认值，保存后生效' : '当前标签没有可恢复的默认值'; }
+    try {
+      var u = new URL(location.href);
+      u.searchParams.set('stab', tab);
+      history.replaceState(null, '', u);
+    } catch (e) {}
+  };
+  window.saveSettingsTab = function () {
+    if (settingsTab === 'site') saveSiteInfo();
+    else if (settingsTab === 'theme') { if (window.saveThemes) saveThemes(); clearSettingsDirty(); }
+    else if (settingsTab === 'notify') { if (window.saveNotify) saveNotify(); clearSettingsDirty(); }
+    else flash('数据与备份使用面板内的按钮操作');
+  };
+  window.restoreSettingsDefaults = function () {
+    if (settingsTab === 'site') {
+      ask('恢复默认', '只恢复「站点信息」标签：清空名称/简称/副标题/联系方式/备案号/版权（回到内置 DurLinks-demo 品牌）。表单填好后还需点「保存设置」才生效。继续？', 'confirm', '', function () {
+        ['siteName', 'siteShortName', 'siteSubtitle', 'siteContact', 'siteIcp', 'siteCopyright'].forEach(function (id) {
+          var e = settingsEl(id); if (e) e.value = '';
+        });
+        updateSitePreview(); markSettingsDirty();
+      });
+    } else if (settingsTab === 'theme') {
+      ask('恢复默认', '只恢复「外观主题」标签：管理端与前台主题回到品牌奶油。还需点「保存设置」才生效，个人主题不受影响。继续？', 'confirm', '', function () {
+        var a = settingsEl('adminThemeSel'), b = settingsEl('publicThemeSel');
+        if (a) a.value = 'cream';
+        if (b) b.value = 'cream';
+        if (window.previewAdminTheme) previewAdminTheme();
+        markSettingsDirty();
+      });
+    } else {
+      flash('当前标签没有可恢复的默认值');
+    }
+  };
+
+  // ---------- 站点信息 ----------
+  function updateSitePreview() {
+    var name = (settingsEl('siteName') || {}).value || '';
+    var short = (settingsEl('siteShortName') || {}).value || '';
+    var sub = (settingsEl('siteSubtitle') || {}).value || '';
+    var pn = settingsEl('sitePreviewName'), ps = settingsEl('sitePreviewSub'), pb = settingsEl('sitePreviewBadge');
+    if (pn) pn.textContent = name.trim() || 'DurLinks-demo';
+    if (ps) ps.textContent = sub.trim() || '链接仓库';
+    if (pb) pb.textContent = short.trim() || (name.trim() ? name.trim().slice(0, 2) : 'DL');
+  }
+  window.loadSiteInfo = function () {
+    if (!settingsEl('siteName')) return;
+    api('/api/admin/site-info', 'GET').then(function (r) {
+      if (!r.ok) return;
+      var d = r.data || {};
+      settingsEl('siteName').value = d.name || '';
+      settingsEl('siteShortName').value = d.shortName || '';
+      settingsEl('siteSubtitle').value = d.subtitle || '';
+      settingsEl('siteContact').value = d.contact || '';
+      settingsEl('siteIcp').value = d.icp || '';
+      settingsEl('siteCopyright').value = d.copyright || '';
+      updateSitePreview();
+    }).catch(function () {});
+  };
+  window.saveSiteInfo = function () {
+    if (!settingsEl('siteName')) { flash('站点信息仅超级管理员可修改', true); return; }
+    var payload = {
+      name: settingsEl('siteName').value.trim(),
+      shortName: settingsEl('siteShortName').value.trim(),
+      subtitle: settingsEl('siteSubtitle').value.trim(),
+      contact: settingsEl('siteContact').value.trim(),
+      icp: settingsEl('siteIcp').value.trim(),
+      copyright: settingsEl('siteCopyright').value.trim()
+    };
+    api('/api/admin/site-info', 'PUT', payload).then(function (r) {
+      if (r.ok) { flash('站点信息已保存，前台与管理端刷新后生效'); clearSettingsDirty(); }
+      else flash(r.data.message || '站点信息保存失败', true);
+    }).catch(function () { flash('站点信息保存失败', true); });
+  };
+  if (settingsEl('settingsWrap')) {
+    var wrap = settingsEl('settingsWrap');
+    wrap.addEventListener('input', function () { markSettingsDirty(); updateSitePreview(); });
+    wrap.addEventListener('change', markSettingsDirty);
+    window.addEventListener('beforeunload', function (e) {
+      if (settingsDirty) { e.preventDefault(); e.returnValue = ''; }
+    });
+    var initSettings = function () {
+      switchSettingsTab(wrap.getAttribute('data-stab') || 'site');
+      loadSiteInfo();
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initSettings);
+    else initSettings();
+  }
 
   // ---------- Site + personal themes (系统设置) ----------
   // Site themes are super-admin only; every admin may set a personal

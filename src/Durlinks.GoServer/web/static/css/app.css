@@ -1442,3 +1442,7 @@ html[data-theme="dark"] input, html[data-theme="dark"] select, html[data-theme="
 }
 html[data-theme="dark"] .url-chip { background: #123332; border-color: #1f4d4a; }
 html[data-theme="dark"] .lib.on .lib-num { background: #16213a; }
+
+/* Site footer (站点信息: 版权 / ICP / 联系方式, only when configured) */
+.site-foot { display:flex; flex-wrap:wrap; gap:6px 18px; justify-content:center;
+  padding:18px 16px 26px; color:var(--muted); font-size:12.5px; text-align:center; }

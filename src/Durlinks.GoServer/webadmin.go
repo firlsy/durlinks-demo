@@ -98,6 +98,7 @@ var navTitles = map[string]string{
 	"users":       "用户管理",
 	"llm":         "LLM 设置",
 	"account":     "系统设置",
+	"profile":     "个人设置",
 	"audit":       "审计日志",
 }
 
@@ -228,11 +229,16 @@ type adminData struct {
 	AssetCSS string
 	AssetJS  string
 	// Theme is the admin console theme (data-theme on <html>).
-	Theme    string
-	FoldNext string
-	PageNums []int
-	Users    []UserDto
-	MyMfa    bool
+	Theme string
+	// Site is the configured site information with defaults filled in
+	// (sidebar brand + browser title).
+	Site siteInfo
+	// SettingsTab is the active 系统设置 tab (site/theme/notify/data).
+	SettingsTab string
+	FoldNext    string
+	PageNums    []int
+	Users       []UserDto
+	MyMfa       bool
 	// MyCreatedAt is the current account's creation date (yyyy-MM-dd), shown
 	// on the system-settings page next to the username/role.
 	MyCreatedAt  string
@@ -376,7 +382,7 @@ func (a *App) handleAdminLoginPage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(stampTheme(data, a.loadThemes().AdminTheme))
+	_, _ = w.Write(stampSiteName(stampTheme(data, a.loadThemes().AdminTheme), a.loadSiteInfo().Name))
 }
 
 // handleMfaPage GET /mfa — second login step: enter the 6-digit code from the
@@ -396,7 +402,7 @@ func (a *App) handleMfaPage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(stampTheme(data, a.loadThemes().AdminTheme))
+	_, _ = w.Write(stampSiteName(stampTheme(data, a.loadThemes().AdminTheme), a.loadSiteInfo().Name))
 }
 
 // queryParamAlias reads a query parameter by its canonical name, falling back
@@ -479,7 +485,13 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch view {
-	case "account":
+	case "account", "profile":
+		switch qs.Get("stab") {
+		case "theme", "notify", "data":
+			data.SettingsTab = qs.Get("stab")
+		default:
+			data.SettingsTab = "site"
+		}
 		// The import-backup-package panel needs the library list for its
 		// target selector; other account cards do not use it.
 		if libs, err := a.queryLibraries(false); err == nil {
@@ -918,6 +930,7 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data.Theme = a.effectiveAdminTheme(user.ID)
+	data.Site = a.loadSiteInfo().withDefaults()
 	data.IsSuperAdmin = claims.Role == "SuperAdmin"
 	data.MyMfa = user.MfaEnabled
 	if !user.CreatedAt.IsZero() {

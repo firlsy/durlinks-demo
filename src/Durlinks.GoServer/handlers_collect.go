@@ -71,6 +71,7 @@ type collectData struct {
 	Duplicates []SuspectedDuplicate
 	User       string
 	Theme      string
+	SiteName   string
 }
 
 // handleCollectPage GET /collect?url=&title= — bookmarklet landing.
@@ -100,7 +101,7 @@ func (a *App) handleCollectPage(w http.ResponseWriter, r *http.Request) {
 	if runes := []rune(title); len(runes) > linkCapTitle {
 		title = string(runes[:linkCapTitle])
 	}
-	data := collectData{URL: rawURL, Title: title, User: claims.UniqueName, Theme: a.effectiveAdminTheme(user.ID)}
+	data := collectData{URL: rawURL, Title: title, User: claims.UniqueName, Theme: a.effectiveAdminTheme(user.ID), SiteName: a.loadSiteInfo().withDefaults().Name}
 	if libs, err := a.queryLibraries(false); err == nil {
 		data.Libs = libs
 	}

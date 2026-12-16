@@ -541,6 +541,8 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("GET /api/admin/theme", a.handleGetThemes)
 	mux.HandleFunc("PUT /api/admin/theme/me", a.handleSaveMyTheme)
 	mux.HandleFunc("PUT /api/admin/theme", superAdminOnly(a.handleSaveThemes))
+	mux.HandleFunc("GET /api/admin/site-info", a.handleGetSiteInfo)
+	mux.HandleFunc("PUT /api/admin/site-info", superAdminOnly(a.handleSaveSiteInfo))
 
 	// Links
 	mux.HandleFunc("GET /api/admin/links", a.handleAdminLinks)

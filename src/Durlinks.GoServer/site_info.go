@@ -1,0 +1,159 @@
+package main
+
+// Site information (系统设置 → 站点信息): site name / short name /
+// subtitle / contact / ICP filing number / copyright, persisted on the
+// SiteSettings single row (columns added in migrate()). Empty fields
+// fall back to the built-in DurLinks-demo branding, so an untouched
+// install renders exactly as before. Logo/favicon upload is not
+// implemented yet — the built-in brand icon stays in use.
+
+import (
+	"database/sql"
+	"html"
+	"net/http"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	defaultSiteName     = "DurLinks-demo"
+	defaultSiteSubtitle = "链接仓库"
+)
+
+type siteInfo struct {
+	Name      string `json:"name"`
+	ShortName string `json:"shortName"`
+	Subtitle  string `json:"subtitle"`
+	Contact   string `json:"contact"`
+	Icp       string `json:"icp"`
+	Copyright string `json:"copyright"`
+}
+
+// withDefaults fills empty name/subtitle with the built-in branding for
+// rendering; the stored/API form keeps "" so the settings form can show
+// placeholders instead of pretending the default was typed in.
+func (s siteInfo) withDefaults() siteInfo {
+	if strings.TrimSpace(s.Name) == "" {
+		s.Name = defaultSiteName
+	}
+	if strings.TrimSpace(s.Subtitle) == "" {
+		s.Subtitle = defaultSiteSubtitle
+	}
+	return s
+}
+
+// loadSiteInfo never fails the page: a missing table/row/column
+// (pre-migration database) degrades to empty = built-in branding.
+func (a *App) loadSiteInfo() siteInfo {
+	var out siteInfo
+	if a == nil || a.db == nil || a.db.sql == nil {
+		return out
+	}
+	var name, short, sub, contact, icp, copyright sql.NullString
+	err := a.db.sql.QueryRow(`SELECT "SiteName","SiteShortName","SiteSubtitle","SiteContact","SiteIcp","SiteCopyright" FROM "SiteSettings" WHERE "Id" = 1`).
+		Scan(&name, &short, &sub, &contact, &icp, &copyright)
+	if err != nil {
+		return out
+	}
+	out.Name = strings.TrimSpace(name.String)
+	out.ShortName = strings.TrimSpace(short.String)
+	out.Subtitle = strings.TrimSpace(sub.String)
+	out.Contact = strings.TrimSpace(contact.String)
+	out.Icp = strings.TrimSpace(icp.String)
+	out.Copyright = strings.TrimSpace(copyright.String)
+	return out
+}
+
+func (a *App) saveSiteInfo(s siteInfo) error {
+	res, err := a.db.sql.Exec(a.db.Rebind(
+		`UPDATE "SiteSettings" SET "SiteName" = ?, "SiteShortName" = ?, "SiteSubtitle" = ?, "SiteContact" = ?, "SiteIcp" = ?, "SiteCopyright" = ?, "UpdatedAt" = ? WHERE "Id" = 1`),
+		s.Name, s.ShortName, s.Subtitle, s.Contact, s.Icp, s.Copyright, a.db.now())
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
+	}
+	_, err = a.db.sql.Exec(a.db.Rebind(
+		`INSERT INTO "SiteSettings" ("Id","SiteName","SiteShortName","SiteSubtitle","SiteContact","SiteIcp","SiteCopyright","UpdatedAt") VALUES (1, ?, ?, ?, ?, ?, ?, ?)`),
+		s.Name, s.ShortName, s.Subtitle, s.Contact, s.Icp, s.Copyright, a.db.now())
+	return err
+}
+
+var siteInfoLimits = []struct {
+	label string
+	max   int
+	get   func(*siteInfo) *string
+}{
+	{"站点名称", 60, func(s *siteInfo) *string { return &s.Name }},
+	{"站点简称", 20, func(s *siteInfo) *string { return &s.ShortName }},
+	{"副标题", 60, func(s *siteInfo) *string { return &s.Subtitle }},
+	{"客服联系方式", 120, func(s *siteInfo) *string { return &s.Contact }},
+	{"ICP 备案号", 60, func(s *siteInfo) *string { return &s.Icp }},
+	{"版权信息", 120, func(s *siteInfo) *string { return &s.Copyright }},
+}
+
+// normalizeSiteInfo trims, rejects control characters / newlines (these
+// render into titles and footers as single-line text) and enforces
+// per-field rune caps. Returns "" error text when valid.
+func normalizeSiteInfo(s *siteInfo) string {
+	for _, f := range siteInfoLimits {
+		p := f.get(s)
+		*p = strings.TrimSpace(*p)
+		for _, r := range *p {
+			if r < 0x20 || r == 0x7f {
+				return f.label + "不能包含换行或控制字符"
+			}
+		}
+		if utf8.RuneCountInString(*p) > f.max {
+			return f.label + "过长（最多 " + strconv.Itoa(f.max) + " 字）"
+		}
+	}
+	return ""
+}
+
+// handleGetSiteInfo GET /api/admin/site-info — any admin may read (the
+// values are shown publicly on the front page anyway).
+func (a *App) handleGetSiteInfo(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, a.loadSiteInfo())
+}
+
+// handleSaveSiteInfo PUT /api/admin/site-info — SITE branding,
+// super-admin only (route gate).
+func (a *App) handleSaveSiteInfo(w http.ResponseWriter, r *http.Request) {
+	var req siteInfo
+	if err := decodeJSON(r, &req, 1<<20); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if msg := normalizeSiteInfo(&req); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	if err := a.saveSiteInfo(req); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	a.auditLog(r, auditSettingsUpdate, "settings", "site_info",
+		auditDetailf("站点信息变更：名称=%s", req.withDefaults().Name))
+	writeOK(w, a.loadSiteInfo())
+}
+
+// stampSiteName swaps the built-in brand name in a static template
+// (login/MFA/collect are served as files) for the configured site
+// name. Only the visible brand spots are replaced — the exact
+// ">DurLinks-demo<" text and the "<title>DurLinks-demo" prefix — and
+// the configured name is HTML-escaped. Default/empty name = untouched.
+func stampSiteName(data []byte, name string) []byte {
+	name = strings.TrimSpace(name)
+	if name == "" || name == defaultSiteName {
+		return data
+	}
+	esc := html.EscapeString(name)
+	s := string(data)
+	s = strings.ReplaceAll(s, ">"+defaultSiteName+"<", ">"+esc+"<")
+	s = strings.ReplaceAll(s, "<title>"+defaultSiteName, "<title>"+esc)
+	s = strings.ReplaceAll(s, ">"+defaultSiteName+" ·", ">"+esc+" ·")
+	return []byte(s)
+}
