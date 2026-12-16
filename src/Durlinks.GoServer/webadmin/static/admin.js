@@ -786,6 +786,112 @@
     }).catch(function () { btn.disabled = false; flash('操作失败', true); });
   };
 
+  // ---------- Featured channel: manage dialog (all starred, reorder/unstar) ----------
+  var featuredManageItems = [], featuredManageChanged = false, featuredManageBusy = false;
+  window.openFeaturedManage = function () {
+    var m = document.getElementById('featuredManageModal');
+    if (!m) return;
+    var input = document.getElementById('featuredManageSearch');
+    if (input) input.value = '';
+    m.style.display = '';
+    loadFeaturedManage();
+    if (input) input.focus();
+  };
+  window.closeFeaturedManage = function () {
+    closeModal('featuredManageModal');
+    if (!featuredManageChanged) return;
+    featuredManageChanged = false;
+    location.reload(); // list + badges re-render from SSR truth
+  };
+  function loadFeaturedManage() {
+    var box = document.getElementById('featuredManageList');
+    if (box) box.innerHTML = '<div class="sub-empty">正在加载精选…</div>';
+    api('/api/admin/links?featured=1&page=1&pageSize=1000', 'GET').then(function (r) {
+      if (!r.ok) { if (box) box.innerHTML = '<div class="sub-empty">加载失败，请重试</div>'; return; }
+      featuredManageItems = (r.data && r.data.items) || [];
+      renderFeaturedManage();
+    }).catch(function () {
+      if (box) box.innerHTML = '<div class="sub-empty">加载失败，请重试</div>';
+    });
+  }
+  window.renderFeaturedManage = function () {
+    var box = document.getElementById('featuredManageList');
+    if (!box) return;
+    var q = ((document.getElementById('featuredManageSearch') || {}).value || '').trim().toLowerCase();
+    var count = document.getElementById('featuredManageCount');
+    if (count) count.textContent = '共 ' + featuredManageItems.length + ' 条';
+    var hint = document.getElementById('featuredManageHint');
+    if (hint) hint.textContent = q ? '搜索过滤中，排序已禁用；清除搜索后可调整顺序' : '上移/下移调整精选顺序，立即保存';
+    var rows = featuredManageItems.map(function (it, idx) { return { it: it, idx: idx }; })
+      .filter(function (x) {
+        if (!q) return true;
+        return [x.it.title, x.it.groupName, x.it.libraryName, x.it.url].join(' ').toLowerCase().indexOf(q) >= 0;
+      });
+    if (!rows.length) {
+      box.innerHTML = '<div class="sub-empty">' + (q ? '没有匹配的精选链接' : '还没有精选链接') + '</div>';
+      syncFeaturedManageBatch();
+      return;
+    }
+    box.innerHTML = rows.map(function (x) {
+      var it = x.it;
+      var meta = [it.groupName, it.libraryName].filter(Boolean).join(' · ');
+      return '<div class="feat-manage-row" data-id="' + it.id + '">' +
+        '<input type="checkbox" class="feat-manage-check" value="' + it.id + '" onchange="syncFeaturedManageBatch()" aria-label="勾选 ' + esc(it.title) + '">' +
+        '<div class="feat-manage-main"><div class="feat-manage-title"><span class="star-mark" title="精选">★</span>' + esc(it.title) + '</div>' +
+        '<div class="feat-manage-meta">' + esc(meta || '—') + '</div></div>' +
+        '<button onclick="moveFeaturedManage(' + x.idx + ',-1)"' + (q || x.idx === 0 ? ' disabled' : '') + ' title="上移">↑</button>' +
+        '<button onclick="moveFeaturedManage(' + x.idx + ',1)"' + (q || x.idx === featuredManageItems.length - 1 ? ' disabled' : '') + ' title="下移">↓</button>' +
+        '<button class="danger" onclick="unstarFeaturedManage(' + it.id + ')">取消精选</button></div>';
+    }).join('');
+    syncFeaturedManageBatch();
+  };
+  window.syncFeaturedManageBatch = function () {
+    var n = document.querySelectorAll('.feat-manage-check:checked').length;
+    var btn = document.getElementById('featuredManageBatchBtn');
+    if (btn) { btn.disabled = n === 0; btn.textContent = n ? '批量取消精选（' + n + '）' : '批量取消精选'; }
+  };
+  window.moveFeaturedManage = function (idx, dir) {
+    if (featuredManageBusy) return;
+    var j = idx + dir;
+    if (j < 0 || j >= featuredManageItems.length) return;
+    var tmp = featuredManageItems[idx];
+    featuredManageItems[idx] = featuredManageItems[j];
+    featuredManageItems[j] = tmp;
+    renderFeaturedManage();
+    featuredManageBusy = true;
+    api('/api/admin/links/featured/order', 'POST', { ids: featuredManageItems.map(function (it) { return it.id; }) })
+      .then(function (r) {
+        featuredManageBusy = false;
+        if (r.ok) { featuredManageChanged = true; flash('精选顺序已保存'); }
+        else { flash(r.data.message || '排序保存失败', true); loadFeaturedManage(); }
+      }).catch(function () { featuredManageBusy = false; loadFeaturedManage(); });
+  };
+  window.unstarFeaturedManage = function (id) {
+    api('/api/admin/links/' + id + '/star', 'POST', { starred: false }).then(function (r) {
+      if (!r.ok) { flash(r.data.message || '操作失败', true); return; }
+      featuredManageChanged = true;
+      featuredManageItems = featuredManageItems.filter(function (it) { return it.id !== id; });
+      renderFeaturedManage();
+      flash('已取消精选');
+    });
+  };
+  window.batchUnstarFeatured = function () {
+    var ids = Array.prototype.map.call(document.querySelectorAll('.feat-manage-check:checked'),
+      function (c) { return Number(c.value); });
+    if (!ids.length) return;
+    ask('批量取消精选', '将取消勾选的 ' + ids.length + ' 条链接的精选，链接本身保留。', 'delete', '', function () {
+      api('/api/admin/links/batch/star', 'POST', { ids: ids, starred: false }).then(function (r) {
+        if (!r.ok) { flash(r.data.message || '操作失败', true); return; }
+        featuredManageChanged = true;
+        var drop = {};
+        ids.forEach(function (id) { drop[id] = true; });
+        featuredManageItems = featuredManageItems.filter(function (it) { return !drop[it.id]; });
+        renderFeaturedManage();
+        flash('已取消 ' + ((r.data && r.data.affected) || ids.length) + ' 条精选');
+      });
+    });
+  };
+
   // ---------- Submission management ----------
   window.approveSubmission = function (id) {
     api('/api/admin/submissions/' + id + '/approve', 'POST').then(function (r) {
@@ -2386,19 +2492,6 @@
       loadTasks();
     });
   };
-  // One-line hint: × hides it for this browser; the empty list still shows
-  // the full instructions, so hiding it never strands a new admin.
-  window.dismissTaskHint = function () {
-    var h = document.getElementById('taskHint');
-    if (h) h.style.display = 'none';
-    try { window.localStorage.setItem('durlinks_task_hint_dismissed', '1'); } catch (e) {}
-  };
-  function initTaskHint() {
-    var dismissed = false;
-    try { dismissed = window.localStorage.getItem('durlinks_task_hint_dismissed') === '1'; } catch (e) {}
-    var h = document.getElementById('taskHint');
-    if (h && dismissed) h.style.display = 'none';
-  }
   // Row selection survives the 2.5s poll: ids are kept here and re-applied on render.
   var taskSel = makePageSel();
   function taskSelectedIds() { return taskSel.ids(); }
@@ -2936,8 +3029,7 @@
   };
   if (document.getElementById('taskList')) {
     initTaskDefaultLib();
-    initTaskHint();
-    initBookmarklet();
+        initBookmarklet();
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadTasks);
     else loadTasks();
     // Collect-page return: /console?view=tasks&task=<id> opens the
@@ -3247,17 +3339,8 @@
   };
   window.loadMoreCheckHistoryModal = function () { modalCheckHistory.loadMore(); };
 
-  // ---------- Audit log (系统设置 panel; sidebar entry scrolls here) ----------
+  // ---------- Audit log (own view; super-admin only) ----------
   var auditPage = 1, auditPageMax = 1, auditSeq = 0;
-  window.goAudit = function (href) {
-    var panel = document.getElementById('auditLog');
-    if (panel) {
-      panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      if (location.hash !== '#auditLog') history.replaceState(null, '', '#auditLog');
-    } else {
-      go(href);
-    }
-  };
   function auditFilterParams() {
     var q = [];
     var actor = (document.getElementById('auditActor') || {}).value || '';
@@ -3324,6 +3407,34 @@
       list.innerHTML = '<div class="sub-empty">审计日志加载失败，请重试。</div>';
     });
   };
+  window.exportAuditLogs = function () {
+    var q = auditFilterParams();
+    // Plain navigation download: cookie auth rides along, and a 400
+    // (over the row cap) comes back as JSON the browser shows — check
+    // first via fetch so the cap message lands as a flash instead.
+    fetch('/api/admin/audit-logs/export' + (q.length ? '?' + q.join('&') : ''), { credentials: 'same-origin' })
+      .then(function (resp) {
+        if (!resp.ok) {
+          return resp.json().catch(function () { return {}; }).then(function (d) {
+            flash(d.message || '导出失败，请重试', true);
+          });
+        }
+        var name = 'audit-log.csv';
+        var cd = resp.headers.get('Content-Disposition') || '';
+        var m = cd.match(/filename="([^"]+)"/);
+        if (m) name = m[1];
+        return resp.blob().then(function (blob) {
+          var a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = name;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+          flash('审计日志已导出');
+        });
+      }).catch(function () { flash('导出失败，请重试', true); });
+  };
   window.auditPagerPrev = function () { if (auditPage > 1) loadAuditLogs(auditPage - 1); };
   window.auditPagerNext = function () { if (auditPage < auditPageMax) loadAuditLogs(auditPage + 1); };
   window.resetAuditFilters = function () {
@@ -3351,10 +3462,6 @@
     var initAudit = function () {
       loadAuditFilters();
       loadAuditLogs(1);
-      if (location.hash === '#auditLog') {
-        var panel = document.getElementById('auditLog');
-        if (panel) setTimeout(function () { panel.scrollIntoView({ block: 'start' }); }, 60);
-      }
     };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initAudit);
     else initAudit();
@@ -6938,6 +7045,66 @@
   function notifyEl(id) { return document.getElementById(id); }
   function notifyVal(id) { var e = notifyEl(id); return e ? e.value.trim() : ''; }
   function notifyOn(id) { var e = notifyEl(id); return !!(e && e.checked); }
+
+  // ---------- Site + personal themes (系统设置) ----------
+  // Site themes are super-admin only; every admin may set a personal
+  // theme that wins over the site default for their own account.
+  var themeState = null;
+  function applyEffectiveTheme() {
+    if (!themeState) return;
+    var my = document.getElementById('myThemeSel');
+    var site = document.getElementById('adminThemeSel');
+    var eff = (my && my.value) || (site && site.value) || themeState.effectiveTheme;
+    if (eff) document.documentElement.setAttribute('data-theme', eff);
+  }
+  window.previewAdminTheme = applyEffectiveTheme;
+  window.previewMyTheme = applyEffectiveTheme;
+  window.loadThemes = function () {
+    if (!document.getElementById('themePanel')) return;
+    api('/api/admin/theme', 'GET').then(function (r) {
+      if (!r.ok) return;
+      themeState = r.data;
+      var a = document.getElementById('adminThemeSel');
+      var b = document.getElementById('publicThemeSel');
+      var my = document.getElementById('myThemeSel');
+      if (a && r.data.adminTheme) a.value = r.data.adminTheme;
+      if (b && r.data.publicTheme) b.value = r.data.publicTheme;
+      if (my) my.value = r.data.myTheme || '';
+    }).catch(function () {});
+  };
+  window.saveThemes = function () {
+    var a = document.getElementById('adminThemeSel');
+    var b = document.getElementById('publicThemeSel');
+    if (!a || !b) return;
+    api('/api/admin/theme', 'PUT', { adminTheme: a.value, publicTheme: b.value }).then(function (r) {
+      if (r.ok) {
+        themeState = r.data;
+        applyEffectiveTheme();
+        flash('全站主题已保存，前台刷新后生效');
+      } else {
+        flash(r.data.message || '主题保存失败', true);
+        loadThemes();
+      }
+    }).catch(function () { flash('主题保存失败', true); });
+  };
+  window.saveMyTheme = function () {
+    var my = document.getElementById('myThemeSel');
+    if (!my) return;
+    api('/api/admin/theme/me', 'PUT', { theme: my.value }).then(function (r) {
+      if (r.ok) {
+        themeState = r.data;
+        applyEffectiveTheme();
+        flash(my.value ? '个人主题已保存' : '已恢复跟随全站主题');
+      } else {
+        flash(r.data.message || '主题保存失败', true);
+        loadThemes();
+      }
+    }).catch(function () { flash('主题保存失败', true); });
+  };
+  if (document.getElementById('themePanel')) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadThemes);
+    else loadThemes();
+  }
 
   window.loadNotify = function () {
     if (!notifyEl('notifyPanel')) return;

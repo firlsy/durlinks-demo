@@ -537,6 +537,10 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	// trail), same tier as LLM configs / user management.
 	mux.HandleFunc("GET /api/admin/audit-logs", superAdminOnly(a.handleListAuditLogs))
 	mux.HandleFunc("GET /api/admin/audit-logs/filters", superAdminOnly(a.handleAuditLogFilters))
+	mux.HandleFunc("GET /api/admin/audit-logs/export", superAdminOnly(a.handleExportAuditLogs))
+	mux.HandleFunc("GET /api/admin/theme", a.handleGetThemes)
+	mux.HandleFunc("PUT /api/admin/theme/me", a.handleSaveMyTheme)
+	mux.HandleFunc("PUT /api/admin/theme", superAdminOnly(a.handleSaveThemes))
 
 	// Links
 	mux.HandleFunc("GET /api/admin/links", a.handleAdminLinks)

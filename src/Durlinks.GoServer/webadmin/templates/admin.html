@@ -91,7 +91,7 @@
 {{ end }}
 
 <!doctype html>
-<html lang="zh">
+<html lang="zh" data-theme="{{ .Theme }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -131,7 +131,7 @@
       <button class="{{ if eq .View "users" }}active{{ end }}" onclick="go('{{ .Link "view" "users" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9.2" cy="8" r="3.2"/><path d="M3.6 19c0-2.9 2.5-4.7 5.6-4.7s5.6 1.8 5.6 4.7"/><path d="M16.2 5.6a3 3 0 0 1 0 5.6M17.8 14.8c2 .5 3.4 1.9 3.4 4.2"/></svg></span>用户管理</button>
       <button class="{{ if eq .View "llm" }}active{{ end }}" onclick="go('{{ .Link "view" "llm" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 3.5l1.7 4.8 4.8 1.7-4.8 1.7L11 16.5 9.3 11.7 4.5 10l4.8-1.7z"/><path d="M18 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg></span>LLM 设置</button>
       <button class="{{ if eq .View "account" }}active{{ end }}" onclick="go('{{ .Link "view" "account" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M12 3.2v2.3M12 18.5v2.3M4.8 4.8l1.6 1.6M17.6 17.6l1.6 1.6M3.2 12h2.3M18.5 12h2.3M4.8 19.2l1.6-1.6M17.6 6.4l1.6-1.6"/></svg></span>系统设置</button>
-      {{ if .IsSuperAdmin }}<button onclick="goAudit('{{ .Link "view" "account" }}#auditLog')" title="查看管理端写操作的审计记录"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h9L19 7.5v13H6z"/><path d="M14.5 3.5v4.5H19"/><path d="M9 12h6M9 15.5h6"/></svg></span>审计日志</button>{{ end }}
+      {{ if .IsSuperAdmin }}<button class="{{ if eq .View "audit" }}active{{ end }}" onclick="go('{{ .Link "view" "audit" }}')" title="查看管理端写操作的审计记录"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h9L19 7.5v13H6z"/><path d="M14.5 3.5v4.5H19"/><path d="M9 12h6M9 15.5h6"/></svg></span>审计日志</button>{{ end }}
     </nav>
     <div class="side-spacer"></div>
     <div class="side-bottom">
@@ -153,7 +153,7 @@
     <header class="topbar">
       <div>
         <h1>{{ .Title }}</h1>
-        <div class="top-sub">{{ if eq .View "dashboard" }}链接仓库运行概览 · 数据实时统计{{ else if eq .View "publish" }}按发布库维护链接，支持批量补料、导入与去重{{ else if eq .View "featured" }}管理前台精选频道 · 加星的链接集中展示{{ else if eq .View "tasks" }}AI 识别任务队列 · 后台执行，完成后入库{{ else if eq .View "submissions" }}审核用户提交的链接 · 支持整批处理与 IP 风控{{ else if eq .View "categories" }}维护分组、标签、平台与链接形式{{ else if eq .View "users" }}管理员账号、角色与登录安全策略{{ else if eq .View "llm" }}配置识别与补料使用的模型服务{{ else if eq .View "account" }}账号安全、数据导出、投稿通知与审计日志{{ end }}</div>
+        <div class="top-sub">{{ if eq .View "dashboard" }}链接仓库运行概览 · 数据实时统计{{ else if eq .View "publish" }}按发布库维护链接，支持批量补料、导入与去重{{ else if eq .View "featured" }}管理前台精选频道 · 加星的链接集中展示{{ else if eq .View "tasks" }}AI 识别任务队列 · 后台执行，完成后入库{{ else if eq .View "submissions" }}审核用户提交的链接 · 支持整批处理与 IP 风控{{ else if eq .View "categories" }}维护分组、标签、平台与链接形式{{ else if eq .View "users" }}管理员账号、角色与登录安全策略{{ else if eq .View "llm" }}配置识别与补料使用的模型服务{{ else if eq .View "account" }}账号安全、数据导出与投稿通知{{ else if eq .View "audit" }}管理端写操作审计 · 仅超级管理员可见，保留 180 天{{ end }}</div>
       </div>
       <div class="top-actions">
         <button class="ghost" onclick="location.reload()">⟳ 刷新</button>
@@ -486,7 +486,8 @@
           <div class="panel-title">
             精选频道
             <span class="badge manual" style="margin-left:8px" title="精选总数（管理端口径，含隐藏/待审核）">{{ .FeaturedCount }}</span>
-            <button class="primary" style="float:right" onclick="openFeaturedAdd()">＋ 添加</button>
+            <button class="primary" style="margin-left:12px" onclick="openFeaturedAdd()">＋ 添加</button>
+            <button onclick="openFeaturedManage()" title="查看全部精选，排序或批量取消精选">管理精选</button>
           </div>
 
           <div class="toolbar top-bar">
@@ -562,6 +563,31 @@
         </div>
       </div>
 
+      <div class="modal-mask" id="featuredManageModal" style="display:none">
+        <div class="modal wide" onclick="event.stopPropagation()">
+          <div class="modal-head">
+            <span>管理精选</span>
+            <span class="hint" id="featuredManageCount"></span>
+            <span style="margin-left:auto;display:flex;gap:8px;align-items:center">
+              <button id="featuredManageBatchBtn" onclick="batchUnstarFeatured()" disabled>批量取消精选</button>
+              <button class="modal-x" onclick="closeFeaturedManage()">×</button>
+            </span>
+          </div>
+          <div class="modal-body">
+            <div class="toolbar top-bar">
+              <div class="search-box">
+                <input id="featuredManageSearch" autocomplete="one-time-code" spellcheck="false" data-form-type="other" placeholder="搜索名称/分组/发布库…" oninput="renderFeaturedManage()">
+              </div>
+              <span class="hint" id="featuredManageHint">上移/下移调整精选顺序，立即保存</span>
+            </div>
+            <div id="featuredManageList"><div class="sub-empty">正在加载精选…</div></div>
+          </div>
+          <div class="modal-foot">
+            <button onclick="closeFeaturedManage()">完成</button>
+          </div>
+        </div>
+      </div>
+
     {{ else if eq .View "tasks" }}
       <div class="task-tabs">
         <button type="button" class="task-tab on" data-pane="tasks" onclick="taskTab('tasks')">识别任务 <span class="badge manual" id="taskTotal">{{ .TaskCount }}</span></button>
@@ -572,15 +598,14 @@
       <div class="panel">
         <div class="panel-title task-title">
           识别任务<span class="hint" id="taskTitleStats"></span>
+          <span class="task-title-actions bookmarklet-actions">
+            <a id="bookmarkletLink" class="bookmarklet-btn" href="#" title="一键收藏（bookmarklet）：拖到书签栏，在任意网页点击收藏当前页；弹窗被拦截时自动改开新标签页，个别站点安全策略可能阻止脚本运行，此时手动复制链接到「下发导入任务」；管理端为 http 时从 https 页面打开收藏页是顶层导航，不受混合内容拦截">⭐ 收藏到 DurLinks</a>
+            <button type="button" onclick="copyBookmarklet()">复制代码</button>
+          </span>
         </div>
-        {{/* One-line hint; the × hides it (localStorage) — the empty list still shows the full instructions. */}}
-        <p class="hint task-hint" id="taskHint">提交链接后会生成识别任务，识别完成后点行内「导入」即可入库，勾选多个任务可批量导入。<button type="button" class="hint-x" onclick="dismissTaskHint()" title="不再显示">×</button></p>
-        <div class="bookmarklet-box" id="bookmarkletBox">
+        <div class="bookmarklet-box" id="bookmarkletBox" title="点击后弹出收藏页（预填标题与链接、可选发布库），确认后生成识别任务，AI 补全后在任务中心导入。若弹窗被浏览器拦截，会自动改开新标签页；个别站点的安全策略可能阻止书签脚本运行，此时可手动复制链接到「下发导入任务」。管理端为 http 时从 https 页面打开收藏页是顶层导航，不受混合内容拦截。">
           <b>一键收藏（bookmarklet）</b>
-          <span class="hint">把这个按钮拖到浏览器书签栏，在任意网页点它即可收藏当前页：</span>
-          <a id="bookmarkletLink" class="bookmarklet-btn" href="#" title="拖到书签栏；在任意网页点击收藏当前页">⭐ 收藏到 DurLinks</a>
-          <button type="button" onclick="copyBookmarklet()">复制代码</button>
-          <p class="hint" style="margin:6px 0 0">点击后弹出收藏页（预填标题与链接、可选发布库），确认后生成识别任务，AI 补全后在任务中心导入。若弹窗被浏览器拦截，会自动改开新标签页；个别站点的安全策略可能阻止书签脚本运行，此时可手动复制链接到上方「下发导入任务」。管理端为 http 时从 https 页面打开收藏页是顶层导航，不受混合内容拦截。</p>
+          <span class="hint">把右上角「⭐ 收藏到 DurLinks」拖到浏览器书签栏，在任意网页点它即可收藏当前页，确认后生成识别任务。</span>
         </div>
         <div class="task-toolbar">
           <button class="primary" onclick="openTaskNew()"{{ if not .Libs }} disabled title="没有可用的发布库（全部已全站隐藏）"{{ end }}>＋ 下发导入任务</button>
@@ -1123,6 +1148,54 @@
       </div>
       {{ end }}
 
+      <div class="panel" id="themePanel">
+        <div class="panel-title">主题</div>
+        {{ if .IsSuperAdmin }}
+        <b>全站主题</b>
+        <p class="hint">全站默认：管理端默认主题与前台主题，保存后全站生效；登录 / MFA 页用全站管理端主题。改管理端默认会即时预览（若你设了个人主题，预览以个人为准），点保存后持久化。</p>
+        <label>管理端默认主题
+          <select id="adminThemeSel" onchange="previewAdminTheme()">
+            <option value="cream">品牌奶油（默认）</option>
+            <option value="blue">经典蓝白</option>
+            <option value="dark">深色</option>
+            <option value="mint">薄荷清新</option>
+          </select>
+        </label>
+        <label>前台主题
+          <select id="publicThemeSel">
+            <option value="cream">品牌奶油（默认）</option>
+            <option value="blue">经典蓝白</option>
+            <option value="dark">深色</option>
+            <option value="mint">薄荷清新</option>
+          </select>
+        </label>
+        <div class="theme-swatches" aria-hidden="true">
+          <span class="theme-swatch" title="品牌奶油"><i style="background:#fbf8f1"></i><i style="background:#0e7c86"></i><i style="background:#ffe3d3"></i></span>
+          <span class="theme-swatch" title="经典蓝白"><i style="background:#f4f7fb"></i><i style="background:#2563eb"></i><i style="background:#eff4ff"></i></span>
+          <span class="theme-swatch" title="深色"><i style="background:#0f172a"></i><i style="background:#2dd4bf"></i><i style="background:#1e293b"></i></span>
+          <span class="theme-swatch" title="薄荷清新"><i style="background:#f2faf6"></i><i style="background:#0d9488"></i><i style="background:#ccfbf1"></i></span>
+        </div>
+        <div class="btn-row">
+          <button class="primary" onclick="saveThemes()">保存全站主题</button>
+        </div>
+        {{ end }}
+        <b>我的主题</b>
+        <p class="hint">仅对你的账户生效（管理端与收藏页），优先于全站默认；选「跟随全站」则用全站管理端主题。</p>
+        <label>个人主题
+          <select id="myThemeSel" onchange="previewMyTheme()">
+            <option value="">跟随全站</option>
+            <option value="cream">品牌奶油</option>
+            <option value="blue">经典蓝白</option>
+            <option value="dark">深色</option>
+            <option value="mint">薄荷清新</option>
+          </select>
+        </label>
+        <div class="btn-row">
+          <button class="primary" onclick="saveMyTheme()">保存我的主题</button>
+        </div>
+        <p class="msg" id="themeMsg" style="display:none"></p>
+      </div>
+
       <div class="panel">
         <div class="panel-title">修改密码</div>
         <label>当前密码</label>
@@ -1203,7 +1276,8 @@
       {{ end }}
       </div>
 
-      {{ if .IsSuperAdmin }}<div class="panel audit-panel" id="auditLog">
+    {{ else if eq .View "audit" }}
+      <div class="panel audit-panel" id="auditLog">
         <div class="panel-title">审计日志 <span class="hint">审计范围：管理端写操作（及登录成功/失败，谁在何时改了什么）；仅超级管理员可见，保留 180 天</span></div>
         <div class="audit-toolbar">
           <label>操作者
@@ -1216,6 +1290,7 @@
           <label>到 <input type="date" id="auditTo" onchange="loadAuditLogs(1)"></label>
           <button type="button" onclick="resetAuditFilters()">重置筛选</button>
           <button type="button" onclick="loadAuditLogs()">刷新</button>
+          <button type="button" onclick="exportAuditLogs()" title="按当前筛选（时间范围/操作者/动作）导出 CSV，单次上限 50000 条">按时间导出 CSV</button>
         </div>
         <div id="auditList"><div class="sub-empty">正在加载审计日志…</div></div>
         <div class="check-pager" id="auditPager" style="display:none">
@@ -1223,7 +1298,7 @@
           <span id="auditPageInfo"></span>
           <button id="auditNext" onclick="auditPagerNext()">下一页</button>
         </div>
-      </div>{{ end }}
+      </div>
     {{ end }}
     </div>
 

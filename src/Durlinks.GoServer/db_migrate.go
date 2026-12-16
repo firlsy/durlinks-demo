@@ -64,6 +64,10 @@ func (d *DB) migrate() error {
 	if !d.columnExists("Users", "TokenVersion") {
 		d.execIgnore(`ALTER TABLE "Users" ADD COLUMN "TokenVersion" INTEGER NOT NULL DEFAULT 0`)
 	}
+	// PersonalTheme: per-account admin theme ('' = follow site theme).
+	if !d.columnExists("Users", "PersonalTheme") {
+		d.execIgnore(`ALTER TABLE "Users" ADD COLUMN "PersonalTheme" TEXT NOT NULL DEFAULT ''`)
+	}
 	// Disabled: super admin can suspend an account without deleting it
 	// (Phase 4-5 item 11); login refuses disabled accounts.
 	if !d.columnExists("Users", "Disabled") {
@@ -409,6 +413,15 @@ func (d *DB) migrate() error {
 		PRIMARY KEY ("LinkId", "Day")
 	)`)
 	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_ClickDaily_Day" ON "ClickDaily" ("Day")`)
+	// SiteSettings: single-row site preferences (admin/public themes).
+	// New table only — safe on legacy databases; loadThemes degrades to
+	// the default theme when the row/table is absent.
+	d.execIgnore(`CREATE TABLE IF NOT EXISTS "SiteSettings" (
+		"Id" INTEGER NOT NULL PRIMARY KEY,
+		"AdminTheme" TEXT,
+		"PublicTheme" TEXT,
+		"UpdatedAt" TEXT
+	)`)
 
 	// A recognition task runs in a goroutine: a task still marked running after a
 	// restart has no worker behind it, so it must not sit in "识别中" forever.

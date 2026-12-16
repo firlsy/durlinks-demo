@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/csv"
 	"fmt"
 	"log"
 	"net/http"
@@ -85,6 +86,7 @@ const (
 	auditExportExcel   = "export.excel"
 	auditExportOPML    = "export.opml"
 	auditExportPackage = "export.package"
+	auditExportAudit   = "export.audit_log"
 
 	auditSubmissionApprove   = "submission.approve"
 	auditSubmissionRecognize = "submission.recognize"
@@ -561,8 +563,9 @@ func parseAuditBound(raw string, isTo bool) (bound string, exclusive bool, err e
 	return "", false, fmt.Errorf("日期格式不合法: %s", raw)
 }
 
-// handleListAuditLogs GET /api/admin/audit-logs?actor=&action=&from=&to=&page=&pageSize=
-func (a *App) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
+// auditWhere builds the shared filter for list + export so both always
+// agree on what a given actor/action/from/to selection means.
+func auditWhere(r *http.Request) (string, []any, error) {
 	q := r.URL.Query()
 	where := []string{"1=1"}
 	args := []any{}
@@ -576,8 +579,7 @@ func (a *App) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	from, _, err := parseAuditBound(q.Get("from"), false)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
+		return "", nil, err
 	}
 	if from != "" {
 		where = append(where, `"CreatedAt" >= ?`)
@@ -585,8 +587,7 @@ func (a *App) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	to, exclusive, err := parseAuditBound(q.Get("to"), true)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
+		return "", nil, err
 	}
 	if to != "" {
 		if exclusive {
@@ -596,7 +597,16 @@ func (a *App) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		args = append(args, to)
 	}
-	whereSQL := strings.Join(where, " AND ")
+	return strings.Join(where, " AND "), args, nil
+}
+
+// handleListAuditLogs GET /api/admin/audit-logs?actor=&action=&from=&to=&page=&pageSize=
+func (a *App) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
+	whereSQL, args, err := auditWhere(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	var total int
 	if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "AuditLog" WHERE `+whereSQL), args...).Scan(&total); err != nil {
@@ -661,6 +671,82 @@ func (a *App) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, auditPagedResult{Items: items, Total: total, Page: page, PageSize: size, TotalPages: totalPages})
+}
+
+const auditExportMaxRows = 50000
+
+// csvSafeCell neutralizes spreadsheet formula injection: a cell starting
+// with = + - @ (or tab/CR before them) is prefixed with a quote so Excel
+// shows it as text. Audit details carry user-influenced titles/names.
+func csvSafeCell(v string) string {
+	if v == "" {
+		return v
+	}
+	switch v[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + v
+	}
+	return v
+}
+
+// handleExportAuditLogs GET /api/admin/audit-logs/export?actor=&action=&from=&to=
+// streams the filtered audit trail as CSV (super-admin only, same gate as
+// the list). The export itself is audited. Over the row cap the request is
+// rejected up front (count first) instead of silently truncating.
+func (a *App) handleExportAuditLogs(w http.ResponseWriter, r *http.Request) {
+	whereSQL, args, err := auditWhere(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var total int
+	if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "AuditLog" WHERE `+whereSQL), args...).Scan(&total); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	if total > auditExportMaxRows {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("符合条件的审计记录共 %d 条，超过单次导出上限 %d 条，请缩小时间范围后重试", total, auditExportMaxRows))
+		return
+	}
+	// Audit before opening the row stream: the INSERT would contend
+	// with the open SELECT on SQLite.
+	a.auditLog(r, auditExportAudit, "audit_log", "", auditDetailf("导出审计日志 %d 条（筛选 actor=%s action=%s from=%s to=%s）",
+		total, r.URL.Query().Get("actor"), r.URL.Query().Get("action"), r.URL.Query().Get("from"), r.URL.Query().Get("to")))
+	rows, err := a.db.sql.Query(a.db.Rebind(
+		`SELECT "Actor","Action","TargetType","TargetId","Detail","Ip","CreatedAt" FROM "AuditLog" WHERE `+whereSQL+
+			` ORDER BY "CreatedAt" DESC, "Id" DESC LIMIT ?`),
+		append(append([]any{}, args...), auditExportMaxRows)...)
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	defer rows.Close()
+	fname := "audit-log-" + time.Now().In(auditCST).Format("20060102-150405") + ".csv"
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+fname+`"`)
+	w.Header().Set("Cache-Control", "no-store")
+	// UTF-8 BOM so Excel renders the Chinese header correctly.
+	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
+	cw := csv.NewWriter(w)
+	_ = cw.Write([]string{"时间", "操作者", "动作", "对象", "详情", "IP"})
+	for rows.Next() {
+		var actor, action, targetType, targetID, detail, ip sql.NullString
+		var createdAt any
+		if err := rows.Scan(&actor, &action, &targetType, &targetID, &detail, &ip, &createdAt); err != nil {
+			break
+		}
+		target := targetType.String
+		if targetID.String != "" {
+			target += " #" + targetID.String
+		}
+		when := ""
+		if t := scanTime(createdAt); !t.IsZero() {
+			when = t.In(auditCST).Format("2006-01-02 15:04:05")
+		}
+		_ = cw.Write([]string{when, csvSafeCell(actor.String), csvSafeCell(action.String),
+			csvSafeCell(target), csvSafeCell(detail.String), csvSafeCell(ip.String)})
+	}
+	cw.Flush()
 }
 
 // handleAuditLogFilters GET /api/admin/audit-logs/filters — distinct

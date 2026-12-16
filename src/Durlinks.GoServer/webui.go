@@ -165,6 +165,8 @@ type webData struct {
 	Cats CategoryOptionsDto
 	// AssetCSS is the content hash of the public stylesheet (?v= cache busting).
 	AssetCSS string
+	// Theme is the public front theme (data-theme on <html>).
+	Theme string
 
 	base url.Values
 }
@@ -359,6 +361,7 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 		PageSize: size, PageSizes: webPageSizes,
 		Filters: filters, Libraries: libs, Cats: cats,
 		AssetCSS: webAssetVersion(),
+		Theme:    a.loadThemes().PublicTheme,
 		Featured: lq.StarredOnly,
 		Hot:      lq.HotOnly || lq.HotWeek,
 		HotMode:  hotModeOf(lq),

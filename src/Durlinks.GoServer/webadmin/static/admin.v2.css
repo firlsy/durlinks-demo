@@ -1290,3 +1290,87 @@ h1, h2, h3 { letter-spacing: -.01em; }
 @media (max-width: 1500px) {
   .console .links-column .publish-bar { flex-wrap: wrap; }
 }
+
+/* ---------- Featured manage dialog + one-line bookmarklet ---------- */
+.feat-manage-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 4px; border-bottom: 1px solid var(--line-soft);
+}
+.feat-manage-main { flex: 1; min-width: 0; }
+.feat-manage-title { font-weight: 600; color: var(--ink-900); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feat-manage-title .star-mark { color: #c2570b; margin-right: 4px; }
+.feat-manage-meta { color: var(--ink-500); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feat-manage-row button { flex: none; }
+.feat-manage-row button.danger { color: #be123c; }
+.bookmarklet-box { padding: 8px 14px; margin-bottom: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task-title { display: flex; align-items: center; gap: 8px; }
+.task-title .bookmarklet-actions { margin-left: auto; display: inline-flex; gap: 8px; align-items: center; }
+.task-title .bookmarklet-actions .bookmarklet-btn {
+  padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; text-decoration: none;
+}
+.theme-swatches { display: flex; gap: 10px; margin: 10px 0; }
+.theme-swatch { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.theme-swatch i { width: 18px; height: 18px; display: block; }
+
+/* ============================================================
+   Themes (data-theme on <html>; cream = brand layer above).
+   Variable swaps only, plus dark-surface fixes for the few
+   hard-coded whites. Admin and public pick independently.
+   ============================================================ */
+html[data-theme="blue"] {
+  --brand: #2563eb; --brand-600: #1d4ed8; --brand-050: #eff4ff; --brand-line: #c9dbff;
+  --brand-navy: #1e3a8a; --brand-peach: #dbeafe; --brand-peach-ink: #1d4ed8;
+  --bg: #f4f7fb; --line: #e6ecf4; --line-soft: #eff3f9;
+}
+html[data-theme="blue"] .console .sidebar nav button.active { background: #dbeafe; }
+html[data-theme="blue"] .bookmarklet-box { background: linear-gradient(120deg, #eff4ff, #ffffff); }
+html[data-theme="mint"] {
+  --brand: #0d9488; --brand-600: #0f766e; --brand-050: #e6f7f2; --brand-line: #99e5d6;
+  --brand-navy: #134e4a; --brand-peach: #ccfbf1; --brand-peach-ink: #0f766e;
+  --bg: #f2faf6; --line: #d9ede4; --line-soft: #e8f5ee;
+}
+html[data-theme="mint"] .console .sidebar nav button.active { background: #ccfbf1; }
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --brand: #2dd4bf; --brand-600: #5eead4; --brand-050: #123332; --brand-line: #1f4d4a;
+  --brand-navy: #0b1220; --brand-peach: #3b2a1a; --brand-peach-ink: #fdba74;
+  --ink-900: #f1f5f9; --ink-800: #e2e8f0; --ink-700: #cbd5e1; --ink-600: #a8b6c8;
+  --ink-500: #8fa1b8; --ink-400: #6b7d94; --ink-300: #475569;
+  --bg: #0f172a; --surface: #16213a; --surface-2: #1a2745;
+  --line: #26355a; --line-soft: #1e2c4d;
+  --violet-050: #2a2145; --teal-050: #123332; --amber-050: #3a2c14;
+  --green-050: #123527; --rose-050: #3d1a26;
+  --shadow: 0 1px 2px rgba(0,0,0,.4), 0 12px 28px -20px rgba(0,0,0,.7);
+}
+html[data-theme="dark"] body { background: var(--bg); color: var(--ink-800); }
+html[data-theme="dark"] .console .sidebar,
+html[data-theme="dark"] .console .panel,
+html[data-theme="dark"] .console .modal,
+html[data-theme="dark"] .console .topbar { background: var(--surface); color: var(--ink-800); }
+html[data-theme="dark"] .console .sidebar nav button.active { background: #123332; color: var(--ink-900); }
+html[data-theme="dark"] .console .nav-count { background: var(--surface-2); color: var(--ink-600); }
+html[data-theme="dark"] .console input, html[data-theme="dark"] .console select,
+html[data-theme="dark"] .console textarea {
+  background: var(--surface-2); color: var(--ink-800); border-color: var(--line);
+}
+html[data-theme="dark"] .console button:not(.primary) {
+  background: var(--surface-2); color: var(--ink-700); border-color: var(--line);
+}
+html[data-theme="dark"] .console .grid thead th { background: var(--surface-2); color: var(--ink-600); }
+html[data-theme="dark"] .console .grid tbody tr:hover td { background: #1c2a4a; }
+html[data-theme="dark"] .console .grid tr.row-dead td { background: #2b2118; }
+html[data-theme="dark"] .console .links-grid .ops-menu { background: var(--surface); }
+html[data-theme="dark"] .console .links-grid thead th.col-edit,
+html[data-theme="dark"] .console .links-grid thead th.col-ops { background: var(--surface-2); }
+html[data-theme="dark"] .console .links-grid tbody tr:hover td.col-edit,
+html[data-theme="dark"] .console .links-grid tbody tr:hover td.col-ops { background: #1c2a4a; }
+html[data-theme="dark"] .bookmarklet-box { background: linear-gradient(120deg, #123332, #2b2118); }
+html[data-theme="dark"] .bookmarklet-box button { background: var(--surface-2); }
+#themePanel label { display: block; margin: 8px 0; font-size: 13px; color: var(--ink-700); }
+#themePanel select { margin-left: 8px; height: 32px; padding: 0 8px; }
+#themePanel b { display: block; margin-top: 14px; color: var(--ink-900); }
+html[data-theme="dark"] .console .panel-title button:not(.primary),
+html[data-theme="dark"] .console .feat-manage-row button:not(.primary) {
+  background: var(--surface-2); color: var(--ink-700); border-color: var(--line);
+}
+html[data-theme="dark"] .console .grid .url-cell { background: transparent; }

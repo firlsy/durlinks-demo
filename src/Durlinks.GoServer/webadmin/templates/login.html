@@ -130,6 +130,16 @@
     .login-body { grid-template-columns: 1fr; }
     .login-brand { display: none; }
   }
+
+  /* Themes: follow admin theme (data-theme stamped server-side) */
+  html[data-theme="blue"] { --brand:#2563eb; --brand-600:#1d4ed8; --brand-050:#eff4ff; --brand-line:#c9dbff; }
+  html[data-theme="mint"] { --brand:#0d9488; --brand-600:#0f766e; --brand-050:#e6f7f2; --brand-line:#99e5d6; }
+  html[data-theme="dark"] { color-scheme: dark;
+    --ink-900:#f1f5f9; --ink-700:#cbd5e1; --ink-600:#a8b6c8; --ink-500:#8fa1b8; --ink-400:#6b7d94; --ink-300:#475569;
+    --line:#26355a; --brand:#2dd4bf; --brand-600:#5eead4; --brand-050:#123332; --brand-line:#1f4d4a; }
+  html[data-theme="dark"] body { background:#0f172a; color:var(--ink-900); }
+  html[data-theme="dark"] .card, html[data-theme="dark"] .login-card, html[data-theme="dark"] .panel { background:#16213a; }
+  html[data-theme="dark"] input, html[data-theme="dark"] select { background:#1a2745; color:var(--ink-900); border-color:var(--line); }
 </style>
 </head>
 <body>

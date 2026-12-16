@@ -98,6 +98,7 @@ var navTitles = map[string]string{
 	"users":       "用户管理",
 	"llm":         "LLM 设置",
 	"account":     "系统设置",
+	"audit":       "审计日志",
 }
 
 var adminPageSizes = []int{20, 50, 100, 200, 500, 1000}
@@ -226,6 +227,8 @@ type adminData struct {
 	// Cache-busting versions for the embedded assets (content hashes)
 	AssetCSS string
 	AssetJS  string
+	// Theme is the admin console theme (data-theme on <html>).
+	Theme    string
 	FoldNext string
 	PageNums []int
 	Users    []UserDto
@@ -373,7 +376,7 @@ func (a *App) handleAdminLoginPage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(data)
+	_, _ = w.Write(stampTheme(data, a.loadThemes().AdminTheme))
 }
 
 // handleMfaPage GET /mfa — second login step: enter the 6-digit code from the
@@ -393,7 +396,7 @@ func (a *App) handleMfaPage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(data)
+	_, _ = w.Write(stampTheme(data, a.loadThemes().AdminTheme))
 }
 
 // queryParamAlias reads a query parameter by its canonical name, falling back
@@ -417,6 +420,12 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 	qs := r.URL.Query()
 	view := strings.ToLower(strings.TrimSpace(qs.Get("view")))
 	if _, ok := navTitles[view]; !ok {
+		view = "dashboard"
+	}
+	// Audit log is super-admin only (same gate as its API): an ordinary
+	// admin hand-typing ?view=audit lands on the dashboard, not a panel
+	// whose data calls would all 403.
+	if view == "audit" && claims.Role != "SuperAdmin" {
 		view = "dashboard"
 	}
 
@@ -908,6 +917,7 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	data.Theme = a.effectiveAdminTheme(user.ID)
 	data.IsSuperAdmin = claims.Role == "SuperAdmin"
 	data.MyMfa = user.MfaEnabled
 	if !user.CreatedAt.IsZero() {

@@ -1402,3 +1402,43 @@ body {
 }
 .url-chip { border-color: #d8e9e2; background: #f4faf7; border-radius: 8px; }
 .url-chip:hover { border-color: var(--brand-mint-line); background: var(--brand-mint); }
+
+/* Themes (data-theme; cream = brand layer above). Variable swaps only. */
+html[data-theme="blue"] {
+    --brand-teal: #2563eb; --brand-teal-dark: #1d4ed8; --brand-navy: #1e3a8a;
+    --brand-mint: #eff4ff; --brand-mint-line: #c9dbff;
+    --brand-peach: #dbeafe; --brand-peach-ink: #1d4ed8;
+    --cream: #f4f7fb; --link: #2563eb; --line: #e6ecf4; --line-soft: #eff3f9;
+    --badge-bg: #eef2f9; --badge-fg: #475467;
+}
+html[data-theme="blue"] body { background: var(--cream); }
+html[data-theme="blue"] .top { background: rgba(244, 247, 251, .9); }
+html[data-theme="mint"] {
+    --brand-teal: #0d9488; --brand-teal-dark: #0f766e; --brand-navy: #134e4a;
+    --brand-mint: #e6f7f2; --brand-mint-line: #99e5d6;
+    --brand-peach: #ccfbf1; --brand-peach-ink: #0f766e;
+    --cream: #f2faf6; --link: #0d9488; --line: #d9ede4; --line-soft: #e8f5ee;
+    --badge-bg: #e6f7f2; --badge-fg: #115e59;
+}
+html[data-theme="mint"] body { background: var(--cream); }
+html[data-theme="mint"] .top { background: rgba(242, 250, 246, .9); }
+html[data-theme="dark"] {
+    color-scheme: dark;
+    --brand-teal: #2dd4bf; --brand-teal-dark: #5eead4; --brand-navy: #e2e8f0;
+    --brand-mint: #123332; --brand-mint-line: #1f4d4a;
+    --brand-peach: #3b2a1a; --brand-peach-ink: #fdba74;
+    --cream: #0f172a; --ink: #e2e8f0; --ink-2: #cbd5e1; --body: #a8b6c8;
+    --muted: #8fa1b8; --faint: #6b7d94; --link: #5eead4;
+    --line: #26355a; --line-soft: #1e2c4d; --fill: #16213a;
+    --badge-bg: #1a2745; --badge-fg: #a8b6c8;
+    --shadow-card: 0 1px 2px rgba(0,0,0,.4), 0 10px 24px -18px rgba(0,0,0,.7);
+}
+html[data-theme="dark"] body { background: var(--cream); color: var(--ink); }
+html[data-theme="dark"] .top { background: rgba(15, 23, 42, .9); }
+html[data-theme="dark"] .dl, html[data-theme="dark"] .side-card,
+html[data-theme="dark"] .modal, html[data-theme="dark"] .sheet { background: #16213a; color: var(--ink); }
+html[data-theme="dark"] input, html[data-theme="dark"] select, html[data-theme="dark"] textarea {
+    background: #1a2745; color: var(--ink); border-color: var(--line);
+}
+html[data-theme="dark"] .url-chip { background: #123332; border-color: #1f4d4a; }
+html[data-theme="dark"] .lib.on .lib-num { background: #16213a; }
