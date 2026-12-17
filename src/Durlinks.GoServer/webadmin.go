@@ -490,6 +490,15 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		data.FeaturedCount = n
 	}
 
+	// The shared link edit dialog (新建/编辑/编辑投稿链接, draft rows) is
+	// rendered on every view and its group/platform/tag/type pickers read
+	// the Cats datalists. Load them once for all views: per-view loading
+	// kept missing views (featured review P1-2, then submissions showed
+	// 「暂无可选项」 in the review edit dialog).
+	if cats, err := a.categoryOptions(); err == nil {
+		data.Cats = cats
+	}
+
 	switch view {
 	case "account":
 		switch qs.Get("stab") {
@@ -520,9 +529,6 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 			data.DefaultLibID = *id
 		} else if len(data.Libs) > 0 {
 			data.DefaultLibID = data.Libs[0].ID
-		}
-		if cats, err := a.categoryOptions(); err == nil {
-			data.Cats = cats
 		}
 		if err := a.db.sql.QueryRow(`SELECT COUNT(*) FROM "ImportTasks" t WHERE ` + a.db.siteVisibleTaskCond("t")).Scan(&data.TaskCount); err != nil {
 			writeInternalErr(w, err)
@@ -581,8 +587,8 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		} else {
 			data.CatFoldNext = "1"
 		}
-		if cats, err := a.categoryOptions(); err == nil {
-			data.Cats = cats
+		{
+			cats := data.Cats
 			switch kind {
 			case "platform":
 				data.CatValues = cats.Platforms
@@ -879,10 +885,6 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 			data.PageNums = append(data.PageNums, p)
 		}
 
-		if cats, err := a.categoryOptions(); err == nil {
-			data.Cats = cats
-		}
-
 		// Edit: with ?edit=<id>, expand the form above the list
 		if editID := queryInt(r, "edit", 0); editID > 0 {
 			for i := range items {
@@ -912,7 +914,7 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		// Featured channel: starred links across all libraries. The admin
 		// view lists them all — hidden and pending rows included, so the
 		// row state column shows why a starred link is not on the public
-		// featured tab. No library sidebar, no library filter, no Cats.
+		// featured tab. No library sidebar, no library filter.
 		lq := LinkQuery{StarredOnly: true, Q: data.Q, Page: page, PageSize: size}
 		items, total, page, size, err := a.db.queryLinksClamped(lq, false, adminMaxPageSize)
 		if err != nil {
@@ -932,12 +934,6 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		data.PageNums = make([]int, 0, data.MaxPage)
 		for p := 1; p <= data.MaxPage; p++ {
 			data.PageNums = append(data.PageNums, p)
-		}
-		// The edit dialog is shared site-wide and its group/platform/tag/
-		// type datalists are filled from Cats: without this, the four
-		// selectors on a featured row offer nothing to pick (review P1-2).
-		if cats, err := a.categoryOptions(); err == nil {
-			data.Cats = cats
 		}
 	}
 

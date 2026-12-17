@@ -459,6 +459,18 @@ func (a *App) reportBrowserCheckResults(id int, claimedBy string, items []browse
 	if t.Source != checkTaskSourceBrowser {
 		return nil, errBrowserNotBrowserSource
 	}
+	if t.Status == checkTaskDone {
+		// Duplicate resend of the final batch (its response was lost, or a
+		// concurrent duplicate landed after the first copy finished the
+		// task): the verdicts are already recorded exactly once, so answer
+		// idempotently instead of erroring. ClaimedBy was cleared on
+		// finish, so there is no claim left to match; nothing is written.
+		// Other terminal states (stopped/cancelled/failed) and paused
+		// still reject below.
+		return &browserReportResponse{
+			Task: a.checkTaskDto(t, false), Accepted: 0, Skipped: len(items), Done: true,
+		}, nil
+	}
 	if t.Status != checkTaskRunning {
 		return nil, errBrowserNotRunning
 	}

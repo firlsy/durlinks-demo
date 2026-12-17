@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -214,11 +215,19 @@ func TestBrowserReportResults(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Re-reporting the same ids after completion is a state error, not a
+	// Re-reporting the same ids after completion is an idempotent no-op
+	// (the final batch's response may have been lost and retried), never a
 	// double count; within a running task unknown ids are skipped.
 	rec := callBrowserCheck(t, a, "results", dto.ID, `{"claimedBy":"tab-A","results":[{"linkId":`+itoa(okID)+`,"result":"ok","latencyMs":1}]}`)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("已完成任务再上报 status=%d, want 400", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("已完成任务再上报 status=%d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	var again browserReportResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &again); err != nil {
+		t.Fatal(err)
+	}
+	if again.Accepted != 0 || again.Skipped != 1 || !again.Done || again.Task.Done != 4 {
+		t.Fatalf("完成后重发 = %+v, want accepted=0 skipped=1 done=true task.done=4", again)
 	}
 
 	// The admin check list carries the source mark; the public list must not.
@@ -885,6 +894,20 @@ func TestBrowserDuplicateReportStreakOnce(t *testing.T) {
 	task, _ := a.loadCheckTask(dto.ID)
 	if task.Status != checkTaskDone || task.Done != 1 || task.Failed != 1 {
 		t.Fatalf("任务 = %+v, want done done=1 failed=1", task)
+	}
+	// Deterministic version of the race above: a resend of the final batch
+	// after the task already finished is an idempotent no-op, not an error,
+	// and moves no counters.
+	again, err := a.reportBrowserCheckResults(dto.ID, "tab-A", items)
+	if err != nil {
+		t.Fatalf("任务完成后重发最后一批出错：%v", err)
+	}
+	if again.Accepted != 0 || again.Skipped != 1 || !again.Done {
+		t.Fatalf("完成后重发 = %+v, want accepted=0 skipped=1 done=true", again)
+	}
+	task, _ = a.loadCheckTask(dto.ID)
+	if task.Done != 1 || task.Failed != 1 {
+		t.Fatalf("完成后重发动了计数：%+v", task)
 	}
 }
 
