@@ -61,6 +61,7 @@ const (
 	auditLinkManualOkClr    = "link.manual_ok_clear"
 	auditLinkFeaturedOrd    = "link.featured_order"
 	auditLinkDedupe         = "link.dedupe"
+	auditLinkUndo           = "link.undo"
 	auditLinkContentConfirm = "link.content_confirm"
 
 	auditCategoryCreate    = "category.create"

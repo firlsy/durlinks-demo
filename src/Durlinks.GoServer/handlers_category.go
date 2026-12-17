@@ -396,6 +396,11 @@ func (a *App) handleRenameCategory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "项目不存在")
 		return
 	}
+	var undoRows []undoRow
+	undoOK := false
+	if kind == "group" {
+		undoRows, undoOK = a.snapshotGroupRenameRows(tx, oldName)
+	}
 	// A fold-equal entry that is not a variant of the renamed item is a
 	// different item: merge first. Variants of the item itself are
 	// retired below, including one already carrying the exact target
@@ -466,7 +471,11 @@ func (a *App) handleRenameCategory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.auditLog(r, auditCategoryRename, "category:"+kind, newName, "分类重命名 "+oldName+" → "+newName)
-	writeOK(w, map[string]string{"name": newName})
+	var undo any
+	if undoOK && len(undoRows) > 0 {
+		undo = a.issueUndoEntry(r, &undoEntry{label: "已改分组「" + oldName + "」→「" + newName + "」" + itoa(len(undoRows)) + " 条", rows: undoRows, groupRenameOld: oldName, groupRenameNew: newName})
+	}
+	writeOK(w, map[string]any{"name": newName, "undo": undo})
 }
 
 // lockCategoryDeleteTx is the deletion entry to the global category

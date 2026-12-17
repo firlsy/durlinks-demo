@@ -1462,3 +1462,14 @@ html[data-theme="dark"] .console .notify-digest-row > button { background:var(--
 .console .brand-icon-row { display:flex; align-items:center; gap:14px; margin:6px 0 2px; }
 .console .brand-icon-preview { width:48px; height:48px; object-fit:contain; border:1px solid var(--line, #e5e0d0); border-radius:10px; background:var(--surface, #fff); padding:4px; box-sizing:border-box; }
 .console .brand-icon-row input[type=file] { display:block; margin-bottom:6px; max-width:260px; }
+
+/* Operation undo bar: bottom-centre pill with countdown + 撤销. */
+.undo-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 22px; z-index: 9999;
+  display: flex; align-items: center; gap: 12px; padding: 10px 14px 10px 18px; border-radius: 999px;
+  background: #102542; color: #fdf8ec; box-shadow: 0 10px 30px rgba(16,37,66,.35); font-size: 14px; }
+.undo-bar[hidden] { display: none; }
+.undo-bar .undo-btn { background: #0e7c86; color: #fff; border: 0; border-radius: 999px;
+  padding: 5px 16px; font-size: 14px; cursor: pointer; }
+.undo-bar .undo-btn:hover { background: #0a5f68; }
+.undo-bar .undo-btn:disabled { opacity: .6; cursor: default; }
+.undo-bar .undo-close { background: transparent; color: #fdf8ec; border: 0; font-size: 16px; cursor: pointer; padding: 2px 4px; }

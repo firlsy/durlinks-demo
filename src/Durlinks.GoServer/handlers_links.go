@@ -69,6 +69,7 @@ func (a *App) handleSetHidden(w http.ResponseWriter, r *http.Request) {
 	// Unhiding also resets the failure streak: the admin looked at this
 	// link and chose to show it again, so it gets a fresh chance instead
 	// of being re-hidden by the very next failed probe (its streak was 3).
+	undoRows := a.snapshotUndoRows(a.db.sql, []int{id}, "")
 	hideSQL := `UPDATE "Links" SET ` + manualHiddenSetSQL(dto.Hidden) + ` WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False() + ` AND ` + a.db.siteVisibleLinkCond(`"Links"`)
 	res, err := a.db.sql.Exec(a.db.Rebind(hideSQL), a.db.BoolValue(dto.Hidden), id)
 	if err != nil {
@@ -80,7 +81,11 @@ func (a *App) handleSetHidden(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.auditLog(r, auditLinkHide, "link", auditID(id), auditDetailf("链接隐藏=%v", dto.Hidden))
-	writeOK(w, map[string]any{"id": id, "isHidden": dto.Hidden})
+	verb := "已隐藏"
+	if !dto.Hidden {
+		verb = "已显示"
+	}
+	writeOK(w, map[string]any{"id": id, "isHidden": dto.Hidden, "undo": a.issueUndo(r, verb+" 1 条", undoRows, false)})
 }
 
 // nextStarredSortTx picks the StarredSort for a newly starred link
@@ -197,6 +202,10 @@ func (a *App) handleSetStarred(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wasStarred := scanBool(curStarred)
+	var undoRows []undoRow
+	if wasStarred != *dto.Starred {
+		undoRows = a.snapshotUndoRows(tx, []int{id}, "")
+	}
 	// The write only lands if the star state is still the snapshot's.
 	pinned := ` WHERE "Id" = ? AND "IsStarred" = ? AND "IsDeleted" = ` + a.db.False() + ` AND ` + a.db.siteVisibleLinkCond(`"Links"`)
 	newSort := curSort
@@ -230,7 +239,11 @@ func (a *App) handleSetStarred(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.auditLog(r, auditLinkStar, "link", auditID(id), auditDetailf("链接精选=%v", scanBool(stored)))
-	writeOK(w, map[string]any{"id": id, "isStarred": scanBool(stored), "starredSort": storedSort})
+	verb := "已加入精选"
+	if !scanBool(stored) {
+		verb = "已取消精选"
+	}
+	writeOK(w, map[string]any{"id": id, "isStarred": scanBool(stored), "starredSort": storedSort, "undo": a.issueUndo(r, verb+" 1 条", undoRows, false)})
 }
 
 // handleBatchStarred POST /api/admin/links/batch/star — batch star /
@@ -269,6 +282,11 @@ func (a *App) handleBatchStarred(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "一次最多操作 1000 条链接")
 		return
 	}
+	opposite := a.db.True()
+	if *dto.Starred {
+		opposite = a.db.False()
+	}
+	undoRows := a.snapshotUndoRows(a.db.sql, ids, `"IsDeleted" = `+a.db.False()+` AND "IsStarred" = `+opposite+` AND `+a.db.siteVisibleLinkCond(`"Links"`))
 	tx, err := a.db.sql.Begin()
 	if err != nil {
 		writeInternalErr(w, err)
@@ -386,7 +404,15 @@ func (a *App) handleBatchStarred(w http.ResponseWriter, r *http.Request) {
 		verb = "批量取消精选"
 	}
 	a.auditLog(r, auditLinkStar, "link", "", auditDetailf("%s %d 条（已是该状态 %d 条）；%s", verb, affected, unchanged, auditIDListDetail(ids)))
-	writeOK(w, map[string]any{"affected": affected, "unchanged": unchanged, "starred": *dto.Starred, "skippedSiteHidden": skippedSiteHidden})
+	var undo any
+	if affected > 0 {
+		verb := "已加入精选"
+		if !*dto.Starred {
+			verb = "已取消精选"
+		}
+		undo = a.issueUndo(r, verb+" "+itoa(affected)+" 条", undoRows, false)
+	}
+	writeOK(w, map[string]any{"affected": affected, "unchanged": unchanged, "starred": *dto.Starred, "skippedSiteHidden": skippedSiteHidden, "undo": undo})
 }
 
 // handleFeaturedOrder POST /api/admin/links/featured/order — persist a
@@ -558,6 +584,7 @@ func (a *App) handleSoftDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	var delTitle string
 	_ = a.db.sql.QueryRow(a.db.Rebind(`SELECT "Title" FROM "Links" WHERE "Id" = ?`), id).Scan(&delTitle)
+	undoRows := a.snapshotUndoRows(a.db.sql, []int{id}, `"IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond(`"Links"`))
 	n, err := a.softDeleteLinks([]int{id})
 	if err != nil {
 		writeInternalErr(w, err)
@@ -568,7 +595,7 @@ func (a *App) handleSoftDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.auditLog(r, auditLinkDelete, "link", auditID(id), "删除链接 "+delTitle)
-	writeOK(w, map[string]any{"id": id, "isDeleted": true})
+	writeOK(w, map[string]any{"id": id, "isDeleted": true, "undo": a.issueUndo(r, "已删除 1 条", undoRows, true)})
 }
 
 func (a *App) handleBatchHidden(w http.ResponseWriter, r *http.Request) {
@@ -583,6 +610,7 @@ func (a *App) handleBatchHidden(w http.ResponseWriter, r *http.Request) {
 	// M2 (global logic 2026-12-10): pending submissions are skipped, not
 	// flipped — unhiding one would publish unreviewed content. The skipped
 	// count is reported so the admin knows why affected < selected.
+	undoRows := a.snapshotUndoRows(a.db.sql, dto.IDs, `"IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND `+a.db.siteVisibleLinkCond(`"Links"`))
 	batchHideSQL := `UPDATE "Links" SET ` + manualHiddenSetSQL(dto.Hidden) + ` WHERE "IsDeleted" = ` + a.db.False() + ` AND "SubmissionState" <> 1 AND ` + a.db.siteVisibleLinkCond(`"Links"`) + ` AND "Id" IN (%s)`
 	affected, err := a.execOnIDs(dto.IDs, batchHideSQL, a.db.BoolValue(dto.Hidden))
 	if err != nil {
@@ -605,7 +633,15 @@ func (a *App) handleBatchHidden(w http.ResponseWriter, r *http.Request) {
 		_ = a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND NOT `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (`+placeholders(len(dto.IDs))+`)`), intsToArgs(dto.IDs)...).Scan(&skippedSiteHidden)
 	}
 	a.auditLog(r, auditLinkBatchEdit, "link", "", auditDetailf("批量设置隐藏=%v，影响 %d 条；%s", dto.Hidden, affected, auditIDListDetail(dto.IDs)))
-	writeOK(w, map[string]any{"affected": affected, "hidden": dto.Hidden, "skippedPending": skippedPending, "skippedSiteHidden": skippedSiteHidden})
+	var undo any
+	if affected > 0 {
+		verb := "已隐藏"
+		if !dto.Hidden {
+			verb = "已显示"
+		}
+		undo = a.issueUndo(r, verb+" "+itoa(affected)+" 条", undoRows, false)
+	}
+	writeOK(w, map[string]any{"affected": affected, "hidden": dto.Hidden, "skippedPending": skippedPending, "skippedSiteHidden": skippedSiteHidden, "undo": undo})
 }
 
 func (a *App) handleBatchDelete(w http.ResponseWriter, r *http.Request) {
@@ -614,6 +650,7 @@ func (a *App) handleBatchDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	undoRows := a.snapshotUndoRows(a.db.sql, dto.IDs, `"IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond(`"Links"`))
 	affected, err := a.softDeleteLinks(dto.IDs)
 	if err != nil {
 		if errors.Is(err, errBatchTooLarge) {
@@ -628,7 +665,11 @@ func (a *App) handleBatchDelete(w http.ResponseWriter, r *http.Request) {
 		_ = a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" WHERE "IsDeleted" = `+a.db.False()+` AND NOT `+a.db.siteVisibleLinkCond(`"Links"`)+` AND "Id" IN (`+placeholders(len(dto.IDs))+`)`), intsToArgs(dto.IDs)...).Scan(&skippedSiteHidden)
 	}
 	a.auditLog(r, auditLinkBatchDelete, "link", "", auditDetailf("批量删除链接 %d 条；%s", affected, auditIDListDetail(dto.IDs)))
-	writeOK(w, map[string]any{"affected": affected, "deleted": true, "skippedSiteHidden": skippedSiteHidden})
+	var undo any
+	if affected > 0 {
+		undo = a.issueUndo(r, "已删除 "+itoa(affected)+" 条", undoRows, true)
+	}
+	writeOK(w, map[string]any{"affected": affected, "deleted": true, "skippedSiteHidden": skippedSiteHidden, "undo": undo})
 }
 
 // linkTextCaps is the single "field × cap" table for free-text link fields
@@ -1651,6 +1692,7 @@ func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
 	// P3-3 (global review 2026-12-10): only rows NOT already in the target
 	// library are re-sorted — moving a mixed selection used to shuffle the
 	// order of rows that were already there.
+	undoRows := a.snapshotUndoRows(tx, moveIDs, "")
 	next := a.maxSortOrder(tx, target)
 	for _, id := range moveIDs {
 		next++
@@ -1664,7 +1706,7 @@ func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.auditLog(r, auditLinkMove, "library", auditID(target), auditDetailf("移动 %d 条链接到发布库 %d；%s", len(moveIDs), target, auditIDListDetail(moveIDs)))
-	writeOK(w, map[string]any{"moved": len(moveIDs), "skippedPending": skippedPending, "skippedSiteHidden": skippedSiteHidden})
+	writeOK(w, map[string]any{"moved": len(moveIDs), "skippedPending": skippedPending, "skippedSiteHidden": skippedSiteHidden, "undo": a.issueUndo(r, "已移动 "+itoa(len(moveIDs))+" 条", undoRows, false)})
 }
 
 // handleCopyLinks POST /api/admin/links/copy (deep-copies URL / sub-links / tags)
@@ -1754,6 +1796,7 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 	}
 
 	next := a.maxSortOrder(tx, target)
+	var undoRows []undoRow
 	for _, src := range srcs {
 		next++
 		cp := *src
@@ -1765,6 +1808,7 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Deep-copy URL / sub-links / tags
+		undoRows = append(undoRows, undoRow{ID: newID, DeleteCopy: true})
 		if err := copyChildren(tx, src.ID, newID, a); err != nil {
 			writeInternalErr(w, err)
 			return
@@ -1779,7 +1823,7 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 		srcIDs = append(srcIDs, src.ID)
 	}
 	a.auditLog(r, auditLinkCopy, "library", auditID(target), auditDetailf("复制 %d 条链接到发布库 %d；%s", len(srcs), target, auditIDListDetail(srcIDs)))
-	writeOK(w, map[string]any{"copied": len(srcs), "skippedPending": skippedPending, "skippedSiteHidden": skippedSiteHidden})
+	writeOK(w, map[string]any{"copied": len(srcs), "skippedPending": skippedPending, "skippedSiteHidden": skippedSiteHidden, "undo": a.issueUndo(r, "已复制 "+itoa(len(srcs))+" 条", undoRows, false)})
 }
 
 // handleImportLinks POST /api/admin/import/links?libraryId=

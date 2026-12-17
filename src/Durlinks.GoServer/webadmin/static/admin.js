@@ -399,6 +399,75 @@
   });
   refreshSel();
 
+
+  // ---------- Operation undo bar (30s, server token) ----------
+  // Batch ops reload the list, so the token is stashed in
+  // sessionStorage with its expiry and the bar reappears after the
+  // reload with the remaining countdown.
+  var undoTimer = null;
+  function clearUndoStash() { try { sessionStorage.removeItem('durlinks_undo'); } catch (e) {} }
+  window.showUndo = function (undo) {
+    if (!undo || !undo.token) return;
+    var expiresAt = Date.now() + (undo.expiresIn || 30) * 1000;
+    try { sessionStorage.setItem('durlinks_undo', JSON.stringify({ token: undo.token, label: undo.label || '已操作', expiresAt: expiresAt })); } catch (e) {}
+    renderUndoBar(undo.token, undo.label || '已操作', expiresAt);
+  };
+  function renderUndoBar(token, label, expiresAt) {
+    var bar = document.getElementById('undoBar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'undoBar';
+      bar.className = 'undo-bar';
+      document.body.appendChild(bar);
+    }
+    bar.innerHTML = '';
+    var text = document.createElement('span');
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'undo-btn';
+    btn.textContent = '撤销';
+    var close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'undo-close';
+    close.textContent = '×';
+    close.title = '关闭';
+    bar.appendChild(text);
+    bar.appendChild(btn);
+    bar.appendChild(close);
+    bar.hidden = false;
+    clearInterval(undoTimer);
+    var tick = function () {
+      var left = Math.ceil((expiresAt - Date.now()) / 1000);
+      if (left <= 0) { bar.hidden = true; clearInterval(undoTimer); clearUndoStash(); return; }
+      text.textContent = label + '（' + left + ' 秒内可撤销）';
+    };
+    tick();
+    undoTimer = setInterval(tick, 500);
+    close.onclick = function () { bar.hidden = true; clearInterval(undoTimer); clearUndoStash(); };
+    btn.onclick = function () {
+      btn.disabled = true;
+      api('/api/admin/links/undo', 'POST', { token: token }).then(function (r) {
+        clearUndoStash();
+        bar.hidden = true;
+        clearInterval(undoTimer);
+        if (r.ok) {
+          var msg = '已撤销，恢复 ' + (r.data.restored || 0) + ' 条';
+          if (r.data.skipped) msg += '（' + r.data.skipped + ' 条已被改动，跳过）';
+          reloadSoon(msg);
+        } else flash(r.data.message || '撤销失败', true);
+      }).catch(function () { btn.disabled = false; flash('撤销失败', true); });
+    };
+  }
+  (function restoreUndoBar() {
+    try {
+      var raw = sessionStorage.getItem('durlinks_undo');
+      if (!raw) return;
+      var u = JSON.parse(raw);
+      if (u && u.token && u.expiresAt > Date.now()) renderUndoBar(u.token, u.label, u.expiresAt);
+      else clearUndoStash();
+    } catch (e) {}
+  })();
+
   function needSel() {
     var ids = selectedIds();
     if (!ids.length) { flash('请先勾选链接', true); return null; }
@@ -421,7 +490,7 @@
         if (skipped) extra += '（其中 ' + skipped + ' 条待审核，未操作）';
         if (skippedHidden) extra += '（其中 ' + skippedHidden + ' 条在全站隐藏库，未操作）';
         if (missing > 0) extra += '（其余 ' + missing + ' 条不存在或已删除）';
-        reloadSoon('已' + (hide ? '隐藏' : '显示') + ' ' + n + ' 条' + extra);
+        showUndo(r.data.undo); reloadSoon('已' + (hide ? '隐藏' : '显示') + ' ' + n + ' 条' + extra);
       } else flash(r.data.message || '操作失败', true);
     });
   };
@@ -474,7 +543,7 @@
       api('/api/admin/links/batch', 'DELETE', { ids: ids }).then(function (r) {
         if (r.ok) {
           var n = (r.data.affected == null ? ids.length : r.data.affected);
-          var sh = r.data.skippedSiteHidden || 0; reloadSoon('已删除 ' + n + ' 条' + (sh ? '（其中 ' + sh + ' 条在全站隐藏库，未操作）' : '') + (n + sh < ids.length ? '（其余 ' + (ids.length - n - sh) + ' 条不存在或已删除）' : ''));
+          var sh = r.data.skippedSiteHidden || 0; showUndo(r.data.undo); reloadSoon('已删除 ' + n + ' 条' + (sh ? '（其中 ' + sh + ' 条在全站隐藏库，未操作）' : '') + (n + sh < ids.length ? '（其余 ' + (ids.length - n - sh) + ' 条不存在或已删除）' : ''));
         } else flash(r.data.message || '删除失败', true);
       });
     });
@@ -494,7 +563,7 @@
         if (sh) extra += '（其中 ' + sh + ' 条在全站隐藏库，未操作）';
         var missing = ids.length - n - unchanged - sh;
         if (missing > 0) extra += '（其余 ' + missing + ' 条不存在或已删除）';
-        reloadSoon('已' + (star ? '加入精选 ' : '取消精选 ') + n + ' 条' + extra);
+        showUndo(r.data.undo); reloadSoon('已' + (star ? '加入精选 ' : '取消精选 ') + n + ' 条' + extra);
       } else flash(r.data.message || '操作失败', true);
     });
   };
@@ -511,7 +580,7 @@
     transferBusy = true;
     api('/api/admin/links/' + (isCopy ? 'copy' : 'move'), 'POST', { ids: ids, targetLibraryId: target })
       .then(function (r) {
-        if (r.ok) { var sh2 = r.data.skippedSiteHidden || 0; var sp2 = r.data.skippedPending || 0; reloadSoon('已' + (isCopy ? '复制' : '移动') + ' ' + (r.data.affected || r.data.copied || r.data.moved || 0) + ' 条' + (sp2 ? '（其中 ' + sp2 + ' 条待审核，未操作）' : '') + (sh2 ? '（其中 ' + sh2 + ' 条在全站隐藏库，未操作）' : '')); }
+        if (r.ok) { var sh2 = r.data.skippedSiteHidden || 0; var sp2 = r.data.skippedPending || 0; showUndo(r.data.undo); reloadSoon('已' + (isCopy ? '复制' : '移动') + ' ' + (r.data.affected || r.data.copied || r.data.moved || 0) + ' 条' + (sp2 ? '（其中 ' + sp2 + ' 条待审核，未操作）' : '') + (sh2 ? '（其中 ' + sh2 + ' 条在全站隐藏库，未操作）' : '')); }
         else { transferBusy = false; flash(r.data.message || '操作失败', true); }
       });
   };
@@ -584,7 +653,7 @@
 
   window.setHidden = function (id, hide) {
     api('/api/admin/links/' + id + '/hidden', 'PATCH', { hidden: hide }).then(function (r) {
-      if (r.ok) location.reload(); else flash(r.data.message || '操作失败', true);
+      if (r.ok) { showUndo(r.data.undo); reloadSoon(hide ? '已隐藏' : '已显示'); } else flash(r.data.message || '操作失败', true);
     });
   };
 
@@ -619,7 +688,7 @@
             titleEl.insertBefore(mark, titleEl.firstChild);
           } else if (!nowStarred && mark) mark.remove();
         }
-        flash(nowStarred ? '已加入精选' : '已取消精选');
+        showUndo(r.data.undo); flash(nowStarred ? '已加入精选' : '已取消精选');
         // On the featured view, an unstar drops the row from this list at
         // once: the view only lists starred links, so the row no longer
         // belongs here. Keep the count badge and the pager total in sync;
@@ -910,7 +979,7 @@
   window.delOne = function (id) {
     ask('删除链接', '确定删除这条链接？软删除后界面不再展示。', 'delete', '', function () {
       api('/api/admin/links/' + id, 'DELETE').then(function (r) {
-        if (r.ok) reloadSoon('已删除'); else flash(r.data.message || '删除失败', true);
+        if (r.ok) { showUndo(r.data.undo); reloadSoon('已删除'); } else flash(r.data.message || '删除失败', true);
       });
     });
   };
@@ -4874,7 +4943,7 @@
     if (!to) { show('catManageMsg', '请输入新名称'); return; }
     if (to === from) { show('catManageMsg', '新名称与原名称相同'); return; }
     api('/api/admin/categories/' + catManageKind(), 'PUT', { oldName: from, newName: to }).then(function (r) {
-      if (r.ok) { closeModal('catManageModal'); reloadSoon('已重命名'); }
+      if (r.ok) { showUndo(r.data.undo); closeModal('catManageModal'); reloadSoon('已重命名'); }
       else show('catManageMsg', r.data.message || '重命名失败');
     });
   };

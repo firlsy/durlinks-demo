@@ -55,6 +55,8 @@ type App struct {
 	// mfaChallenges holds in-flight second-step login challenges: opaque,
 	// single-use, 5-minute tokens issued after the password step passed.
 	// They are not JWTs and can never be used as session credentials.
+	undoMu        sync.Mutex
+	undoStore     *undoStore
 	mfaMu         sync.Mutex
 	mfaChallenges map[string]*mfaChallenge
 	// mfaGen is the per-account challenge generation: every issue bumps it,
@@ -568,6 +570,7 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/admin/links/move", a.handleMoveLinks)
 	mux.HandleFunc("POST /api/admin/links/copy", a.handleCopyLinks)
 	mux.HandleFunc("POST /api/admin/links/dedupe", a.handleDedupe)
+	mux.HandleFunc("POST /api/admin/links/undo", a.handleUndo)
 
 	// Site icons (favicon) shown before every link title: resolved in the background
 	// when a link is saved, and back-filled for existing rows on demand.
