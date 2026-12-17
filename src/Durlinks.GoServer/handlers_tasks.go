@@ -871,6 +871,7 @@ func (a *App) handleUpdateImportTask(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		LibraryID *int        `json:"libraryId"`
 		Items     *[]TaskItem `json:"items"`
+		DryRun    bool        `json:"dryRun"`
 	}
 	if err := decodeJSON(r, &req, 8<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -1109,6 +1110,7 @@ func (a *App) handleImportImportTask(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		LibraryID *int        `json:"libraryId"`
 		Items     *[]TaskItem `json:"items"`
+		DryRun    bool        `json:"dryRun"`
 	}
 	if err := decodeJSON(r, &req, 16<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -1138,6 +1140,26 @@ func (a *App) handleImportImportTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		items = *req.Items
+	}
+	if req.DryRun {
+		// 预演： plan the rows against the target library without
+		// claiming the task or writing links; status stays ready.
+		var parsed []*parsedLink
+		for _, it := range normalizeTaskItems(items) {
+			if pl := parsedLinkFromTaskItem(it); pl != nil {
+				parsed = append(parsed, pl)
+			}
+		}
+		if len(parsed) == 0 {
+			writeErr(w, http.StatusBadRequest, "没有可导入的链接")
+			return
+		}
+		report := a.planParsedLinksReport(parsed, libID, ImportAI)
+		msg := fmt.Sprintf("预演：将新增 %d 条，重复跳过 %d 条，将更新/替换 %d 条，疑似变体 %d 条，失败 %d 条（尚未写入）",
+			report.Imported, report.Skipped, report.ReplaceableCount, report.SuspectedDuplicateCount, report.Failed)
+		writeOK(w, map[string]any{"dryRun": true, "total": len(parsed), "imported": report.Imported, "skipped": report.Skipped, "failed": report.Failed, "message": msg, "libraryId": libID, "replaceable": report.Replaceable, "replaceableCount": report.ReplaceableCount, "failures": report.Failures,
+			"suspectedDuplicates": report.SuspectedDuplicates, "suspectedDuplicateCount": report.SuspectedDuplicateCount})
+		return
 	}
 	imported, skipped, failed, msg, replaceable, failures, suspected, suspectedCount, err := a.importTaskRows(t, libID, normalizeTaskItems(items))
 	if err != nil {
@@ -1265,7 +1287,8 @@ func (a *App) revertTaskImportClaim(id int, prevStatus string) {
 // Already-imported and cancelled tasks are skipped instead of re-scanned.
 func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		IDs []int `json:"ids"`
+		IDs    []int `json:"ids"`
+		DryRun bool  `json:"dryRun"`
 	}
 	if err := decodeJSON(r, &req, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -1277,6 +1300,10 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.IDs) > 100 {
 		writeErr(w, http.StatusBadRequest, "单次最多批量导入 100 个任务")
+		return
+	}
+	if req.DryRun {
+		a.planBatchImportTasks(w, req.IDs)
 		return
 	}
 	var imported, skipped, failed, done, skippedTasks int
@@ -1369,6 +1396,96 @@ func (a *App) handleBatchImportTasks(w http.ResponseWriter, r *http.Request) {
 		"tasks": done, "imported": imported, "skipped": skipped,
 		"failed": failed, "ignored": skippedTasks, "message": msg,
 		"replaceable": replaceable, "failures": failures,
+		"suspectedDuplicates": suspected, "suspectedDuplicateCount": suspectedCount,
+	})
+}
+
+// planBatchImportTasks is the batch-import 预演： rows are grouped by
+// target library and planned through the shared pipeline once per
+// library, so a URL carried by two tasks dedupes in the preview
+// exactly as it will across the sequential real imports. Task
+// statuses are untouched and nothing is written.
+func (a *App) planBatchImportTasks(w http.ResponseWriter, ids []int) {
+	byLib := map[int][]*parsedLink{}
+	var libOrder []int
+	done, ignored, failedTasks := 0, 0, 0
+	var lastErr string
+	for _, id := range ids {
+		t, err := a.loadTask(id)
+		if err != nil {
+			failedTasks++
+			lastErr = "任务 #" + itoa(id) + " 不存在"
+			continue
+		}
+		if hidden, herr := a.taskSiteHidden(t); herr != nil {
+			failedTasks++
+			lastErr = "任务 #" + itoa(id) + "：" + herr.Error()
+			continue
+		} else if hidden || t.Status == taskRunning || taskRunGuard.running(id) ||
+			t.Status == taskImported || t.Status == taskCancelled || t.Status == taskImporting {
+			ignored++
+			continue
+		}
+		items := normalizeTaskItems(t.Items)
+		var parsed []*parsedLink
+		for _, it := range items {
+			if pl := parsedLinkFromTaskItem(it); pl != nil {
+				parsed = append(parsed, pl)
+			}
+		}
+		if len(parsed) == 0 || t.LibraryID <= 0 {
+			ignored++
+			continue
+		}
+		if _, ok := byLib[t.LibraryID]; !ok {
+			libOrder = append(libOrder, t.LibraryID)
+		}
+		byLib[t.LibraryID] = append(byLib[t.LibraryID], parsed...)
+		done++
+	}
+	var imported, skipped, failed, suspectedCount, total int
+	var replaceable []ReplaceLinkItem
+	var failures []ImportFailure
+	var suspected []SuspectedDuplicate
+	seenReplaceable := map[int]bool{}
+	for _, libID := range libOrder {
+		rows := byLib[libID]
+		total += len(rows)
+		report := a.planParsedLinksReport(rows, libID, ImportAI)
+		imported += report.Imported
+		skipped += report.Skipped
+		failed += report.Failed
+		suspectedCount += report.SuspectedDuplicateCount
+		for _, f := range report.Failures {
+			if len(failures) < maxImportFailureReport {
+				failures = append(failures, f)
+			}
+		}
+		for _, sd := range report.SuspectedDuplicates {
+			if len(suspected) < maxSuspectedReport {
+				suspected = append(suspected, sd)
+			}
+		}
+		for _, rp := range report.Replaceable {
+			if !seenReplaceable[rp.ExistingID] {
+				seenReplaceable[rp.ExistingID] = true
+				replaceable = append(replaceable, rp)
+			}
+		}
+	}
+	if done == 0 && lastErr != "" {
+		writeErr(w, http.StatusBadRequest, lastErr)
+		return
+	}
+	msg := fmt.Sprintf("预演：%d 个任务将新增 %d 条，重复跳过 %d 条，将更新/替换 %d 条，疑似变体 %d 条，失败 %d 条（尚未写入）",
+		done, imported, skipped, len(replaceable), suspectedCount, failed)
+	if ignored > 0 {
+		msg += "；忽略 " + itoa(ignored) + " 个（识别中/已导入/已取消/空任务/全站隐藏）"
+	}
+	writeOK(w, map[string]any{
+		"dryRun": true, "tasks": done, "total": total, "imported": imported, "skipped": skipped,
+		"failed": failed, "ignored": ignored, "message": msg,
+		"replaceable": replaceable, "replaceableCount": len(replaceable), "failures": failures,
 		"suspectedDuplicates": suspected, "suspectedDuplicateCount": suspectedCount,
 	})
 }

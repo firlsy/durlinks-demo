@@ -1888,11 +1888,22 @@ func (a *App) handleImportLinks(w http.ResponseWriter, r *http.Request) {
 			MemoryPoint: strPtrOrNil(item.MemoryPoint),
 		})
 	}
-	report := a.importParsedLinksReport(parsed, *libID, ImportAI, nil, nil)
-	a.auditLog(r, auditImportLinks, "library", auditID(*libID), auditDetailf("AI 接入导入 %d 条，跳过 %d 条，失败 %d 条", report.Imported, report.Skipped, report.Failed))
-	writeOK(w, map[string]any{"imported": report.Imported, "skipped": report.Skipped, "failed": report.Failed, "replaceable": report.Replaceable, "failures": report.Failures, "source": "AI接入",
+	dryRun := dryRunRequested(r)
+	var report ImportReport
+	if dryRun {
+		report = a.planParsedLinksReport(parsed, *libID, ImportAI)
+	} else {
+		report = a.importParsedLinksReport(parsed, *libID, ImportAI, nil, nil)
+		a.auditLog(r, auditImportLinks, "library", auditID(*libID), auditDetailf("AI 接入导入 %d 条，跳过 %d 条，失败 %d 条", report.Imported, report.Skipped, report.Failed))
+	}
+	msg := fmt.Sprintf("已导入 %d 条，跳过重复 %d 条，失败 %d 条", report.Imported, report.Skipped, report.Failed) + suspectedNote(report.SuspectedDuplicateCount)
+	if dryRun {
+		msg = fmt.Sprintf("预演：将新增 %d 条，重复跳过 %d 条，将更新/替换 %d 条，疑似变体 %d 条，失败 %d 条（尚未写入）",
+			report.Imported, report.Skipped, report.ReplaceableCount, report.SuspectedDuplicateCount, report.Failed)
+	}
+	writeOK(w, map[string]any{"dryRun": dryRun, "total": len(parsed), "imported": report.Imported, "skipped": report.Skipped, "failed": report.Failed, "replaceable": report.Replaceable, "replaceableCount": report.ReplaceableCount, "failures": report.Failures, "source": "AI接入",
 		"suspectedDuplicates": report.SuspectedDuplicates, "suspectedDuplicateCount": report.SuspectedDuplicateCount,
-		"message": fmt.Sprintf("已导入 %d 条，跳过重复 %d 条，失败 %d 条", report.Imported, report.Skipped, report.Failed) + suspectedNote(report.SuspectedDuplicateCount)})
+		"message": msg})
 }
 
 // handleDedupe POST /api/admin/links/dedupe

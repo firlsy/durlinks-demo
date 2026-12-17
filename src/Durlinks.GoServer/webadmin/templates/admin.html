@@ -1278,8 +1278,9 @@
         <label>输入当前账号密码以确认</label>
         <div class="data-action-row">
           <input type="password" id="importPkgPwd" placeholder="••••••••" autocomplete="new-password" onkeydown="if(event.key==='Enter')importPackage()">
-          <button class="primary" id="importPkgBtn" onclick="importPackage()"{{ if not .Libs }} disabled title="没有可用的发布库（全部已全站隐藏）"{{ end }}>上传并恢复</button>
+          <button class="primary" id="importPkgBtn" onclick="importPackage()"{{ if not .Libs }} disabled title="没有可用的发布库（全部已全站隐藏）"{{ end }}>上传并预演</button>
         </div>
+        <div id="pkgDryReport" style="display:none"></div>
         <p class="msg" id="importMsg" style="display:none"></p>
       </div>
           </div>
@@ -1704,7 +1705,7 @@
               <button type="button" class="link-btn" onclick="location.href='/api/admin/import/template'">↓ 下载导入模板</button>
               <input type="file" id="excelFile" accept=".xlsx,.xls" onchange="showExcelFile(this)">
               <p class="hint" id="excelFileHint" style="display:none"></p>
-              <button class="primary" id="excelBtn" onclick="importExcel()">上传并导入</button>
+              <button class="primary" id="excelBtn" onclick="importExcel()">上传并预演</button>
               <p class="hint" style="margin:0">大文件在后台导入，可以关掉本弹窗，进度不会丢。</p>
               <div class="import-progress" id="excelProgress" style="display:none">
                 <div class="ip-line"><span class="ip-dot"></span><b>导入进行中</b><span id="excelLine"></span></div>
@@ -1719,7 +1720,7 @@
               <p class="hint" style="margin:0">上传浏览器导出的书签文件（Chrome/Edge/Firefox：书签管理器 → 导出书签，.html）。文件夹层级转为分组路径（如 开发/前端，浏览器根文件夹如「书签栏」自动剥离），重复链接自动跳过并出报告。单次最多 10000 条，超出请拆分导入。</p>
               <input type="file" id="bookmarkFile" accept=".html,.htm" onchange="showImportFile(this,'bookmarkFileHint')">
               <p class="hint" id="bookmarkFileHint" style="display:none"></p>
-              <button class="primary" id="bookmarkBtn" onclick="importBookmarkFile('bookmark')">上传并导入</button>
+              <button class="primary" id="bookmarkBtn" onclick="importBookmarkFile('bookmark')">上传并预演</button>
             </div>
           </div>
 
@@ -1729,12 +1730,13 @@
               <input type="file" id="opmlFile" accept=".opml,.xml" onchange="showImportFile(this,'opmlFileHint')">
               <p class="hint" id="opmlFileHint" style="display:none"></p>
               <div class="btn-row">
-                <button class="primary" id="opmlBtn" onclick="importBookmarkFile('opml')">上传并导入</button>
+                <button class="primary" id="opmlBtn" onclick="importBookmarkFile('opml')">上传并预演</button>
                 {{ if .IsSuperAdmin }}<button type="button" onclick="exportOpml()">↓ 导出 OPML</button>{{ else }}<span class="hint">数据导出仅超级管理员可用</span>{{ end }}
               </div>
             </div>
           </div>
 
+          <div id="importDryReport" style="display:none"></div>
           <p class="msg" id="importMsg" style="display:none"></p>
         </div>
         <div class="modal-foot"><button onclick="closeModal('importModal')">关闭</button></div>

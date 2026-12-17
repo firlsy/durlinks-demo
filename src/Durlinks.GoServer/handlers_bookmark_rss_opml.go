@@ -539,22 +539,30 @@ func (a *App) handleImportBookmarkFile(w http.ResponseWriter, r *http.Request, k
 	// restarting at 1 and interleaving with existing rows. Computed
 	// under importMu (the pipeline's own lock) so a concurrent import
 	// cannot claim the same range; the Excel path is untouched.
+	dryRun := dryRunRequested(r)
 	importMu.Lock()
-	base, berr := a.db.maxSortOrder(*libID)
-	if berr == nil {
-		for _, pl := range res.links {
-			pl.SortOrder += base
+	if !dryRun {
+		base, berr := a.db.maxSortOrder(*libID)
+		if berr == nil {
+			for _, pl := range res.links {
+				pl.SortOrder += base
+			}
 		}
 	}
 	// Client disconnect stops later batches; batches already committed
 	// stay imported (the report says so when it can still be delivered).
-	report := a.importParsedLinksLockedReport(res.links, *libID, ImportManual, nil,
-		func() bool { return r.Context().Err() != nil })
+	// 预演 runs the same classification with simulated writes.
+	report := a.importParsedLinksLockedReportMode(res.links, *libID, ImportManual, nil,
+		func() bool { return r.Context().Err() != nil }, dryRun)
 	imported, skipped, failed, replaceable := report.Imported, report.Skipped, report.Failed, report.Replaceable
 	importMu.Unlock()
 	cancelled := r.Context().Err() != nil
 	msg := fmt.Sprintf("已导入 %d 条，跳过重复 %d 条，跳过非 http 链接 %d 条，无效 %d 条，失败 %d 条",
 		imported, skipped, res.skippedNonHTTP, res.skippedInvalid, failed) + suspectedNote(report.SuspectedDuplicateCount)
+	if dryRun {
+		msg = fmt.Sprintf("预演：将新增 %d 条，重复跳过 %d 条，将更新/替换 %d 条，疑似变体 %d 条，非 http/无效跳过 %d 条，失败 %d 条（尚未写入）",
+			imported, skipped, report.ReplaceableCount, report.SuspectedDuplicateCount, res.skippedNonHTTP+res.skippedInvalid, failed)
+	}
 	if res.degraded > 0 {
 		msg += fmt.Sprintf("；其中 %d 条做了降级处理（标题/分组截断、去除 URL 凭据或忽略异常时间）", res.degraded)
 	}
@@ -571,8 +579,11 @@ func (a *App) handleImportBookmarkFile(w http.ResponseWriter, r *http.Request, k
 	if kind == "OPML" {
 		importAction = auditImportOPML
 	}
-	a.auditLog(r, importAction, "library", auditID(*libID), auditDetailf("%s 导入 %d 条，跳过重复 %d 条，失败 %d 条", kind, imported, skipped, failed))
+	if !dryRun {
+		a.auditLog(r, importAction, "library", auditID(*libID), auditDetailf("%s 导入 %d 条，跳过重复 %d 条，失败 %d 条", kind, imported, skipped, failed))
+	}
 	writeOK(w, map[string]any{
+		"dryRun": dryRun, "replaceableCount": report.ReplaceableCount,
 		"imported": imported, "skipped": skipped, "failed": failed,
 		"skippedNonHTTP": res.skippedNonHTTP, "skippedInvalid": res.skippedInvalid,
 		"degraded": res.degraded, "feedURLs": res.feedURLs, "total": res.total,

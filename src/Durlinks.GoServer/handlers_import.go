@@ -128,11 +128,18 @@ const maxImportFailureReport = 20
 // maxImportFailureReport failure reasons. Callers that only need counts
 // keep using importParsedLinks / importParsedLinksLocked.
 type ImportReport struct {
-	Imported    int               `json:"imported"`
-	Skipped     int               `json:"skipped"`
-	Failed      int               `json:"failed"`
-	Replaceable []ReplaceLinkItem `json:"replaceable,omitempty"`
-	Failures    []ImportFailure   `json:"failures,omitempty"`
+	// DryRun marks a 预演 (dry-run diff) report: Imported is the
+	// would-import count and nothing was written. Total is the
+	// pipeline input size; ReplaceableCount mirrors len(Replaceable)
+	// for report UIs that only show numbers.
+	DryRun           bool              `json:"dryRun,omitempty"`
+	Total            int               `json:"total,omitempty"`
+	ReplaceableCount int               `json:"replaceableCount,omitempty"`
+	Imported         int               `json:"imported"`
+	Skipped          int               `json:"skipped"`
+	Failed           int               `json:"failed"`
+	Replaceable      []ReplaceLinkItem `json:"replaceable,omitempty"`
+	Failures         []ImportFailure   `json:"failures,omitempty"`
 	// SuspectedDuplicates lists imported rows whose URL is a variant
 	// (scheme/www/tracking-params/...) of an existing row (G2): they
 	// were imported as usual — the hint is for the admin to judge.
@@ -910,9 +917,32 @@ func (a *App) importParsedLinks(links []*parsedLink, libraryID int, source Impor
 // importParsedLinksReport is importParsedLinks with the structured
 // ImportReport (counts + replaceable + first failure reasons).
 func (a *App) importParsedLinksReport(links []*parsedLink, libraryID int, source ImportSource, progress func(processed, imported, skipped, failed int), cancelled func() bool) ImportReport {
+	return a.importParsedLinksReportMode(links, libraryID, source, progress, cancelled, false)
+}
+
+// planParsedLinksReport is the dry-run （预演） form: the exact same
+// classification loop as the real import (validation, URL sanitize,
+// exact-duplicate skip, auto-hidden replace candidates, variant
+// hints) with the write side simulated, so the preview numbers are
+// the numbers the confirmed import produces — no second判定 logic
+// to drift. Nothing is written: no links, tags, dictionary entries
+// or sort-order claims. libraryID <= 0 plans against an empty
+// snapshot (package restore into a library that would be created).
+func (a *App) planParsedLinksReport(links []*parsedLink, libraryID int, source ImportSource) ImportReport {
+	return a.importParsedLinksReportMode(links, libraryID, source, nil, nil, true)
+}
+
+func (a *App) importParsedLinksReportMode(links []*parsedLink, libraryID int, source ImportSource, progress func(processed, imported, skipped, failed int), cancelled func() bool, dryRun bool) ImportReport {
 	importMu.Lock()
 	defer importMu.Unlock()
-	return a.importParsedLinksLockedReport(links, libraryID, source, progress, cancelled)
+	return a.importParsedLinksLockedReportMode(links, libraryID, source, progress, cancelled, dryRun)
+}
+
+// dryRunRequested reports whether the request asks for a 预演 report
+// instead of a real import (?dryRun=1).
+func dryRunRequested(r *http.Request) bool {
+	v := r.URL.Query().Get("dryRun")
+	return v == "1" || v == "true"
 }
 
 // importParsedLinksLocked is importParsedLinks with the lock already held
@@ -930,6 +960,10 @@ func (a *App) importParsedLinksLocked(links []*parsedLink, libraryID int, source
 // import — the current batch and every remaining row fail with a
 // reported reason and nothing more is inserted.
 func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, source ImportSource, progress func(processed, imported, skipped, failed int), cancelled func() bool) (report ImportReport) {
+	return a.importParsedLinksLockedReportMode(links, libraryID, source, progress, cancelled, false)
+}
+
+func (a *App) importParsedLinksLockedReportMode(links []*parsedLink, libraryID int, source ImportSource, progress func(processed, imported, skipped, failed int), cancelled func() bool, dryRun bool) (report ImportReport) {
 	var imported, skipped, failed int
 	var replaceable []ReplaceLinkItem
 	var failures []ImportFailure
@@ -950,13 +984,17 @@ func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, 
 		failures = append(failures, f)
 	}
 	finish := func() ImportReport {
-		return ImportReport{Imported: imported, Skipped: skipped, Failed: failed, Replaceable: replaceable, Failures: failures,
+		return ImportReport{DryRun: dryRun, Total: len(links), ReplaceableCount: len(replaceable),
+			Imported: imported, Skipped: skipped, Failed: failed, Replaceable: replaceable, Failures: failures,
 			SuspectedDuplicates: suspected, SuspectedDuplicateCount: suspectedCount}
 	}
 	// Re-verify the target at import start: callers resolved it earlier,
 	// and a library hidden in between must not receive new rows. Each
 	// batch re-checks under the library row lock (see flush).
-	if resolved, err := a.db.resolveLibraryID(&libraryID); err != nil || resolved == nil {
+	if dryRun && libraryID <= 0 {
+		// Plan against an empty snapshot (target library would be
+		// created by the real import, e.g. package restore).
+	} else if resolved, err := a.db.resolveLibraryID(&libraryID); err != nil || resolved == nil {
 		a.logf("导入中止：目标发布库 %d 不存在或已全站隐藏 (err=%v)", libraryID, err)
 		failed = len(links)
 		for i, pl := range links {
@@ -1058,7 +1096,7 @@ func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, 
 		}
 		return true
 	}
-	if !loadSnapshot() {
+	if !(dryRun && libraryID <= 0) && !loadSnapshot() {
 		failed = len(links)
 		for i, pl := range links {
 			recordFailure(pl, i+1, "读取已有链接快照失败，导入中止")
@@ -1102,6 +1140,33 @@ func (a *App) importParsedLinksLockedReport(links []*parsedLink, libraryID int, 
 	candidateKeys := map[string]bool{}
 	flush := func() {
 		if len(pending) == 0 {
+			return
+		}
+		if dryRun {
+			// Simulated commit: same bookkeeping as a landed batch
+			// (seen keys, variant snapshot, hints) with zero writes —
+			// no transaction, dictionary pre-insert or icon job.
+			imported += len(pending)
+			committedIdx := map[int]bool{}
+			for _, item := range pending {
+				committedIdx[item.idx] = true
+			}
+			for _, item := range pending {
+				if item.key != "" {
+					seen[item.key] = true
+				}
+				if item.hint != nil && (item.hintFrom < 0 || committedIdx[item.hintFrom]) {
+					suspectedCount++
+					if len(suspected) < maxSuspectedReport {
+						suspected = append(suspected, *item.hint)
+					}
+				}
+				registerVariant(0, item.pl.Title, item.pl.URL)
+				for _, u := range item.pl.URLs {
+					registerVariant(0, item.pl.Title, u)
+				}
+			}
+			pending, batchSeen, batchVariants = nil, map[string]bool{}, map[string]batchVariant{}
 			return
 		}
 		failBatch := func(reason string) {
@@ -1793,9 +1858,19 @@ func (a *App) handleImportExcel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	report := a.importParsedLinksReport(parsed, *libID, ImportManual, nil, nil)
+	dryRun := dryRunRequested(r)
+	var report ImportReport
+	if dryRun {
+		report = a.planParsedLinksReport(parsed, *libID, ImportManual)
+	} else {
+		report = a.importParsedLinksReport(parsed, *libID, ImportManual, nil, nil)
+	}
 	failed, failures := mergeImportFailures(parseFailures, report)
 	msg := fmt.Sprintf("已导入 %d 条，跳过重复 %d 条，失败 %d 条", report.Imported, report.Skipped, failed) + suspectedNote(report.SuspectedDuplicateCount)
+	if dryRun {
+		msg = fmt.Sprintf("预演：将新增 %d 条，重复跳过 %d 条，将更新/替换 %d 条，疑似变体 %d 条，失败 %d 条（尚未写入）",
+			report.Imported, report.Skipped, report.ReplaceableCount, report.SuspectedDuplicateCount, failed)
+	}
 	if len(failures) > 0 {
 		msg += "；失败原因：" + failures[0].Reason
 		if failed > 1 {
@@ -1808,8 +1883,10 @@ func (a *App) handleImportExcel(w http.ResponseWriter, r *http.Request) {
 		}
 		msg += "；警告：" + strings.Join(warnings, "；")
 	}
-	a.auditLog(r, auditImportExcel, "import", "", auditDetailf("Excel 导入 %d 条，跳过 %d 条，失败 %d 条", report.Imported, report.Skipped, failed))
-	writeOK(w, map[string]any{"imported": report.Imported, "skipped": report.Skipped, "failed": failed, "message": msg, "replaceable": report.Replaceable, "failures": failures,
+	if !dryRun {
+		a.auditLog(r, auditImportExcel, "import", "", auditDetailf("Excel 导入 %d 条，跳过 %d 条，失败 %d 条", report.Imported, report.Skipped, failed))
+	}
+	writeOK(w, map[string]any{"dryRun": dryRun, "total": len(parsed) + len(parseFailures), "imported": report.Imported, "skipped": report.Skipped, "failed": failed, "message": msg, "replaceable": report.Replaceable, "replaceableCount": report.ReplaceableCount, "failures": failures,
 		"suspectedDuplicates": report.SuspectedDuplicates, "suspectedDuplicateCount": report.SuspectedDuplicateCount})
 }
 
@@ -1883,6 +1960,24 @@ func (a *App) handleStartExcelImport(w http.ResponseWriter, r *http.Request) {
 	libID, err := a.db.resolveLibraryID(queryIntPtr(r, "libraryId"))
 	if err != nil || libID == nil {
 		writeErr(w, http.StatusBadRequest, "发布库不存在")
+		return
+	}
+	if dryRunRequested(r) {
+		// 预演 for large sheets runs synchronously and starts no job:
+		// parse + plan only, zero writes, same numbers the confirmed
+		// background import will produce.
+		var warnings []string
+		parsed, parseFailures, err := parseXlsxLinksReport(file, &warnings, nil)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		report := a.planParsedLinksReport(parsed, *libID, ImportManual)
+		failed, failures := mergeImportFailures(parseFailures, report)
+		msg := fmt.Sprintf("预演：将新增 %d 条，重复跳过 %d 条，将更新/替换 %d 条，疑似变体 %d 条，失败 %d 条（尚未写入）",
+			report.Imported, report.Skipped, report.ReplaceableCount, report.SuspectedDuplicateCount, failed)
+		writeOK(w, map[string]any{"dryRun": true, "total": len(parsed) + len(parseFailures), "imported": report.Imported, "skipped": report.Skipped, "failed": failed, "message": msg, "replaceable": report.Replaceable, "replaceableCount": report.ReplaceableCount, "failures": failures,
+			"suspectedDuplicates": report.SuspectedDuplicates, "suspectedDuplicateCount": report.SuspectedDuplicateCount})
 		return
 	}
 	tmp, err := os.CreateTemp("", "durlinks-import-*.xlsx")

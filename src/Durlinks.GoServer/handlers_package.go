@@ -418,6 +418,62 @@ func (a *App) handleImportPackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if dryRunRequested(r) {
+		// 预演： same parse + classification, zero writes — package
+		// libraries are counted, not created, and the link plan runs
+		// against the target library's snapshot (or an empty one when
+		// the restore would land in a to-be-created library).
+		wouldCreate, perr := a.planPackageLibraries(libBlob)
+		if perr != nil {
+			if errors.Is(perr, errPackageInvalid) {
+				wouldCreate = 0
+				warnings = append([]string{"libraries.json 校验失败，已跳过新建发布库，链接恢复到所选/默认发布库：" +
+					strings.TrimPrefix(perr.Error(), errPackageInvalid.Error()+"：")}, warnings...)
+			} else {
+				writeInternalErr(w, perr)
+				return
+			}
+		}
+		target := 0
+		if libIDPtr != nil {
+			resolved, err := a.db.resolveLibraryID(libIDPtr)
+			if err != nil {
+				writeInternalErr(w, err)
+				return
+			}
+			if resolved == nil {
+				writeErr(w, http.StatusBadRequest, "发布库不存在或已全站隐藏")
+				return
+			}
+			target = *resolved
+		} else if resolved, err := a.db.resolveLibraryID(nil); err != nil {
+			writeInternalErr(w, err)
+			return
+		} else if resolved != nil {
+			target = *resolved
+		} else {
+			creatable, err := a.packageHasCreatableVisibleLibrary(libBlob)
+			if err != nil || !creatable {
+				writeErr(w, http.StatusBadRequest, "没有可用的发布库（全部已全站隐藏）")
+				return
+			}
+			target = 0 // empty-snapshot plan
+		}
+		report := a.planParsedLinksReport(parsed, target, ImportManual)
+		failed, failures := mergeImportFailures(parseFailures, report)
+		msg := fmt.Sprintf("预演：将恢复新增 %d 条，重复跳过 %d 条，将更新/替换 %d 条，疑似变体 %d 条，失败 %d 条，将新建发布库 %d 个（尚未写入）",
+			report.Imported, report.Skipped, report.ReplaceableCount, report.SuspectedDuplicateCount, failed, wouldCreate)
+		if len(warnings) > 20 {
+			warnings = warnings[:20]
+		}
+		if len(warnings) > 0 {
+			msg += "；警告：" + strings.Join(warnings, "；")
+		}
+		writeOK(w, map[string]any{"dryRun": true, "total": len(parsed) + len(parseFailures), "imported": report.Imported, "skipped": report.Skipped, "failed": failed, "librariesCreated": wouldCreate, "message": msg, "failures": failures, "replaceableCount": report.ReplaceableCount,
+			"suspectedDuplicates": report.SuspectedDuplicates, "suspectedDuplicateCount": report.SuspectedDuplicateCount})
+		return
+	}
+
 	// The whole restore runs under the import lock (see importMu): the
 	// import must see a stable state, or a concurrent import could land a
 	// duplicate mid-restore.
@@ -677,6 +733,30 @@ func (a *App) packageHasCreatableVisibleLibrary(libBlob []byte) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// planPackageLibraries counts how many libraries ensurePackageLibraries
+// would create, simulating its in-order EqualFold dedupe exactly.
+// Read-only: the dry-run report's 将新建发布库 number.
+func (a *App) planPackageLibraries(libBlob []byte) (int, error) {
+	if libBlob == nil {
+		return 0, nil
+	}
+	libs, err := parsePackageLibraries(libBlob)
+	if err != nil {
+		return 0, err
+	}
+	existing, err := a.existingLibraryFoldNames(a.db.sql)
+	if err != nil {
+		return 0, err
+	}
+	created := 0
+	for _, lib := range libs {
+		if existing.add(strings.TrimSpace(lib.Name)) {
+			created++
+		}
+	}
+	return created, nil
 }
 
 // ensurePackageLibraries recreates the libraries listed in libraries.json

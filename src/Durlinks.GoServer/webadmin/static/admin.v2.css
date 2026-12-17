@@ -1473,3 +1473,17 @@ html[data-theme="dark"] .console .notify-digest-row > button { background:var(--
 .undo-bar .undo-btn:hover { background: #0a5f68; }
 .undo-bar .undo-btn:disabled { opacity: .6; cursor: default; }
 .undo-bar .undo-close { background: transparent; color: #fdf8ec; border: 0; font-size: 16px; cursor: pointer; padding: 2px 4px; }
+
+/* Import dry-run （预演） report */
+.dry-report { border: 1px solid var(--border, #d8e2dc); border-radius: 12px; padding: 12px 14px; margin: 10px 0; background: var(--surface-muted, #f4f8f5); }
+.dry-title { font-weight: 700; margin-bottom: 10px; display: flex; justify-content: space-between; }
+.dry-title span { font-weight: 400; opacity: .65; font-size: 12px; }
+.dry-nums { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+.dry-num { min-width: 86px; text-align: center; border: 1px solid var(--border, #d8e2dc); border-radius: 10px; padding: 8px 10px; background: var(--surface, #fff); }
+.dry-num b { display: block; font-size: 24px; line-height: 1.1; }
+.dry-num span { font-size: 12px; opacity: .7; }
+.dry-num.ok b { color: #0a7a5c; }
+.dry-num.warn b { color: #b25e09; }
+.dry-num.err b { color: #c0392b; }
+.dry-fails { font-size: 12px; max-height: 132px; overflow: auto; margin-bottom: 10px; opacity: .85; }
+.dry-fails div { padding: 2px 0; border-bottom: 1px dashed rgba(0,0,0,.06); }

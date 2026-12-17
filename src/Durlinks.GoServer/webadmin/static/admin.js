@@ -2240,6 +2240,69 @@
     });
   };
 
+
+  // ---------- Import dry-run （预演） ----------
+  // Every import entry first asks the server for a dry-run diff
+  // (?dryRun=1 / dryRun:true): 新增/重复跳过/将更新替换/疑似变体/失败，
+  // zero writes. The admin confirms, then the same request runs for
+  // real; cancelling writes nothing.
+  var pendingImportRun = null;
+  function dryReportHTML(d) {
+    var cells = [
+      ['将新增', d.imported || 0, 'ok'],
+      ['重复跳过', d.skipped || 0, ''],
+      ['将更新/替换', d.replaceableCount || 0, 'warn'],
+      ['疑似变体', d.suspectedDuplicateCount || 0, 'warn'],
+      ['失败/跳过行', (d.failed || 0) + (d.skippedNonHTTP || 0) + (d.skippedInvalid || 0), (d.failed ? 'err' : '')]
+    ];
+    if (d.librariesCreated) cells.push(['将新建发布库', d.librariesCreated, '']);
+    var html = '<div class="dry-report"><div class="dry-title">导入预演报告（尚未写入）' +
+      (d.total ? '<span>共 ' + d.total + ' 条</span>' : '') + '</div><div class="dry-nums">' +
+      cells.map(function (c) {
+        return '<div class="dry-num ' + c[2] + '"><b>' + c[1] + '</b><span>' + c[0] + '</span></div>';
+      }).join('') + '</div>';
+    var fails = d.failures || [];
+    if (fails.length) {
+      html += '<div class="dry-fails">' + fails.slice(0, 20).map(function (f) {
+        return '<div>' + (f.row ? '第' + f.row + '行 ' : '') + esc(f.title || f.url || '') + '：' + esc(f.reason || '') + '</div>';
+      }).join('') + '</div>';
+    }
+    html += '<div class="btn-row"><button class="primary" onclick="confirmPendingImport()">确认导入</button>' +
+      '<button type="button" onclick="cancelPendingImport()">取消</button></div></div>';
+    return html;
+  }
+  function showDryReport(boxId, d, run) {
+    var box = document.getElementById(boxId);
+    if (!box) { run(); return; }
+    pendingImportRun = run;
+    box.innerHTML = dryReportHTML(d);
+    box.style.display = '';
+    box.scrollIntoView({ block: 'nearest' });
+  }
+  window.confirmPendingImport = function () {
+    var run = pendingImportRun;
+    pendingImportRun = null;
+    ['importDryReport', 'pkgDryReport'].forEach(function (id) {
+      var b = document.getElementById(id); if (b) b.style.display = 'none';
+    });
+    if (run) run();
+  };
+  window.cancelPendingImport = function () {
+    pendingImportRun = null;
+    ['importDryReport', 'pkgDryReport'].forEach(function (id) {
+      var b = document.getElementById(id); if (b) b.style.display = 'none';
+    });
+    importMsg('已取消预演，未写入任何数据');
+  };
+  function dryReportText(d) {
+    var t = '将新增 ' + (d.imported || 0) + ' 条，重复跳过 ' + (d.skipped || 0) +
+      ' 条，将更新/替换 ' + (d.replaceableCount || 0) + ' 条，疑似变体 ' +
+      (d.suspectedDuplicateCount || 0) + ' 条，失败 ' + (d.failed || 0) + ' 条。';
+    var fails = (d.failures || []).slice(0, 5);
+    if (fails.length) t += '\n' + fails.map(function (f) { return '· ' + (f.title || f.url || '') + '：' + (f.reason || ''); }).join('\n');
+    return t + '\n\n确认导入吗？取消则不写入任何数据。';
+  }
+
   // ---------- Import ----------
   window.openImport = function () {
     var m = document.getElementById('importModal');
@@ -2375,33 +2438,31 @@
   window.importExcel = function () {
     var input = document.getElementById('excelFile');
     if (!input || !input.files || !input.files.length) { importMsg('请选择 xlsx 文件', true); return; }
-    var fd = new FormData();
-    fd.append('file', input.files[0]);
     var lib = new URL(location.href).searchParams.get('lib');
     var big = input.files[0].size > 10 * 1024 * 1024;
     var ep = '/api/admin/import/excel' + (big ? '/jobs' : '') + (lib ? '?libraryId=' + lib : '');
     var btn = document.getElementById('excelBtn');
-    btn.disabled = true; var t0 = btn.textContent; btn.textContent = '上传中…';
-    apiForm(ep, fd)
-      .then(function (r) {
-        btn.disabled = false; btn.textContent = t0;
-        if (!r.ok) { importMsg(r.data.message || '导入失败', true); return; }
-        // An empty 200 body is not a success: the sync endpoint always
-        // answers {"imported": N, ...} and the jobs endpoint {"started": true}.
-        if (r.data.started === undefined && r.data.imported === undefined) { importMsg('导入失败：服务端返回异常', true); return; }
-        // The jobs endpoint answers {"started": true, "status": {...}}
-        // (P2-2): the old jobId/running/background check never matched it,
-        // so big uploads fell into the sync branch and reported a fake
-        // completion. A background job polls its status instead.
-        if (r.data.started) { importMsg('已提交后台任务'); refreshImportStatus(); }
-        else {
-          importMsg('导入完成：新增 ' + (r.data.imported || 0) + ' 条 · 跳过 ' + (r.data.skipped || 0) + suspectedNoteText(r.data));
-          // P2-1: a sync import may have skipped auto-hidden rows — offer
-          // the replace before the reload, or the prompt is lost with it.
-          offerReplaceImport(r.data.replaceable, function () { setTimeout(function () { location.reload(); }, 1100); });
-        }
-      })
-      .catch(function () { btn.disabled = false; btn.textContent = t0; importMsg('上传失败', true); });
+    var t0 = btn.textContent;
+    var makeFd = function () { var fd = new FormData(); fd.append('file', input.files[0]); return fd; };
+    btn.disabled = true; btn.textContent = '预演中…';
+    apiForm(ep + (ep.indexOf('?') >= 0 ? '&' : '?') + 'dryRun=1', makeFd()).then(function (r) {
+      btn.disabled = false; btn.textContent = t0;
+      if (!r.ok || !r.data.dryRun) { importMsg(r.data.message || '预演失败', true); return; }
+      importMsg('');
+      showDryReport('importDryReport', r.data, function () {
+        btn.disabled = true; btn.textContent = '上传中…';
+        apiForm(ep, makeFd()).then(function (r2) {
+          btn.disabled = false; btn.textContent = t0;
+          if (!r2.ok) { importMsg(r2.data.message || '导入失败', true); return; }
+          if (r2.data.started === undefined && r2.data.imported === undefined) { importMsg('导入失败：服务端返回异常', true); return; }
+          if (r2.data.started) { importMsg('已提交后台任务'); refreshImportStatus(); }
+          else {
+            importMsg('导入完成：新增 ' + (r2.data.imported || 0) + ' 条 · 跳过 ' + (r2.data.skipped || 0) + suspectedNoteText(r2.data));
+            offerReplaceImport(r2.data.replaceable, function () { setTimeout(function () { location.reload(); }, 1100); });
+          }
+        }).catch(function () { btn.disabled = false; btn.textContent = t0; importMsg('上传失败', true); });
+      });
+    }).catch(function () { btn.disabled = false; btn.textContent = t0; importMsg('预演失败，请重试', true); });
   };
   window.showImportFile = function (input, hintId) {
     var hint = document.getElementById(hintId);
@@ -2418,22 +2479,28 @@
     var input = document.getElementById(kind === 'opml' ? 'opmlFile' : 'bookmarkFile');
     if (!input || !input.files || !input.files.length) { importMsg('请选择文件', true); return; }
     if (input.files[0].size > 20 * 1024 * 1024) { importMsg('文件不能超过 20MB', true); return; }
-    var fd = new FormData();
-    fd.append('file', input.files[0]);
     var modal = document.getElementById('importModal');
     var lib = Number((modal && modal.getAttribute('data-lib')) || 0);
     var ep = '/api/admin/import/' + (kind === 'opml' ? 'opml' : 'bookmarks') + (lib ? '?libraryId=' + lib : '');
     var btn = document.getElementById(kind === 'opml' ? 'opmlBtn' : 'bookmarkBtn');
-    btn.disabled = true; var t0 = btn.textContent; btn.textContent = '导入中…';
-    apiForm(ep, fd)
-      .then(function (r) {
-        btn.disabled = false; btn.textContent = t0;
-        if (!r.ok) { importMsg(r.data.message || '导入失败', true); return; }
-        if (r.data.imported === undefined) { importMsg('导入失败：服务端返回异常', true); return; }
-        importMsg(r.data.message || ('导入完成：新增 ' + (r.data.imported || 0) + ' 条'));
-        offerReplaceImport(r.data.replaceable, function () { setTimeout(function () { location.reload(); }, 1600); });
-      })
-      .catch(function () { btn.disabled = false; btn.textContent = t0; importMsg('上传失败', true); });
+    var t0 = btn.textContent;
+    var makeFd = function () { var fd = new FormData(); fd.append('file', input.files[0]); return fd; };
+    btn.disabled = true; btn.textContent = '预演中…';
+    apiForm(ep + (ep.indexOf('?') >= 0 ? '&' : '?') + 'dryRun=1', makeFd()).then(function (r) {
+      btn.disabled = false; btn.textContent = t0;
+      if (!r.ok || !r.data.dryRun) { importMsg(r.data.message || '预演失败', true); return; }
+      importMsg('');
+      showDryReport('importDryReport', r.data, function () {
+        btn.disabled = true; btn.textContent = '导入中…';
+        apiForm(ep, makeFd()).then(function (r2) {
+          btn.disabled = false; btn.textContent = t0;
+          if (!r2.ok) { importMsg(r2.data.message || '导入失败', true); return; }
+          if (r2.data.imported === undefined) { importMsg('导入失败：服务端返回异常', true); return; }
+          importMsg(r2.data.message || ('导入完成：新增 ' + (r2.data.imported || 0) + ' 条'));
+          offerReplaceImport(r2.data.replaceable, function () { setTimeout(function () { location.reload(); }, 1600); });
+        }).catch(function () { btn.disabled = false; btn.textContent = t0; importMsg('上传失败', true); });
+      });
+    }).catch(function () { btn.disabled = false; btn.textContent = t0; importMsg('预演失败，请重试', true); });
   };
   window.exportOpml = function () {
     var lib = new URL(location.href).searchParams.get('lib');
@@ -2782,10 +2849,15 @@
     }, function () { if (after) after(); });
   }
   window.importTaskRow = function (id) {
-    api('/api/admin/import/tasks/' + id + '/import', 'POST', {}).then(function (r) {
-      if (!r.ok) { flash(r.data.message || '导入失败', true); return; }
-      flash(r.data.message || '导入完成');
-      offerReplaceImport(r.data.replaceable, loadTasks);
+    api('/api/admin/import/tasks/' + id + '/import', 'POST', { dryRun: true }).then(function (r) {
+      if (!r.ok) { flash(r.data.message || '预演失败', true); return; }
+      ask('导入预演', dryReportText(r.data), 'confirm', '', function () {
+        api('/api/admin/import/tasks/' + id + '/import', 'POST', {}).then(function (r2) {
+          if (!r2.ok) { flash(r2.data.message || '导入失败', true); return; }
+          flash(r2.data.message || '导入完成');
+          offerReplaceImport(r2.data.replaceable, loadTasks);
+        });
+      });
     });
   };
   window.batchImportTasks = function () {
@@ -2794,6 +2866,11 @@
     var doImport = function (sendIds) {
       var btn = document.getElementById('taskBatchBtn');
       var t0 = btn.textContent;
+      btn.disabled = true; btn.textContent = '预演中…';
+      api('/api/admin/import/tasks/batch-import', 'POST', { ids: sendIds, dryRun: true }).then(function (dr) {
+        btn.disabled = false; btn.textContent = t0;
+        if (!dr.ok) { flash(dr.data.message || '预演失败', true); return; }
+        ask('批量导入预演', dryReportText(dr.data), 'confirm', '', function () {
       btn.disabled = true; btn.textContent = '导入中…';
       api('/api/admin/import/tasks/batch-import', 'POST', { ids: sendIds }).then(function (r) {
         btn.disabled = false; btn.textContent = t0;
@@ -2801,6 +2878,8 @@
         taskSel.clear();
         flash(r.data.message || ('已导入 ' + sendIds.length + ' 个任务'));
         offerReplaceImport(r.data.replaceable, loadTasks);
+      });
+        });
       });
     };
     // 任务批量导入每批上限 100（后端超限直接 400）：超限先确认，确认后只发前 100 个。
@@ -3052,6 +3131,13 @@
     if (!items.length) { show('lfMsg', '请至少保留一条链接'); return; }
     var btn = document.getElementById('taskImportBtn');
     var t0 = btn.textContent;
+    btn.disabled = true; btn.textContent = '预演中…';
+    api('/api/admin/import/tasks/' + currentTask.id + '/import', 'POST', {
+      libraryId: currentTask.libraryId || null, items: items, dryRun: true
+    }).then(function (dr) {
+      btn.disabled = false; btn.textContent = t0;
+      if (!dr.ok) { show('lfMsg', dr.data.message || '预演失败'); return; }
+      ask('导入预演', dryReportText(dr.data), 'confirm', '', function () {
     btn.disabled = true; btn.textContent = '导入中…';
     api('/api/admin/import/tasks/' + currentTask.id + '/import', 'POST', {
       libraryId: currentTask.libraryId || null, items: items
@@ -3064,6 +3150,11 @@
     }).catch(function () {
       btn.disabled = false; btn.textContent = t0;
       show('lfMsg', '导入失败');
+    });
+      });
+    }).catch(function () {
+      btn.disabled = false; btn.textContent = t0;
+      show('lfMsg', '预演失败');
     });
   };
   // G1 bookmarklet: generated from the current admin origin (never a
@@ -6002,21 +6093,32 @@
     var pwd = document.getElementById('importPkgPwd').value || '';
     if (!pwd) { show('importMsg', '请输入当前密码'); return; }
     var lib = document.getElementById('importPkgLib');
-    var fd = new FormData();
-    fd.append('file', file);
-    fd.append('password', pwd);
-    if (lib && lib.value) fd.append('libraryId', lib.value);
+    var makeFd = function () {
+      var fd = new FormData();
+      fd.append('file', file);
+      fd.append('password', pwd);
+      if (lib && lib.value) fd.append('libraryId', lib.value);
+      return fd;
+    };
     var btn = document.getElementById('importPkgBtn');
-    btn.disabled = true; var t0 = btn.textContent; btn.textContent = '正在恢复…';
-    apiForm('/api/admin/import/package', fd).then(function (r) {
+    var t0 = btn.textContent;
+    btn.disabled = true; btn.textContent = '预演中…';
+    apiForm('/api/admin/import/package?dryRun=1', makeFd()).then(function (r) {
       btn.disabled = false; btn.textContent = t0;
-      show('importMsg', r.data.message || (r.ok ? '导入完成' : '导入失败'));
-      if (r.ok) {
-        fileInput.value = '';
-        document.getElementById('importPkgPwd').value = '';
-        flash(r.data.message || '导入完成');
-      }
-    }).catch(function () { btn.disabled = false; btn.textContent = t0; show('importMsg', '导入失败，请重试'); });
+      if (!r.ok || !r.data.dryRun) { show('importMsg', r.data.message || '预演失败'); return; }
+      showDryReport('pkgDryReport', r.data, function () {
+        btn.disabled = true; btn.textContent = '正在恢复…';
+        apiForm('/api/admin/import/package', makeFd()).then(function (r2) {
+          btn.disabled = false; btn.textContent = t0;
+          show('importMsg', r2.data.message || (r2.ok ? '导入完成' : '导入失败'));
+          if (r2.ok) {
+            fileInput.value = '';
+            document.getElementById('importPkgPwd').value = '';
+            flash(r2.data.message || '导入完成');
+          }
+        }).catch(function () { btn.disabled = false; btn.textContent = t0; show('importMsg', '导入失败，请重试'); });
+      });
+    }).catch(function () { btn.disabled = false; btn.textContent = t0; show('importMsg', '预演失败，请重试'); });
   };
   // Live password feedback while typing: length, match and same-as-current.
   // The save-time checks in changePwd stay as the authority; this only surfaces
