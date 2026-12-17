@@ -668,6 +668,7 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("GET /api/admin/llm/config", superAdminOnly(a.handleGetLlmConfig))
 	mux.HandleFunc("PUT /api/admin/llm/config", superAdminOnly(a.handleLegacySetLlmConfig))
 	mux.HandleFunc("POST /api/admin/llm/test", superAdminOnly(a.handleTestLlm))
+	mux.HandleFunc("POST /api/admin/llm/test-all", superAdminOnly(a.handleTestAllLlm))
 	mux.HandleFunc("POST /api/admin/llm/models", superAdminOnly(a.handleListLlmModels))
 
 	// Import / export (Excel)

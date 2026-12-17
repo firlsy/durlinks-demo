@@ -2060,6 +2060,10 @@
         var paged = r.data;
         var l = (paged.items || [])[0];
         if (!l) { if (subEditId === id) subEditId = 0; flash('链接不存在', true); return; }
+        // 投稿审核编辑：已有 AI 识别结果时预填到表单（原填优先、空缺
+        // 用 AI 补，见 subEditPrefill），在 AI 基础上改而不是从原文案
+        // 重填。普通编辑不走这里。
+        if (subEdit) l = subEditPrefill(l);
         // P2-1: the save target follows the form actually loaded, not the
         // last edit button clicked. Rapidly clicking 编辑 on two entries
         // can return the loads out of order; without this, A's values
@@ -5929,6 +5933,60 @@
       if (el) { el.className = 'msg provider-test err'; el.textContent = '✗ 检测失败：网络异常，请重试'; }
     });
   };
+  // One-click test: the backend probes every saved provider once with its
+  // currently selected model (concurrency capped server-side); each card
+  // shows 检测中… up front, then its own success (latency) / failure reason.
+  window.testAllProviders = function (btn) {
+    var lines = document.querySelectorAll('[id^="providerTest-"]');
+    var summary = document.getElementById('llmTestAllSummary');
+    var singles = document.querySelectorAll('.provider-test-btn');
+    if (btn) { btn.disabled = true; btn.textContent = '检测中…'; }
+    singles.forEach(function (b) { b.disabled = true; });
+    lines.forEach(function (el) {
+      el.className = 'msg provider-test'; el.style.display = ''; el.textContent = '检测中…';
+    });
+    if (summary) {
+      summary.className = 'msg'; summary.style.display = '';
+      summary.textContent = '检测中… 0/' + lines.length;
+    }
+    function finish() {
+      if (btn) { btn.disabled = false; btn.textContent = '一键检测'; }
+      singles.forEach(function (b) { b.disabled = false; });
+    }
+    api('/api/admin/llm/test-all', 'POST', {}).then(function (r) {
+      finish();
+      if (!r.ok || !r.data || !r.data.results) {
+        var msg = (r.data && r.data.message) || '检测失败';
+        lines.forEach(function (el) {
+          el.className = 'msg provider-test err';
+          el.textContent = '✗ 检测失败：' + msg;
+        });
+        if (summary) { summary.className = 'msg err'; summary.textContent = '检测失败：' + msg; }
+        return;
+      }
+      r.data.results.forEach(function (res) {
+        var el = document.getElementById('providerTest-' + res.id);
+        if (!el) return;
+        el.className = 'msg provider-test' + (res.ok ? '' : ' err');
+        el.style.display = '';
+        el.textContent = (res.ok ? '✓ 模型可用' : '✗ 检测失败') +
+          (res.model ? '（' + res.model + '）' : '') +
+          (res.ok ? '' : '：' + (res.message || '')) +
+          (res.latencyMs ? ' · ' + res.latencyMs + ' ms' : '');
+      });
+      if (summary) {
+        summary.className = 'msg' + (r.data.okCount === r.data.total ? '' : ' err');
+        summary.textContent = '成功 ' + r.data.okCount + '/' + r.data.total;
+      }
+    }).catch(function () {
+      finish();
+      lines.forEach(function (el) {
+        el.className = 'msg provider-test err';
+        el.textContent = '✗ 检测失败：网络异常，请重试';
+      });
+      if (summary) { summary.className = 'msg err'; summary.textContent = '检测失败：网络异常'; }
+    });
+  };
   window.setDefaultProvider = function (id) {
     api('/api/admin/llm/configs/' + id + '/default', 'POST').then(function (r) {
       if (r.ok) reloadSoon('已设为默认'); else flash(r.data.message || '操作失败', true);
@@ -6351,6 +6409,9 @@
   // subRecogMap holds the recognition results currently displayed in the
   // batch modal, keyed by link id (1C): when the reviewer checks "采用 AI
   // 识别结果" and approves, exactly these values are sent to the backend.
+  // Results are archived server-side per pending entry (AiRecogJson), so
+  // reopening the batch restores the preview into this map without a
+  // second model call; only pending, non-stale results are stashed.
   var subRecogMap = {};
   // subEditId is the pending submission link currently open in the shared
   // link editor (0 = not a review edit). Declared here with the other
@@ -6587,6 +6648,22 @@
             '<div class="batch-recog" id="sub-recog-' + it.id + '"></div></div>';
         }
         body.innerHTML = html;
+        // Restore archived recognition previews (识别→关闭→重开仍在）:
+        // pending + fresh archives go back into subRecogMap so 采用勾选
+        // and 编辑预填 work exactly as right after recognition; stale
+        // ones (URL changed since) only show the expired hint.
+        var restored = 0;
+        items.forEach(function (it) {
+          if (it.aiRecog && it.aiRecog.hasInfo) {
+            renderRecogResult(it.aiRecog, it.aiRecogStale);
+            if (!it.aiRecogStale && it.state === 1) { subRecogMap[it.id] = it.aiRecog; restored++; }
+          }
+        });
+        if (restored > 0) {
+          var st0 = document.getElementById('subRecogStatus');
+          if (st0) st0.textContent = '已恢复上次 AI 识别结果 ' + restored + ' 条，可直接采用/编辑，或重新识别';
+          updateAdoptBox();
+        }
         if (subAutoRecognize) { subAutoRecognize = false; recognizeSubBatch(); }
         var canAct = b.status === 0;
         document.getElementById('subBatchApprove').style.display = canAct ? '' : 'none';
@@ -6607,6 +6684,63 @@
         body.innerHTML = '<div class="sub-empty">' + esc(e.message) + '</div>';
       });
   };
+
+  // renderRecogResult paints one recognition result under its row —
+  // shared by a fresh recognition run and by restoring the server-side
+  // archive when the batch is reopened. Stale archives (the entry URL
+  // changed after recognition) show the expired hint instead of the
+  // draft, and are never stashed for adoption/prefill.
+  function renderRecogResult(r, stale) {
+    var box = document.getElementById('sub-recog-' + r.linkId);
+    if (!box) return;
+    if (stale) {
+      box.innerHTML = '<span class="hint">AI 识别结果已失效（URL 已变更），请重新识别</span>';
+      return;
+    }
+    if (!r.hasInfo) {
+      box.innerHTML = '<span class="hint">未识别出信息' + (r.reason ? '（' + esc(r.reason) + '）' : '') + '</span>';
+      return;
+    }
+    var when = '';
+    if (r.recognizedAt) {
+      var d = new Date(r.recognizedAt);
+      if (!isNaN(d.getTime())) {
+        var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+        when = '（' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + '）';
+      }
+    }
+    var h = '<label>AI 识别结果' + when + '</label>';
+    if (r.title) h += '<div class="recog-title">' + esc(r.title) + '</div>';
+    if (r.summary) h += '<div class="recog-row">' + esc(r.summary) + '</div>';
+    var meta = [];
+    if (r.linkType) meta.push('形式：' + esc(r.linkType));
+    if (r.groupName) meta.push('分组：' + esc(r.groupName));
+    if (r.platform) meta.push('平台：' + esc(r.platform));
+    if (meta.length) h += '<div class="recog-row">' + meta.join(' · ') + '</div>';
+    if (r.tags && r.tags.length) h += '<div class="recog-row">' + r.tags.map(function (t) { return '<span class="sub-tag">#' + esc(t) + '</span>'; }).join(' ') + '</div>';
+    box.innerHTML = h;
+  }
+
+  // updateAdoptBox enables the 采用 AI 识别结果 checkbox only when at
+  // least one stashed result actually has something to adopt (a
+  // non-empty title or tags); a summary/platform-only result enables
+  // nothing (P3-2). Shared by recognition, archive restore and edits.
+  function updateAdoptBox() {
+    var adoptBox = document.getElementById('subAdoptAi');
+    if (!adoptBox) return;
+    var adoptable = Object.keys(subRecogMap).some(function (k) {
+      var r = subRecogMap[k];
+      return !!r && ((r.title || '').trim() !== '' || (r.tags || []).length > 0);
+    });
+    adoptBox.disabled = !adoptable;
+    if (!adoptable) adoptBox.checked = false;
+    var tip = adoptable
+      ? '通过时用 AI 识别的标题和标签入库（未识别出的条目保持原文案）'
+      : '先点 AI 识别，识别出结果后可勾选';
+    adoptBox.title = tip;
+    var adoptLabel = document.getElementById('subAdoptAiLabel');
+    if (adoptLabel) adoptLabel.title = tip;
+  }
 
   // recognizeSubBatch runs the task-center recognizer over this batch's URLs
   // and shows each result under its row. Recognition itself never writes to
@@ -6643,44 +6777,16 @@
         var items = (d && d.items) || [];
         var ok = 0;
         items.forEach(function (r) {
-          // Stash what is displayed (1C): only results with info can be adopted.
-          if (r.hasInfo) subRecogMap[r.linkId] = r;
-          var box = document.getElementById('sub-recog-' + r.linkId);
-          if (!box) return;
-          if (r.hasInfo) {
-            ok++;
-            var h = '<label>AI 识别结果</label>';
-            if (r.title) h += '<div class="recog-title">' + esc(r.title) + '</div>';
-            if (r.summary) h += '<div class="recog-row">' + esc(r.summary) + '</div>';
-            var meta = [];
-            if (r.linkType) meta.push('形式：' + esc(r.linkType));
-            if (r.groupName) meta.push('分组：' + esc(r.groupName));
-            if (r.platform) meta.push('平台：' + esc(r.platform));
-            if (meta.length) h += '<div class="recog-row">' + meta.join(' · ') + '</div>';
-            if (r.tags && r.tags.length) h += '<div class="recog-row">' + r.tags.map(function (t) { return '<span class="sub-tag">#' + esc(t) + '</span>'; }).join(' ') + '</div>';
-            box.innerHTML = h;
-          } else {
-            box.innerHTML = '<span class="hint">未识别出信息' + (r.reason ? '（' + esc(r.reason) + '）' : '') + '</span>';
-          }
+          // Stash what is displayed (1C): only pending results with
+          // info can be adopted; the server archived the same set.
+          if (r.hasInfo) { ok++; if (r.state === 1) subRecogMap[r.linkId] = r; }
+          renderRecogResult(r, false);
         });
         btn.disabled = false;
         btn.textContent = 'AI 识别';
-        if (status) status.textContent = '识别完成：' + ok + ' 条有结果，' + (items.length - ok) + ' 条未识别出信息';
+        if (status) status.textContent = '识别完成：' + ok + ' 条有结果，' + (items.length - ok) + ' 条未识别出信息（结果已保存，关闭后重开仍可查看）';
         setDecideDisabled(false);
-        // Enable the adopt checkbox only when at least one displayed result
-        // actually has something to adopt (a non-empty title or tags); a
-        // summary/platform-only result enables nothing (P3-2).
-        var adoptBox = document.getElementById('subAdoptAi');
-        var adoptable = Object.keys(subRecogMap).some(function (k) {
-          var r = subRecogMap[k];
-          return !!r && ((r.title || '').trim() !== '' || (r.tags || []).length > 0);
-        });
-        if (adoptBox && adoptable) {
-          adoptBox.disabled = false;
-          adoptBox.title = '通过时用 AI 识别的标题和标签入库（未识别出的条目保持原文案）';
-          var adoptLabel = document.getElementById('subAdoptAiLabel');
-          if (adoptLabel) adoptLabel.title = '通过时用 AI 识别的标题和标签入库（未识别出的条目保持原文案）';
-        }
+        updateAdoptBox();
       })
       .catch(function (e) {
         if (subCurrent !== bid || !subModalOpen()) return;
@@ -6901,7 +7007,13 @@
             if (badge) badge.outerHTML = itemStateBadge(d.state);
             var acts = row.querySelector('.batch-item-actions');
             if (acts) acts.remove();
+            // Decided entries lose their archived preview server-side;
+            // drop the stash + painted result to match.
+            var recogBox = row.querySelector('.batch-recog');
+            if (recogBox) recogBox.innerHTML = '';
           }
+          delete subRecogMap[linkId];
+          updateAdoptBox();
           flash(d.adopted > 0 ? '已通过 1 条，采用 AI 识别结果' :
             approve ? '已通过 1 条' : '已拒绝 1 条');
           loadBatches();
@@ -6916,6 +7028,74 @@
     run();
   };
 
+  // subEditPrefill merges the displayed AI recognition result into the
+  // pending link's values for the review editor, so 编辑 starts from the
+  // AI draft instead of the raw submission. 口径：投稿人原填优先，空缺
+  // 用 AI 补。系统默认值视为未填：分组「未分类」、链接形式「普通网址」
+  // （resolveLinkType 的兜底，与投稿人手选无法区分）；名称为空、等于
+  // URL/域名、或只是 URL 末段 slug（如 multi-agent-account-manager）
+  // 也视为未填，用 AI 名称。无识别结果（未识别/未识别出信息）原样
+  // 返回。保存后 saveSubEdit 把该条从 subRecogMap 摘掉，手工表单
+  // 为准，「采用 AI 识别结果」不会再覆盖编辑结果；取消编辑则识别
+  // 结果保留，勾选采用照常可用。
+  function subEditPrefill(l) {
+    var ai = (typeof subRecogMap !== 'undefined' && subRecogMap) ? subRecogMap[l.id] : null;
+    if (!ai) return l;
+    var out = {};
+    for (var k in l) out[k] = l[k];
+    var blank = function (v) { return !v || String(v).trim() === ''; };
+    var fill = function (field, aiVal) {
+      if (blank(out[field]) && !blank(aiVal)) out[field] = String(aiVal).trim();
+    };
+    if (subTitleIsPlaceholder(out.title, out.url) && !blank(ai.title)) out.title = String(ai.title).trim();
+    if ((blank(out.linkType) || String(out.linkType).trim() === '普通网址') && !blank(ai.linkType)) {
+      out.linkType = String(ai.linkType).trim();
+    }
+    var groupAtoms = String(out.groupName || '').split(/[,，]/).map(function (s) { return s.trim(); }).filter(Boolean);
+    if ((!groupAtoms.length || groupAtoms.every(function (g) { return g === '未分类'; })) && !blank(ai.groupName)) {
+      out.groupName = String(ai.groupName).trim();
+    }
+    fill('platform', ai.platform);
+    fill('version', ai.version);
+    fill('summary', ai.summary);
+    fill('memoryPoint', ai.memoryPoint);
+    fill('remark', ai.remark);
+    if ((!out.tags || !out.tags.length) && ai.tags && ai.tags.length) {
+      out.tags = ai.tags.map(function (t) { return String(t).trim(); }).filter(Boolean);
+    }
+    return out;
+  }
+
+  // subTitleIsPlaceholder: the submitted title carries no information —
+  // empty, the URL itself, the bare domain, or just the URL's last path
+  // segment (repo slug), compared punctuation/case-insensitively so
+  // "multi agent account manager" also counts as the slug.
+  function subTitleIsPlaceholder(title, url) {
+    var t = String(title || '').trim();
+    if (!t) return true;
+    var u = String(url || '').trim();
+    if (t === u) return true;
+    var norm = function (s) {
+      return String(s || '').toLowerCase().replace(/[-_\s]+/g, ' ')
+        .replace(/[^\p{L}\p{N} ]/gu, '').replace(/\s+/g, ' ').trim();
+    };
+    try {
+      var parsed = new URL(u);
+      var host = parsed.hostname.toLowerCase();
+      var lt = t.toLowerCase();
+      if (lt === host || lt === 'www.' + host) return true;
+      var segs = parsed.pathname.split('/').filter(Boolean).map(function (s) {
+        try { return decodeURIComponent(s); } catch (e) { return s; }
+      });
+      if (segs.length) {
+        var last = segs[segs.length - 1].replace(/\.[a-z0-9]{1,8}$/i, '');
+        if (norm(t) === norm(last)) return true;
+        if (segs.length > 1 && norm(t) === norm(segs[segs.length - 2] + ' ' + last)) return true;
+      }
+    } catch (e) { /* unparsable URL: only the equality checks above apply */ }
+    return false;
+  }
+
   // editSubItem opens the shared link editor over the review dialog for one
   // pending entry (1A). The editor's mask covers the review dialog, so its
   // decide buttons cannot be reached while editing.
@@ -6924,9 +7104,9 @@
     window.openLinkEdit(linkId, true);
   };
 
-  // refreshSubItemRow re-reads the open batch and rebuilds one row's head +
-  // grid in place after a manual edit (or edit+approve), keeping the
-  // recognition area and the row numbering untouched.
+  // refreshSubItemRow re-reads the open batch and rebuilds one row in
+  // place after a manual edit (or edit+approve), including its
+  // recognition area from the server archive (see below).
   function refreshSubItemRow(linkId) {
     if (!subCurrent || !subModalOpen()) return;
     var bid = subCurrent;
@@ -6938,9 +7118,17 @@
         if (!row) return;
         for (var i = 0; i < items.length; i++) {
           if (items[i].id !== linkId) continue;
-          var recog = row.querySelector('.batch-recog');
-          row.innerHTML = batchItemInnerHTML(items[i], i);
-          if (recog) row.appendChild(recog);
+          row.innerHTML = batchItemInnerHTML(items[i], i) +
+            '<div class="batch-recog" id="sub-recog-' + linkId + '"></div>';
+          // Rebuild the recognition area from the server archive: a
+          // manual save cleared it (empty), a URL change left it stale
+          // (expired hint), anything else restores the preview.
+          delete subRecogMap[linkId];
+          if (items[i].aiRecog && items[i].aiRecog.hasInfo) {
+            renderRecogResult(items[i].aiRecog, items[i].aiRecogStale);
+            if (!items[i].aiRecogStale && items[i].state === 1) subRecogMap[linkId] = items[i].aiRecog;
+          }
+          updateAdoptBox();
           return;
         }
       })
@@ -6977,12 +7165,7 @@
           return;
         }
         delete subRecogMap[linkId];
-        var adoptBox = document.getElementById('subAdoptAi');
-        var adoptable = Object.keys(subRecogMap).some(function (k) {
-          var x = subRecogMap[k];
-          return !!x && ((x.title || '').trim() !== '' || (x.tags || []).length > 0);
-        });
-        if (adoptBox && !adoptable) { adoptBox.checked = false; adoptBox.disabled = true; }
+        updateAdoptBox();
         if (!stillCurrent()) {
           // Saved, but the user already left this editor: refresh the row
           // and the batch list preview, report plainly, never approve.

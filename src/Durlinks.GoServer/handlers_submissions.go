@@ -230,11 +230,13 @@ func (a *App) reviewSubmission(w http.ResponseWriter, r *http.Request, approve b
 			"CheckStatus" = CASE WHEN "ManualOkAt" IS NOT NULL THEN 'ok' ELSE '' END,
 			"CheckSource" = CASE WHEN "ManualOkAt" IS NOT NULL THEN 'manual' ELSE '' END,
 			"CheckHttp" = 0, "CheckError" = '', "CheckLatency" = 0, "CheckedAt" = NULL,
-			"CheckFailedAt" = NULL, "CheckFailStreak" = 0, "AutoHiddenAt" = NULL, "CheckAi" = '', "CheckAiAt" = NULL
+			"CheckFailedAt" = NULL, "CheckFailStreak" = 0, "AutoHiddenAt" = NULL, "CheckAi" = '', "CheckAiAt" = NULL,
+			"AiRecogJson" = '', "AiRecogAt" = NULL
 			WHERE "Id" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()),
 			state, id, SubmissionPending)
 	} else {
-		res, err = tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsDeleted" = `+a.db.True()+`, "IsHidden" = `+a.db.True()+`, "SubmissionState" = ?
+		res, err = tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsDeleted" = `+a.db.True()+`, "IsHidden" = `+a.db.True()+`, "SubmissionState" = ?,
+			"AiRecogJson" = '', "AiRecogAt" = NULL
 			WHERE "Id" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()),
 			state, id, SubmissionPending)
 	}

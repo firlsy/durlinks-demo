@@ -1451,6 +1451,16 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, r *http.Request, id int, dto
 			}
 		}
 	}
+	// Submission AI recognition archive: a manual edit of a submission
+	// row supersedes the archived draft (手工为准）, so saving clears it
+	// and a later approval cannot adopt over the edit — the same rule
+	// the dialog applied to its in-memory stash. The exception is a
+	// URL change: the archive stays and the detail endpoint marks it
+	// stale （失效，提示重新识别） instead of silently vanishing.
+	if storedSubState != 0 && !urlChanged {
+		add("AiRecogJson", "")
+		add("AiRecogAt", nil)
+	}
 	// Edit-form 人工可用 switch, applied after the URL-change clear
 	// above so the explicit value wins over it: URL changed +
 	// ManualOk=true re-marks the new address (fresh time/operator),

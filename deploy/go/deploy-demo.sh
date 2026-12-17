@@ -181,8 +181,8 @@ echo "==> Gate 2/3: go vet ./..."
 "$GO_BIN" vet ./...
 echo "    vet clean"
 
-echo "==> Gate 3/3: go test ./... -count=1"
-"$GO_BIN" test ./... -count=1
+echo "==> Gate 3/3: go test ./... -count=1 -timeout 25m"
+"$GO_BIN" test ./... -count=1 -timeout 25m
 echo "    tests green"
 
 # --- 4. build -----------------------------------------------------------------

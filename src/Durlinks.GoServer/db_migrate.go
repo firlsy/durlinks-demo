@@ -311,6 +311,20 @@ func (d *DB) migrate() error {
 	}
 	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_Links_ContentChangedAt" ON "Links" ("ContentChangedAt")`)
 
+	// Submission AI recognition archive: the review dialog's recognition
+	// result (submissionRecognizeItem JSON) + when it ran, so closing the
+	// dialog or refreshing the page does not lose the preview and force
+	// a second model call. Admin-only, never in the public DTO; cleared
+	// when the entry is decided or manually edited (handlers), and
+	// treated as stale when the stored URL no longer matches the row.
+	// No index: read per-row with the batch detail.
+	if !d.columnExists("Links", "AiRecogJson") {
+		d.execIgnore(`ALTER TABLE "Links" ADD COLUMN "AiRecogJson" TEXT NOT NULL DEFAULT ''`)
+	}
+	if !d.columnExists("Links", "AiRecogAt") {
+		d.execIgnore(`ALTER TABLE "Links" ADD COLUMN "AiRecogAt" ` + tsType + ` NULL`)
+	}
+
 	// Site-wide library hiding: IsSiteHidden is the master switch above the
 	// web/client channel switches. A hidden library (and its links) vanishes
 	// from every surface except the manage-libraries dialog; data is kept and

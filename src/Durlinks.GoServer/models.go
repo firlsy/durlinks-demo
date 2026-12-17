@@ -819,6 +819,15 @@ type SubmissionItemDto struct {
 	ExtractCode string   `json:"extractCode"`
 	State       int      `json:"state"`
 	StateLabel  string   `json:"stateLabel"`
+	// AiRecog is the archived AI recognition result for this entry
+	// (pending entries only in practice: deciding or manually editing
+	// the entry clears it), restored by the review dialog on open so
+	// the preview survives closing/refreshing. AiRecogStale means the
+	// entry URL changed after recognition — the archive is shown as
+	// expired and must not be adopted or used for edit prefill.
+	AiRecog      *submissionRecognizeItem `json:"aiRecog,omitempty"`
+	AiRecogAt    string                   `json:"aiRecogAt,omitempty"`
+	AiRecogStale bool                     `json:"aiRecogStale,omitempty"`
 }
 
 // SubmissionBatchDetail is the batch detail: batch info plus all its items.

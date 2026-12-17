@@ -338,7 +338,8 @@ func (a *App) getSubmissionDetail(id int) (*SubmissionBatchDetail, error) {
 	b.CreatedAt = shortTime(created)
 
 	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id","LinkType","Title","Url","GroupName",COALESCE("Platform",''),
-		COALESCE("Version",''),COALESCE("Remark",''),COALESCE("ExtractCode",''),"SubmissionState",COALESCE("PendingTags",'')
+		COALESCE("Version",''),COALESCE("Remark",''),COALESCE("ExtractCode",''),"SubmissionState",COALESCE("PendingTags",''),
+		COALESCE("AiRecogJson",''),"AiRecogAt"
 		FROM "Links" WHERE "SubmissionId" = ? ORDER BY "Id"`), id)
 	if err != nil {
 		return nil, err
@@ -348,12 +349,31 @@ func (a *App) getSubmissionDetail(id int) (*SubmissionBatchDetail, error) {
 	pending := []string{}
 	for rows.Next() {
 		var it SubmissionItemDto
-		var pendingTags string
+		var pendingTags, aiRecogJSON string
+		var aiRecogAt any
 		if err := rows.Scan(&it.ID, &it.LinkType, &it.Title, &it.URL, &it.GroupName, &it.Platform,
-			&it.Version, &it.Remark, &it.ExtractCode, &it.State, &pendingTags); err != nil {
+			&it.Version, &it.Remark, &it.ExtractCode, &it.State, &pendingTags, &aiRecogJSON, &aiRecogAt); err != nil {
 			return nil, err
 		}
 		it.StateLabel = itemStateLabel(it.State)
+		// Restore the archived recognition preview. A corrupt archive
+		// is dropped silently (the dialog just shows no preview, as
+		// before archiving existed); a URL mismatch marks it stale.
+		if strings.TrimSpace(aiRecogJSON) != "" {
+			var ai submissionRecognizeItem
+			if json.Unmarshal([]byte(aiRecogJSON), &ai) == nil && ai.HasInfo {
+				ai.LinkID = it.ID
+				ai.State = it.State
+				it.AiRecog = &ai
+				if t := scanTime(aiRecogAt); !t.IsZero() {
+					it.AiRecogAt = isoTime(t)
+					if ai.RecognizedAt == "" {
+						ai.RecognizedAt = it.AiRecogAt
+					}
+				}
+				it.AiRecogStale = extractFirstURL(it.URL) != extractFirstURL(ai.URL)
+			}
+		}
 		items = append(items, it)
 		pending = append(pending, pendingTags)
 	}

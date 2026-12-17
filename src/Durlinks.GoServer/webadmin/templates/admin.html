@@ -1021,7 +1021,11 @@
       <div class="panel">
         <div class="panel-title" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
           <span>模型服务 <span class="badge manual" style="margin-left:6px">{{ len .LlmConfigs }}</span></span>
-          <button class="primary" onclick="openProvider(null)">+ 添加自定义提供商</button>
+          <span style="display:flex;gap:8px;align-items:center">
+            {{ if gt (len .LlmConfigs) 0 }}<span class="msg" id="llmTestAllSummary" style="display:none"></span>
+            <button id="llmTestAllBtn" onclick="testAllProviders(this)" title="每个服务商用其当前选定的模型各测一次">一键检测</button>{{ end }}
+            <button class="primary" onclick="openProvider(null)">+ 添加自定义提供商</button>
+          </span>
         </div>
         <p class="hint">可添加多个 API 站点，每个站点可挂多个模型（可自定义任意模型名）；点卡片上的模型名可切换当前使用项。标记为默认的站点用于链接识别与批量补料。</p>
 
@@ -1054,7 +1058,7 @@
               <p class="msg provider-test" id="providerTest-{{ $c.ID }}" style="display:none"></p>
             </div>
             <div class="provider-actions">
-              <button onclick="testProvider({{ $c.ID }}, this)">检测</button>
+              <button class="provider-test-btn" onclick="testProvider({{ $c.ID }}, this)">检测</button>
               <button onclick="openProvider(this)" data-id="{{ $c.ID }}" data-name="{{ $c.Name }}" data-protocol="{{ $c.Protocol }}"
                 data-endpoint="{{ $c.ApiEndpoint }}" data-model="{{ $c.Model }}" data-models="{{ join $c.Models "," }}"
                 data-haskey="{{ if $c.HasApiKey }}1{{ else }}0{{ end }}"

@@ -69,8 +69,10 @@ func callRecognizeBatch(t *testing.T, a *App, sid int) (int, recognizeResp) {
 	return rec.Code, resp
 }
 
-// assertBatchUnchanged verifies the recognize call wrote nothing: the batch
-// status, every item's stored fields and the ImportTasks table are untouched.
+// assertBatchUnchanged verifies the recognize call wrote no link content:
+// the batch status, every item's stored fields and the ImportTasks table
+// are untouched. (The AiRecog archive is the one intended write; see
+// submissions_recog_persist_test.go.)
 func assertBatchUnchanged(t *testing.T, a *App, sid int, before *SubmissionBatchDetail) {
 	t.Helper()
 	after, err := a.getSubmissionDetail(sid)

@@ -92,24 +92,39 @@ func (a *App) handleAdminSubmissionBatchDetail(w http.ResponseWriter, r *http.Re
 // the same as TaskItem.Recognized, which only the LLM path sets — the
 // page-meta fallback fills a usable title/summary without setting it.
 type submissionRecognizeItem struct {
-	LinkID     int      `json:"linkId"`
-	URL        string   `json:"url"`
-	Title      string   `json:"title"`
-	LinkType   string   `json:"linkType"`
-	GroupName  string   `json:"groupName"`
-	Platform   string   `json:"platform"`
-	Summary    string   `json:"summary"`
-	Tags       []string `json:"tags"`
-	Recognized bool     `json:"recognized"`
-	Reason     string   `json:"reason"`
-	HasInfo    bool     `json:"hasInfo"`
+	LinkID    int    `json:"linkId"`
+	URL       string `json:"url"`
+	Title     string `json:"title"`
+	LinkType  string `json:"linkType"`
+	GroupName string `json:"groupName"`
+	Platform  string `json:"platform"`
+	Summary   string `json:"summary"`
+	// MemoryPoint/Version/Remark ride along so the review editor can
+	// prefill them from the AI draft (original-filled wins, AI fills
+	// blanks); they are not shown in the recognition summary row.
+	MemoryPoint string   `json:"memoryPoint"`
+	Version     string   `json:"version"`
+	Remark      string   `json:"remark"`
+	Tags        []string `json:"tags"`
+	Recognized  bool     `json:"recognized"`
+	Reason      string   `json:"reason"`
+	HasInfo     bool     `json:"hasInfo"`
+	// State is the entry's SubmissionState at recognition time; only
+	// pending entries are archived/stashed for adoption.
+	State int `json:"state"`
+	// RecognizedAt is when this result was produced (archived results
+	// carry their original time so the dialog can say 上次识别）.
+	RecognizedAt string `json:"recognizedAt,omitempty"`
 }
 
 // handleRecognizeSubmissionBatch POST /api/admin/submissions/batches/{id}/recognize
 // Recognizes every URL in the batch with the task-center pipeline
 // (recognizeTaskLine, default LLM config with the page-meta fallback) and
-// returns the results for display. Recognition itself writes nothing — no
-// link rows, no batch status, no ImportTasks row — but with 1C, checking
+// returns the results for display. Recognition writes no link content, no
+// batch status and no ImportTasks row; the one write is archiving each
+// pending entry's result on its row (AiRecogJson/AiRecogAt) so reopening
+// the dialog restores the preview instead of paying for a second model
+// call. With 1C, checking
 // "采用 AI 识别结果" makes the next approval write the displayed titles/tags
 // to the library. A batch holds at most 10 links, and the whole request is
 // bounded by recognizeTotalBudget (L1): without it, 10 slow lines at 35s
@@ -155,9 +170,41 @@ func (a *App) handleRecognizeSubmissionBatch(w http.ResponseWriter, r *http.Requ
 			ctx, cancel := context.WithTimeout(totalCtx, recognizeBudget)
 			defer cancel()
 			out[i] = toSubmissionRecognizeItem(items[i].ID, a.recognizeTaskLine(ctx, cfg, items[i].URL))
+			out[i].State = items[i].State
 		}(i)
 	}
 	wg.Wait()
+	// Archive pending entries' results on their rows (overwrite on
+	// re-recognize; a no-info round clears the previous archive so the
+	// reopened dialog matches the last run). The Url guard keeps a
+	// result from landing on an entry whose address was edited while
+	// recognition was in flight, and the state guard keeps decided
+	// entries archive-free. Best-effort: a failed archive write only
+	// loses the restore, never the results being returned now.
+	now := time.Now().UTC()
+	for i, it := range out {
+		if items[i].State != SubmissionPending {
+			continue
+		}
+		out[i].RecognizedAt = isoTime(now)
+		if it.HasInfo {
+			raw, err := json.Marshal(out[i])
+			if err != nil {
+				continue
+			}
+			if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Links" SET "AiRecogJson" = ?, "AiRecogAt" = ?
+				WHERE "Id" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()+` AND "Url" = ?`),
+				string(raw), a.db.now(), it.LinkID, SubmissionPending, items[i].URL); err != nil {
+				a.logf("存档投稿 AI 识别结果失败 #%d：%s", it.LinkID, err)
+			}
+		} else {
+			if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Links" SET "AiRecogJson" = '', "AiRecogAt" = NULL
+				WHERE "Id" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()+` AND "Url" = ?`),
+				it.LinkID, SubmissionPending, items[i].URL); err != nil {
+				a.logf("清除投稿 AI 识别存档失败 #%d：%s", it.LinkID, err)
+			}
+		}
+	}
 	recognized := 0
 	for _, it := range out {
 		if it.Recognized {
@@ -179,6 +226,7 @@ func toSubmissionRecognizeItem(linkID int, item TaskItem) submissionRecognizeIte
 	return submissionRecognizeItem{
 		LinkID: linkID, URL: item.URL, Title: item.Title, LinkType: item.LinkType,
 		GroupName: item.GroupName, Platform: item.Platform, Summary: item.Summary,
+		MemoryPoint: item.MemoryPoint, Version: item.Version, Remark: item.Remark,
 		Tags: tags, Recognized: item.Recognized, Reason: item.Reason,
 		HasInfo: recognitionHasInfo(item),
 	}
@@ -415,12 +463,14 @@ func (a *App) decideSubmissionBatch(id int, approve bool, adopt *aiAdopt) (int, 
 			"CheckStatus" = CASE WHEN "ManualOkAt" IS NOT NULL THEN 'ok' ELSE '' END,
 			"CheckSource" = CASE WHEN "ManualOkAt" IS NOT NULL THEN 'manual' ELSE '' END,
 			"CheckHttp" = 0, "CheckError" = '', "CheckLatency" = 0, "CheckedAt" = NULL,
-			"CheckFailedAt" = NULL, "CheckFailStreak" = 0, "AutoHiddenAt" = NULL, "CheckAi" = '', "CheckAiAt" = NULL
+			"CheckFailedAt" = NULL, "CheckFailStreak" = 0, "AutoHiddenAt" = NULL, "CheckAi" = '', "CheckAiAt" = NULL,
+			"AiRecogJson" = '', "AiRecogAt" = NULL
 			WHERE "SubmissionId" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()),
 			SubmissionApproved, id, SubmissionPending)
 	} else {
 		res, err = tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsDeleted" = `+a.db.True()+`, "IsHidden" = `+a.db.True()+`,
-			"SubmissionState" = ? WHERE "SubmissionId" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()),
+			"SubmissionState" = ?, "AiRecogJson" = '', "AiRecogAt" = NULL
+			WHERE "SubmissionId" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()),
 			SubmissionRejected, id, SubmissionPending)
 	}
 	if err != nil {

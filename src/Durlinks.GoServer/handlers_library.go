@@ -454,7 +454,8 @@ func (a *App) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
-	rejRes, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsDeleted" = ?, "IsHidden" = ?, "SubmissionState" = ?
+	rejRes, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsDeleted" = ?, "IsHidden" = ?, "SubmissionState" = ?,
+		"AiRecogJson" = '', "AiRecogAt" = NULL
 		WHERE "LibraryId" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()),
 		a.db.BoolValue(true), a.db.BoolValue(true), SubmissionRejected, id, SubmissionPending)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -872,4 +873,100 @@ func (a *App) handleListLlmModels(w http.ResponseWriter, r *http.Request) {
 		models = append(models, LlmModelDto{ID: id})
 	}
 	writeOK(w, LlmModelsResult{Ok: res.Ok, Message: res.Message, Models: models, LatencyMs: res.LatencyMs})
+}
+
+// ---------- One-click test of every saved provider ----------
+
+type llmTestAllItem struct {
+	ID        int    `json:"id"`
+	Name      string `json:"name"`
+	Model     string `json:"model"`
+	Ok        bool   `json:"ok"`
+	Message   string `json:"message"`
+	LatencyMs int64  `json:"latencyMs"`
+}
+
+// handleTestAllLlm POST /api/admin/llm/test-all
+//
+// Tests every saved provider once, each with its currently selected model.
+// Unlike handleTestLlm (a GET /models connectivity probe), this sends one
+// minimal generation request through callChat, so a provider whose models
+// endpoint answers but whose chat endpoint is disabled or whose selected
+// model does not exist reports failure here instead of a false pass.
+// Retries are disabled for the test (MaxRetries=0 on a copy) so one click
+// costs exactly one request per provider; concurrency is capped at 4 and
+// each item inherits the 35s llmClient timeout.
+func (a *App) handleTestAllLlm(w http.ResponseWriter, r *http.Request) {
+	// Same probe rate limit as handleTestLlm, counted once per batch: the
+	// batch only ever probes already-saved configs (super-admin only), so
+	// it cannot be aimed at arbitrary endpoints.
+	if a.llmProbeGuard != nil && !a.llmProbeGuard.allow(a.realClientIP(r)) {
+		writeErr(w, http.StatusTooManyRequests, "探针请求过于频繁，请稍后再试")
+		return
+	}
+	list, err := a.queryLlmConfigs(` ORDER BY "IsDefault" DESC, "Id"`)
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	results := make([]llmTestAllItem, len(list))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i := range list {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			results[i] = a.testLlmConfigModel(r.Context(), &list[i])
+		}(i)
+	}
+	wg.Wait()
+	okCount := 0
+	for _, res := range results {
+		if res.Ok {
+			okCount++
+		}
+	}
+	writeOK(w, map[string]any{
+		"total":   len(results),
+		"okCount": okCount,
+		"results": results,
+	})
+}
+
+func (a *App) testLlmConfigModel(ctx context.Context, c *LlmConfig) llmTestAllItem {
+	item := llmTestAllItem{ID: c.ID, Name: c.Name, Model: strings.TrimSpace(c.Model)}
+	var missing []string
+	if strings.TrimSpace(c.ApiEndpoint) == "" {
+		missing = append(missing, "接口地址")
+	}
+	if strings.TrimSpace(c.ApiKey) == "" {
+		missing = append(missing, "API Key")
+	}
+	if item.Model == "" {
+		missing = append(missing, "模型")
+	}
+	if len(missing) > 0 {
+		item.Message = "未完成：缺少" + strings.Join(missing, "、")
+		return item
+	}
+	// Copy so the no-retry test setting never touches the stored config.
+	cfg := *c
+	cfg.IsConfigured = true
+	cfg.MaxRetries = 0
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := a.callChat(ctx, &cfg,
+		"你是连通性检测助手，只回复 JSON，不要输出其他内容。",
+		`回复 {"ok":true}`, 64)
+	item.LatencyMs = time.Since(start).Milliseconds()
+	if err != nil {
+		item.Message = truncate(err.Error(), 300)
+		return item
+	}
+	item.Ok = true
+	item.Message = "模型可用"
+	return item
 }
