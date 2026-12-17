@@ -403,10 +403,13 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
-	_, _ = w.Write(buf.Bytes())
+	_, _ = w.Write(a.stampBrandIcons(buf.Bytes(), "/assets/"))
 }
 
 // handleWebAssets serves embedded static assets under /assets/ (css / favicon).
 func (a *App) handleWebAssets(w http.ResponseWriter, r *http.Request) {
+	if a.serveBrandAsset(w, r, strings.TrimPrefix(r.URL.Path, "/assets/")) {
+		return
+	}
 	serveEmbedded(w, r, webAssets, "web/static", "/assets/")
 }

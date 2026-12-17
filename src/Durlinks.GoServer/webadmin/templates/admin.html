@@ -398,7 +398,7 @@
                 <button onclick="batchStar(false)" title="把勾选链接批量移出精选">☆ 取消精选</button>
                 <button class="danger" onclick="batchDel()">删除</button>
                 <button onclick="openDedupe()" title="清理当前库内 URL 重复的链接">去重</button>
-                <button onclick="exportLinks()" title="导出当前库链接（不含待审核投稿；数据包导出含待审核）">导出</button>
+                {{ if .IsSuperAdmin }}<button onclick="exportLinks()" title="导出当前库链接（不含待审核投稿；数据包导出含待审核）。数据导出仅超级管理员可用">导出</button>{{ end }}
               </div>
               {{ if gt (len .Libs) 1 }}
               <div class="move-group">
@@ -1092,7 +1092,7 @@
           <div class="set-field">
             <label>站点简称</label>
             <input id="siteShortName" placeholder="如 DL" maxlength="20" autocomplete="off">
-            <p class="set-hint">未上传 Logo 时的角标文字（当前版本仅保存并在预览中展示）。</p>
+            <p class="set-hint">站点简称（manifest 短名与预览角标文字）。</p>
           </div>
           <div class="set-field">
             <label>副标题</label>
@@ -1120,7 +1120,30 @@
           <span class="set-preview-badge" id="sitePreviewBadge">链</span>
           <span><b id="sitePreviewName">DurLinks-demo</b><br><small id="sitePreviewSub">链接仓库</small></span>
         </div>
-        <p class="hint">站点 Logo / favicon 上传暂未开放，当前使用内置品牌图标。</p>
+        <div class="set-grid brand-icon-grid">
+          <div class="set-field">
+            <label>站点 Logo</label>
+            <div class="brand-icon-row">
+              <img id="siteLogoPreview" class="brand-icon-preview" src="/console/assets/logo.png" alt="当前 Logo" width="48" height="48">
+              <div>
+                <input type="file" id="siteLogoFile" accept=".png,.ico,image/png,image/x-icon" onchange="uploadBrandIcon('logo', this)">
+                <button type="button" id="siteLogoReset" onclick="resetBrandIcon('logo')" hidden>恢复内置 Logo</button>
+              </div>
+            </div>
+            <p class="set-hint">PNG / ICO，≤512KB，建议正方形（≤1024×1024）。上传后前台页眉、管理端侧边栏、登录 / MFA / 收藏页一起替换。</p>
+          </div>
+          <div class="set-field">
+            <label>浏览器图标 favicon</label>
+            <div class="brand-icon-row">
+              <img id="siteFaviconPreview" class="brand-icon-preview" src="/console/assets/favicon.ico" alt="当前 favicon" width="48" height="48">
+              <div>
+                <input type="file" id="siteFaviconFile" accept=".png,.ico,image/png,image/x-icon" onchange="uploadBrandIcon('favicon', this)">
+                <button type="button" id="siteFaviconReset" onclick="resetBrandIcon('favicon')" hidden>恢复内置 favicon</button>
+              </div>
+            </div>
+            <p class="set-hint">PNG / ICO，≤512KB，建议 32×32 或 180×180。只传一个时另一个位置也用同一张图；两个都恢复即回到内置品牌图标。</p>
+          </div>
+        </div>
         <p class="msg" id="siteInfoMsg" style="display:none"></p>
         </div>
         {{ end }}
@@ -1225,6 +1248,7 @@
           <div class="data-grid">
       <div class="panel data-card">
         <div class="panel-title">导出数据</div>
+        <p class="hint">数据导出仅超级管理员可用。</p>
         <p class="hint">链接、发布库与统计打包为 zip（不含口令/密钥）。<b>包内含待审核投稿，恢复导入后直接发布、不再走审核</b>，分发或恢复前请确认。</p>
         <label>输入当前账号密码以确认</label>
         <div class="data-action-row">
@@ -1259,6 +1283,7 @@
         <div class="kv-row"><span>用户名</span><b>{{ .User }}</b></div>
         <div class="kv-row"><span>角色</span><b>{{ .Role }}</b></div>
         {{ if .MyCreatedAt }}<div class="kv-row"><span>账号创建</span><b>{{ .MyCreatedAt }}</b></div>{{ end }}
+        {{ if not .IsSuperAdmin }}<p class="hint">数据导出（Excel / OPML / 数据包）仅超级管理员可用，普通管理员不显示导出入口。</p>{{ end }}
       </div>
       <div class="panel" id="myThemePanel">
         <div class="panel-title">我的主题</div>
@@ -1696,7 +1721,7 @@
               <p class="hint" id="opmlFileHint" style="display:none"></p>
               <div class="btn-row">
                 <button class="primary" id="opmlBtn" onclick="importBookmarkFile('opml')">上传并导入</button>
-                <button type="button" onclick="exportOpml()">↓ 导出 OPML</button>
+                {{ if .IsSuperAdmin }}<button type="button" onclick="exportOpml()">↓ 导出 OPML</button>{{ else }}<span class="hint">数据导出仅超级管理员可用</span>{{ end }}
               </div>
             </div>
           </div>

@@ -381,7 +381,7 @@ func (a *App) handleAdminLoginPage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(stampSiteName(stampTheme(data, a.loadThemes().AdminTheme), a.loadSiteInfo().Name))
+	_, _ = w.Write(a.stampBrandIcons(stampSiteName(stampTheme(data, a.loadThemes().AdminTheme), a.loadSiteInfo().Name), "/console/assets/"))
 }
 
 // handleMfaPage GET /mfa — second login step: enter the 6-digit code from the
@@ -401,7 +401,7 @@ func (a *App) handleMfaPage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(stampSiteName(stampTheme(data, a.loadThemes().AdminTheme), a.loadSiteInfo().Name))
+	_, _ = w.Write(a.stampBrandIcons(stampSiteName(stampTheme(data, a.loadThemes().AdminTheme), a.loadSiteInfo().Name), "/console/assets/"))
 }
 
 // queryParamAlias reads a query parameter by its canonical name, falling back
@@ -955,7 +955,7 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
-	_, _ = w.Write(buf.Bytes())
+	_, _ = w.Write(a.stampBrandIcons(buf.Bytes(), "/console/assets/"))
 }
 
 // handleConsoleLogout only handles the page redirect.
@@ -968,6 +968,9 @@ func (a *App) handleConsoleLogout(w http.ResponseWriter, r *http.Request) {
 
 // handleAdminAssets serves embedded static assets under /console/assets/.
 func (a *App) handleAdminAssets(w http.ResponseWriter, r *http.Request) {
+	if a.serveBrandAsset(w, r, strings.TrimPrefix(r.URL.Path, "/console/assets/")) {
+		return
+	}
 	serveEmbedded(w, r, adminAssets, "webadmin/static", "/console/assets/")
 }
 

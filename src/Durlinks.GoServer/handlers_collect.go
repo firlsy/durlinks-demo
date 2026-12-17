@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"html/template"
 	"net/http"
@@ -118,9 +119,13 @@ func (a *App) handleCollectPage(w http.ResponseWriter, r *http.Request) {
 			data.Duplicates, _ = a.findSuspectedDuplicates(cleaned, suspectedScope{IncludeNull: true})
 		}
 	}
+	var buf bytes.Buffer
+	if err := collectTemplate.ExecuteTemplate(&buf, "collect.html", data); err != nil {
+		a.logf("渲染收藏页失败：%v", err)
+		writeErr(w, http.StatusInternalServerError, "页面渲染失败")
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	if err := collectTemplate.ExecuteTemplate(w, "collect.html", data); err != nil {
-		a.logf("渲染收藏页失败：%v", err)
-	}
+	_, _ = w.Write(a.stampBrandIcons(buf.Bytes(), "/console/assets/"))
 }

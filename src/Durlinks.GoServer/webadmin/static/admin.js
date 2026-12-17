@@ -7139,8 +7139,47 @@
       settingsEl('siteContact').value = d.contact || '';
       settingsEl('siteIcp').value = d.icp || '';
       settingsEl('siteCopyright').value = d.copyright || '';
+      applyBrandIconState(d);
       updateSitePreview();
     }).catch(function () {});
+  };
+  // ---------- 站点 Logo / favicon 上传 ----------
+  function applyBrandIconState(d) {
+    d = d || {};
+    var lp = settingsEl('siteLogoPreview'), fp = settingsEl('siteFaviconPreview');
+    var lr = settingsEl('siteLogoReset'), fr = settingsEl('siteFaviconReset');
+    if (lp) lp.src = d.logoUrl || '/console/assets/logo.png';
+    if (fp) fp.src = d.faviconUrl || '/console/assets/favicon.ico';
+    if (lr) lr.hidden = !d.logoUrl;
+    if (fr) fr.hidden = !d.faviconUrl;
+    // Sidebar brand follows immediately; other pages pick the
+    // versioned URL up on their next load.
+    var side = document.querySelector('.side-logo img');
+    if (side && d.logoUrl) side.src = d.logoUrl;
+  }
+  window.uploadBrandIcon = function (kind, input) {
+    var file = input && input.files && input.files[0];
+    if (!file) return;
+    if (file.size > 512 * 1024) { flash('图片过大（上限 512KB）', true); input.value = ''; return; }
+    var fd = new FormData();
+    fd.append('file', file);
+    apiForm('/api/admin/site-info/' + kind, fd).then(function (r) {
+      input.value = '';
+      if (r.ok) { applyBrandIconState(r.data); flash((kind === 'logo' ? 'Logo' : 'favicon') + ' 已更新，全站刷新后生效'); }
+      else flash((r.data && r.data.message) || '上传失败', true);
+    }).catch(function () { input.value = ''; flash('上传失败', true); });
+  };
+  window.resetBrandIcon = function (kind) {
+    ask('恢复内置图标', '恢复内置' + (kind === 'logo' ? ' Logo' : ' favicon') + '？自定义图片将被删除。', 'confirm', '', function () {
+      api('/api/admin/site-info/' + kind, 'DELETE').then(function (r) {
+        if (r.ok) {
+          applyBrandIconState(r.data);
+          var side = document.querySelector('.side-logo img');
+          if (side && kind === 'logo') side.src = '/console/assets/logo.png';
+          flash('已恢复内置图标，刷新后生效');
+        } else flash((r.data && r.data.message) || '恢复失败', true);
+      }).catch(function () { flash('恢复失败', true); });
+    });
   };
   window.saveSiteInfo = function () {
     if (!settingsEl('siteName')) { flash('站点信息仅超级管理员可修改', true); return; }

@@ -543,6 +543,10 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("PUT /api/admin/theme", superAdminOnly(a.handleSaveThemes))
 	mux.HandleFunc("GET /api/admin/site-info", a.handleGetSiteInfo)
 	mux.HandleFunc("PUT /api/admin/site-info", superAdminOnly(a.handleSaveSiteInfo))
+	mux.HandleFunc("POST /api/admin/site-info/logo", superAdminOnly(a.handleUploadBrandIcon("logo")))
+	mux.HandleFunc("DELETE /api/admin/site-info/logo", superAdminOnly(a.handleClearBrandIcon("logo")))
+	mux.HandleFunc("POST /api/admin/site-info/favicon", superAdminOnly(a.handleUploadBrandIcon("favicon")))
+	mux.HandleFunc("DELETE /api/admin/site-info/favicon", superAdminOnly(a.handleClearBrandIcon("favicon")))
 
 	// Links
 	mux.HandleFunc("GET /api/admin/links", a.handleAdminLinks)
@@ -671,8 +675,8 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/admin/import/replace-hidden", a.handleReplaceHiddenLinks)
 	mux.HandleFunc("POST /api/admin/import/bookmarks", a.handleImportBookmarks)
 	mux.HandleFunc("POST /api/admin/import/opml", a.handleImportOPML)
-	mux.HandleFunc("GET /api/admin/export/opml", a.handleExportOPML)
-	mux.HandleFunc("GET /api/admin/ai/enrich/export", a.handleExportEnriched)
+	mux.HandleFunc("GET /api/admin/export/opml", superAdminOnly(a.handleExportOPML))
+	mux.HandleFunc("GET /api/admin/ai/enrich/export", superAdminOnly(a.handleExportEnriched))
 
 	// AI enrichment
 	mux.HandleFunc("POST /api/admin/ai/enrich/{id}", a.handleEnrich)
@@ -681,7 +685,7 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/admin/ai/enrich/batch/cancel", a.handleCancelBatchEnrich)
 
 	// Export data package (zip)
-	mux.HandleFunc("POST /api/admin/export/package", a.handleExportPackage)
+	mux.HandleFunc("POST /api/admin/export/package", superAdminOnly(a.handleExportPackage))
 	// Import a previously exported backup package (zip); SuperAdmin only.
 	mux.HandleFunc("POST /api/admin/import/package", superAdminOnly(a.handleImportPackage))
 
@@ -718,7 +722,9 @@ func (a *App) publicHandler() http.Handler {
 		}
 		// Conventional icon locations, fetched by clients that never parse HTML.
 		if path == "/favicon.ico" || path == "/apple-touch-icon.png" {
-			serveEmbeddedFile(w, r, webAssets, "web/static", strings.TrimPrefix(path, "/"))
+			if !a.serveBrandAsset(w, r, strings.TrimPrefix(path, "/")) {
+				serveEmbeddedFile(w, r, webAssets, "web/static", strings.TrimPrefix(path, "/"))
+			}
 			return
 		}
 		// RSS feeds (latest / ?featured=1 / ?hot=1), public port only.
@@ -762,7 +768,9 @@ func (a *App) adminHandler() http.Handler {
 		}
 		// Conventional icon locations, fetched by clients that never parse HTML.
 		if path == "/favicon.ico" || path == "/apple-touch-icon.png" {
-			serveEmbeddedFile(w, r, adminAssets, "webadmin/static", strings.TrimPrefix(path, "/"))
+			if !a.serveBrandAsset(w, r, strings.TrimPrefix(path, "/")) {
+				serveEmbeddedFile(w, r, adminAssets, "webadmin/static", strings.TrimPrefix(path, "/"))
+			}
 			return
 		}
 		// Bookmarklet collect page (G1): server-rendered in both web

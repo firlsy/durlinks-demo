@@ -4,8 +4,8 @@ package main
 // subtitle / contact / ICP filing number / copyright, persisted on the
 // SiteSettings single row (columns added in migrate()). Empty fields
 // fall back to the built-in DurLinks-demo branding, so an untouched
-// install renders exactly as before. Logo/favicon upload is not
-// implemented yet — the built-in brand icon stays in use.
+// install renders exactly as before. Custom Logo/favicon upload
+// lives in site_brand_icon.go (same SiteSettings row).
 
 import (
 	"database/sql"
@@ -116,7 +116,13 @@ func normalizeSiteInfo(s *siteInfo) string {
 // handleGetSiteInfo GET /api/admin/site-info — any admin may read (the
 // values are shown publicly on the front page anyway).
 func (a *App) handleGetSiteInfo(w http.ResponseWriter, r *http.Request) {
-	writeOK(w, a.loadSiteInfo())
+	info := a.loadSiteInfo()
+	icons := a.brandIconState()
+	writeOK(w, map[string]any{
+		"name": info.Name, "shortName": info.ShortName, "subtitle": info.Subtitle,
+		"contact": info.Contact, "icp": info.Icp, "copyright": info.Copyright,
+		"logoUrl": icons["logoUrl"], "faviconUrl": icons["faviconUrl"],
+	})
 }
 
 // handleSaveSiteInfo PUT /api/admin/site-info — SITE branding,

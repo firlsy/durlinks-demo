@@ -430,6 +430,28 @@ func (d *DB) migrate() error {
 			d.execIgnore(`ALTER TABLE "SiteSettings" ADD COLUMN "` + col + `" TEXT NOT NULL DEFAULT ''`)
 		}
 	}
+	// Custom brand icons (Logo/favicon upload): DB blobs so the
+	// whole-site backup (full DB dump) carries them. Added in
+	// migrate() only, after the table exists.
+	blobType := "BLOB"
+	if d.pg {
+		blobType = "BYTEA"
+	}
+	for _, col := range []string{"LogoData", "FaviconData"} {
+		if !d.columnExists("SiteSettings", col) {
+			d.execIgnore(`ALTER TABLE "SiteSettings" ADD COLUMN "` + col + `" ` + blobType)
+		}
+	}
+	for _, col := range []string{"LogoMime", "FaviconMime"} {
+		if !d.columnExists("SiteSettings", col) {
+			d.execIgnore(`ALTER TABLE "SiteSettings" ADD COLUMN "` + col + `" TEXT NOT NULL DEFAULT ''`)
+		}
+	}
+	for _, col := range []string{"LogoVersion", "FaviconVersion"} {
+		if !d.columnExists("SiteSettings", col) {
+			d.execIgnore(`ALTER TABLE "SiteSettings" ADD COLUMN "` + col + `" INTEGER NOT NULL DEFAULT 0`)
+		}
+	}
 
 	// A recognition task runs in a goroutine: a task still marked running after a
 	// restart has no worker behind it, so it must not sit in "识别中" forever.

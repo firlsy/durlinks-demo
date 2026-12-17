@@ -1455,3 +1455,7 @@ html[data-theme="dark"] .console .notify-digest-row > button { background:var(--
   color:var(--ink-900); font-size:12.5px; font-family:inherit; width:100%; box-sizing:border-box; }
 .console .data-card input[type=file] { font-size:12px; color:var(--ink-600); margin:5px 0 4px; }
 #myThemePanel select { margin-left:8px; height:32px; padding:0 8px; }
+
+.console .brand-icon-row { display:flex; align-items:center; gap:14px; margin:6px 0 2px; }
+.console .brand-icon-preview { width:48px; height:48px; object-fit:contain; border:1px solid var(--line, #e5e0d0); border-radius:10px; background:var(--surface, #fff); padding:4px; box-sizing:border-box; }
+.console .brand-icon-row input[type=file] { display:block; margin-bottom:6px; max-width:260px; }
