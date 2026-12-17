@@ -45,10 +45,6 @@
       return;
     }
     try {
-      if (sessionStorage.getItem('libManageReopen') === '1') {
-        sessionStorage.removeItem('libManageReopen');
-        setTimeout(function () { if (window.openLibOrder) window.openLibOrder(); }, 60);
-      }
       var target = sessionStorage.getItem('libScrollTo');
       if (target) {
         sessionStorage.removeItem('libScrollTo');
@@ -388,12 +384,17 @@
     }
     syncTriState(document.getElementById('checkAll'), document.querySelectorAll('.row-check'));
   }
-  var checkAll = document.getElementById('checkAll');
-  if (checkAll) checkAll.addEventListener('change', function () {
-    var boxes = document.querySelectorAll('.row-check');
-    for (var i = 0; i < boxes.length; i++) boxes[i].checked = checkAll.checked;
-    refreshSel();
-  });
+  function bindCheckAll() {
+    var checkAll = document.getElementById('checkAll');
+    if (!checkAll || checkAll.dataset.bound) return;
+    checkAll.dataset.bound = '1';
+    checkAll.addEventListener('change', function () {
+      var boxes = document.querySelectorAll('.row-check');
+      for (var i = 0; i < boxes.length; i++) boxes[i].checked = checkAll.checked;
+      refreshSel();
+    });
+  }
+  bindCheckAll();
   document.addEventListener('change', function (e) {
     if (e.target && e.target.classList && e.target.classList.contains('row-check')) refreshSel();
   });
@@ -1259,7 +1260,7 @@
           visibleOnWeb: isWeb ? !lib.visibleOnWeb : lib.visibleOnWeb,
           visibleOnClient: isWeb ? lib.visibleOnClient : !lib.visibleOnClient
         }).then(function (r) {
-          if (r.ok) location.reload(); else flash(r.data.message || '切换失败', true);
+          if (r.ok) flash('已切换'); else flash(r.data.message || '切换失败', true);
         });
       });
   };
@@ -1278,8 +1279,20 @@
       channel: isWeb ? 'web' : 'client',
       visible: want
     }).then(function (r) {
-      if (r.ok) { flash((r.data && r.data.message) || '已更新全部可见发布库'); location.reload(); }
-      else { el.disabled = false; flash((r.data && r.data.message) || '切换失败', true); }
+      el.disabled = false;
+      if (r.ok) {
+        // In place, no reload (the dialog stays put): the endpoint only
+        // touches site-visible libraries, so mirror that on the rows.
+        var rows = document.querySelectorAll('#libOrderList .lib-order-item');
+        for (var i = 0; i < rows.length; i++) {
+          if (rows[i].getAttribute('data-site-hidden') === 'true') continue;
+          rows[i].setAttribute(isWeb ? 'data-web' : 'data-client', String(want));
+          var pill = rows[i].querySelector('.ch-pill[data-ch="' + (isWeb ? 'web' : 'client') + '"]');
+          if (pill) pill.className = 'ch-pill ' + (want ? 'on' : 'off');
+        }
+        syncLibManageSummary();
+        flash((r.data && r.data.message) || '已更新全部可见发布库');
+      } else { flash((r.data && r.data.message) || '切换失败', true); }
     }).catch(function () { el.disabled = false; flash('网络异常，请重试', true); });
   };
 
@@ -1330,11 +1343,85 @@
         row.setAttribute('data-web', String(payload.visibleOnWeb));
         row.setAttribute('data-client', String(payload.visibleOnClient));
         btn.className = 'ch-pill ' + (isWeb ? (payload.visibleOnWeb ? 'on' : 'off') : (payload.visibleOnClient ? 'on' : 'off'));
+        syncLibManageSummary();
       } else {
         flash((r.data && r.data.message) || '切换失败', true);
       }
     }).catch(function () { btn.disabled = false; flash('网络异常，请重试', true); });
   };
+
+  // Recompute the dialog's own summary bits (hidden-count hint and the
+  // 全部发布库 aggregate channel pills) from the rows, after any in-place
+  // toggle. Aggregate state mirrors channelState() in webadmin.go and only
+  // counts site-visible libraries.
+  function syncLibManageSummary() {
+    var rows = document.querySelectorAll('#libOrderList .lib-order-item');
+    var hiddenLibs = 0, hiddenLinks = 0, visible = 0, webOn = 0, clientOn = 0;
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].getAttribute('data-site-hidden') === 'true') {
+        hiddenLibs++;
+        hiddenLinks += Number(rows[i].getAttribute('data-count') || 0);
+      } else {
+        visible++;
+        if (rows[i].getAttribute('data-web') === 'true') webOn++;
+        if (rows[i].getAttribute('data-client') === 'true') clientOn++;
+      }
+    }
+    var hint = document.getElementById('libSiteHiddenHint');
+    if (hint) {
+      hint.style.display = hiddenLibs ? '' : 'none';
+      hint.textContent = '当前全站隐藏 ' + hiddenLibs + ' 个发布库、' + hiddenLinks + ' 条链接（不计入看板统计）。';
+    }
+    var pills = document.querySelectorAll('.lib-manage-all .ch-pill');
+    var states = [
+      !visible || webOn === 0 ? 'off' : (webOn === visible ? 'on' : 'mixed'),
+      !visible || clientOn === 0 ? 'off' : (clientOn === visible ? 'on' : 'mixed')
+    ];
+    for (var j = 0; j < pills.length && j < 2; j++) {
+      pills[j].className = 'ch-pill ' + states[j];
+      pills[j].setAttribute('data-state', states[j]);
+      pills[j].disabled = !visible;
+    }
+  }
+
+  // Refresh the publish page behind the dialog (sidebar cards/counts, link
+  // table, toolbar) without a page reload: fetch the same SSR page and swap
+  // only .publish-layout, so the open dialog's DOM is never touched and
+  // there is no white flash. Scroll positions are preserved and the few
+  // element-bound listeners inside the swapped region are rebound.
+  function refreshPublishBackground(url) {
+    var cur = document.querySelector('.publish-layout');
+    if (!cur) return Promise.resolve(false);
+    return fetch(url, {
+      credentials: 'same-origin',
+      headers: { 'Authorization': 'Bearer ' + token() }
+    }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.text();
+    }).then(function (html) {
+      var next = new DOMParser().parseFromString(html, 'text/html').querySelector('.publish-layout');
+      if (!next) return false;
+      var winY = window.scrollY;
+      var scrolls = {};
+      ['.lib-list', '.table-wrap'].forEach(function (sel) {
+        var el = cur.querySelector(sel);
+        if (el) scrolls[sel] = [el.scrollTop, el.scrollLeft];
+      });
+      cur.replaceWith(document.importNode(next, true));
+      var fresh = document.querySelector('.publish-layout');
+      Object.keys(scrolls).forEach(function (sel) {
+        var el = fresh && fresh.querySelector(sel);
+        if (el) { el.scrollTop = scrolls[sel][0]; el.scrollLeft = scrolls[sel][1]; }
+      });
+      window.scrollTo(window.scrollX, winY);
+      bindCheckAll();
+      bindLibListDrag();
+      bindColResizer();
+      refreshSel();
+      try { history.replaceState(null, '', url); } catch (e) { }
+      return true;
+    }).catch(function () { return false; });
+  }
 
   window.libManageSiteToggle = function (btn) {
     var row = libRow(btn);
@@ -1344,28 +1431,37 @@
     if (!payload.name) { flash('发布库名称缺失，请刷新后重试', true); return; }
     btn.disabled = true;
     api('/api/admin/libraries/' + row.getAttribute('data-id'), 'PUT', payload).then(function (r) {
-      if (r.ok) {
-        // Whole-page refresh (sidebar/lists/counts all change), then
-        // reopen this dialog so the admin can keep managing libraries.
-        try { sessionStorage.setItem('libManageReopen', '1'); } catch (e) { }
-        var u = new URL(location.href);
-        if (payload.isSiteHidden && u.searchParams.get('lib') === row.getAttribute('data-id')) {
-          u.searchParams.delete('lib');
-          u.searchParams.delete('page');
-        }
-        location.href = u.toString();
-      } else {
+      if (!r.ok) {
         btn.disabled = false;
         flash((r.data && r.data.message) || '切换失败', true);
+        return;
       }
+      // Update the row in place and keep the dialog open; the page behind
+      // it is synced without a reload (no flash, no reopen).
+      row.setAttribute('data-site-hidden', String(payload.isSiteHidden));
+      row.classList.toggle('site-hidden', payload.isSiteHidden);
+      btn.className = 'ch-pill site-pill ' + (payload.isSiteHidden ? 'off' : 'on');
+      btn.textContent = payload.isSiteHidden ? '已隐藏' : '全站显示';
+      syncLibManageSummary();
+      var u = new URL(location.href);
+      if (payload.isSiteHidden && u.searchParams.get('lib') === row.getAttribute('data-id')) {
+        u.searchParams.delete('lib');
+        u.searchParams.delete('page');
+      }
+      refreshPublishBackground(u.toString()).then(function (ok) {
+        btn.disabled = false;
+        flash(payload.isSiteHidden ? '已全站隐藏「' + payload.name + '」' : '已全站显示「' + payload.name + '」');
+        if (!ok) flash('已切换，背景列表未能同步，关闭弹窗后刷新页面查看', true);
+      });
     }).catch(function () { btn.disabled = false; flash('网络异常，请重试', true); });
   };
 
   // ---------- Library ordering ----------
   // Drag by the grip on the card's left: saved on drop, reloaded to restore on failure
-  (function () {
+  function bindLibListDrag() {
     var list = document.querySelector('.lib-list');
-    if (!list) return;
+    if (!list || list.dataset.bound) return;
+    list.dataset.bound = '1';
     var dragging = null, startIds = '';
     function ids() {
       var out = [], cards = list.querySelectorAll('.lib-card[data-lib-id]');
@@ -1405,7 +1501,8 @@
         else { flash((r.data && r.data.message) || '顺序保存失败，已还原', true); location.reload(); }
       }).catch(function () { flash('网络异常，已还原顺序', true); location.reload(); });
     });
-  })();
+  }
+  bindLibListDrag();
 
   function libOrderItems() {
     return [].slice.call(document.querySelectorAll('#libOrderList .lib-order-item'));
@@ -6218,9 +6315,10 @@
     }).catch(function () { btn.disabled = false; btn.textContent = '保存'; });
   };
   // ---------- Link table: drag column borders to resize columns ----------
-  (function initLinkColumnResize() {
+  function bindColResizer() {
     var table = document.querySelector('.links-grid');
-    if (!table) return;
+    if (!table || table.dataset.colBound) return;
+    table.dataset.colBound = '1';
     var cols = table.querySelectorAll('colgroup col');
     var heads = table.querySelectorAll('thead th');
     if (!cols.length || cols.length !== heads.length) return;
@@ -6282,7 +6380,7 @@
       heads[idx].classList.add('resizing');
     });
     document.addEventListener('mousemove', function (e) {
-      if (!drag) return;
+      if (!drag || !document.contains(table)) return;
       var min = drag.idx === 0 ? 28 : (drag.idx === cols.length - 1 ? opsMin : 48);
       drag.widths[drag.idx] = Math.max(min, drag.startWidth + e.clientX - drag.startX);
       applyWidths(drag.widths);
@@ -6300,7 +6398,8 @@
       applyWidths(defaults);
       try { localStorage.removeItem(STORE_KEY); } catch (err) {}
     });
-  })();
+  }
+  bindColResizer();
 
   // ---------- Autofill hardening ----------
   // All admin tabs live in the same DOM, so Chrome pairs the "Create User" password box with the nearest text box

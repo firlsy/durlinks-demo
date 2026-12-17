@@ -1753,7 +1753,7 @@
       <div class="modal modal-sm lib-manage-modal" onclick="event.stopPropagation()">
         <div class="modal-head"><span>管理发布库</span><button class="modal-x" onclick="closeLibOrder()">×</button></div>
         <div class="modal-body">
-          <p class="hint" style="margin:0 0 10px">拖动左侧把手排序（↑ ↓ 微调），行内可直接改名、切换全站显示 / 隐藏与网页端 / 客户端、删除发布库；全站隐藏的库仅在此处可见，数据与渠道开关保留。排序改动点「保存顺序」生效。</p>{{ if gt .SiteHiddenLibCount 0 }}<p class="hint" style="margin:0 0 10px">当前全站隐藏 {{ .SiteHiddenLibCount }} 个发布库、{{ .SiteHiddenLinkCount }} 条链接（不计入看板统计）。</p>{{ end }}
+          <p class="hint" style="margin:0 0 10px">拖动左侧把手排序（↑ ↓ 微调），行内可直接改名、切换全站显示 / 隐藏与网页端 / 客户端、删除发布库；全站隐藏的库仅在此处可见，数据与渠道开关保留。排序改动点「保存顺序」生效。</p><p class="hint" id="libSiteHiddenHint" style="margin:0 0 10px{{ if eq .SiteHiddenLibCount 0 }};display:none{{ end }}">当前全站隐藏 {{ .SiteHiddenLibCount }} 个发布库、{{ .SiteHiddenLinkCount }} 条链接（不计入看板统计）。</p>
           <div class="lib-manage-all">
             <span aria-hidden="true"></span>
             <span class="lib-manage-all-name">全部发布库</span>
@@ -1765,7 +1765,7 @@
           </div>
           <div class="lib-order-list" id="libOrderList">
             {{ range .ManageLibs }}
-            <div class="lib-order-item{{ if .SiteHidden }} site-hidden{{ end }}" data-id="{{ .ID }}" data-name="{{ .Name }}" data-desc="{{ ptr .Description }}" data-web="{{ .VisibleOnWeb }}" data-client="{{ .VisibleOnClient }}" data-site-hidden="{{ .SiteHidden }}" draggable="true">
+            <div class="lib-order-item{{ if .SiteHidden }} site-hidden{{ end }}" data-id="{{ .ID }}" data-name="{{ .Name }}" data-desc="{{ ptr .Description }}" data-web="{{ .VisibleOnWeb }}" data-client="{{ .VisibleOnClient }}" data-site-hidden="{{ .SiteHidden }}" data-count="{{ .LinkCount }}" draggable="true">
               <span class="lib-order-grip" aria-hidden="true"><svg viewBox="0 0 10 16" width="10" height="16"><circle cx="3" cy="4" r="1.2"/><circle cx="7" cy="4" r="1.2"/><circle cx="3" cy="8" r="1.2"/><circle cx="7" cy="8" r="1.2"/><circle cx="3" cy="12" r="1.2"/><circle cx="7" cy="12" r="1.2"/></svg></span>
               <input class="lib-order-name-input" value="{{ .Name }}" title="点击修改名称，回车或移开保存" onchange="libManageRename(this)" onkeydown="if(event.key==='Enter'){this.blur()}" onclick="event.stopPropagation()">
               <span class="lib-order-count">{{ .LinkCount }} 条</span>
