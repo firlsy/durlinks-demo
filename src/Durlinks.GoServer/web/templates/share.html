@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="{{ .Theme }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{ .Site.Name }} · 收纳箱分享</title>
+<link rel="stylesheet" href="/assets/css/app.css?v={{ .AssetCSS }}">
+<link rel="icon" href="/assets/favicon.ico" type="image/x-icon" sizes="16x16 32x32 48x48 64x64">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32x32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16x16.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
+<meta name="theme-color" content="#fdf5de">
+<meta name="robots" content="noindex, nofollow">
+</head>
+<body>
+
+<header class="top">
+  <div class="top-inner">
+    <div class="brand">
+      <img class="brand-mark" src="/assets/logo.png" alt="" width="36" height="36">
+      <h1 class="brand-name">{{ .Site.Name }}<span>{{ .Site.Subtitle }}</span></h1>
+    </div>
+    {{ if .Missing }}
+    <p class="tagline">📦 收纳箱分享</p>
+    {{ else }}
+    <p class="tagline">📦 有人分享了 {{ .Count }} 条链接给你</p>
+    {{ end }}
+  </div>
+</header>
+
+<div class="body share-body">
+  <main class="list share-list">
+    {{ if .Missing }}
+    <div class="share-missing">
+      <p class="share-missing-ico" aria-hidden="true">📦</p>
+      <h2>{{ if .Expired }}这个分享链接已过期{{ else }}这个分享链接不存在{{ end }}</h2>
+      <p>{{ if .Expired }}收纳箱分享链接有效期为 90 天，请让分享人重新生成。{{ else }}链接可能输错了，或者分享已被清理。{{ end }}</p>
+      <a class="share-home-btn" href="/">去首页看看全部链接</a>
+    </div>
+    {{ else if .Items }}
+    <div class="share-export">
+      <button type="button" class="btn-ghost" id="shareExportHtml">导出书签文件</button>
+      <button type="button" class="btn-ghost" id="shareExportTxt">导出文本清单</button>
+    </div>
+    <div class="rows">
+      {{ range .Items }}{{ $icon := .IconURL }}{{ $id := .ID }}
+      <article class="dl{{ if .IsDead }} dl-dead{{ end }}">
+        <div class="dl-top">
+          <h2 class="dl-title">{{ if .PrimaryURL }}<a class="dl-title-link" data-click-id="{{ .ID }}" href="{{ .PrimaryURL }}" target="_blank" rel="noopener noreferrer">{{ .Title }}</a>{{ else }}{{ .Title }}{{ end }}{{ if .Version }}<span class="dl-version">{{ .Version }}</span>{{ end }}</h2>
+          {{ if or .LinkType .GroupName .Platform .IsStarred }}
+          <div class="dl-badges">
+            {{ if .IsStarred }}<span class="bd bd-star" title="精选链接">⭐ 精选</span>{{ end }}
+            {{ if .LinkType }}<span class="bd">{{ .LinkType }}</span>{{ end }}
+            {{ if .GroupName }}<span class="bd">{{ .GroupName }}</span>{{ end }}
+            {{ if .Platform }}<span class="bd">{{ .Platform }}</span>{{ end }}
+          </div>
+          {{ end }}
+          <span class="dl-top-right">
+            {{ if .CheckStatus }}{{ if .IsDead }}{{ if eq .CheckStatus "blocked" }}<span class="dl-check dead" title="最近一次检测未通过，该链接可能已失效">{{ .CheckStatusLabel }}</span>{{ else }}<span class="dl-check dead" title="最近一次检测未通过，该链接可能已失效">已失效</span>{{ end }}{{ else if eq .CheckStatus "ok" }}<span class="dl-check ok" title="最近一次检测可用">检测可用</span>{{ else }}<span class="dl-check other" title="最近一次检测：{{ .CheckStatusLabel }}">{{ .CheckStatusLabel }}</span>{{ end }}{{ end }}
+            {{ if .PrimaryURL }}<a class="dl-open" data-click-id="{{ .ID }}" href="{{ .PrimaryURL }}" target="_blank" rel="noopener noreferrer">打开</a>{{ end }}
+          </span>
+        </div>
+
+        <div class="dl-mid">
+          <div class="dl-links">
+            {{ range .AllURLs }}<a class="url-chip" data-click-id="{{ $id }}" href="{{ . }}" target="_blank" rel="noopener noreferrer" title="{{ . }}">{{ if $icon }}<img class="url-favicon" src="{{ $icon }}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">{{ end }}{{ domain . }}</a>{{ end }}
+          </div>
+          {{ if or .ExtractCode .ExpireAt }}
+          <div class="dl-code">
+            {{ if .ExtractCode }}<span class="dl-k">提取码</span><code class="dl-code-v">{{ .ExtractCode }}</code>
+            <button type="button" class="copy-btn" data-copy="{{ .ExtractCode }}">复制</button>{{ end }}
+            {{ if .ExpireAt }}<span class="dl-k">有效期至</span><span class="dl-code-v">{{ .ExpireAt }}</span>{{ end }}
+          </div>
+          {{ end }}
+        </div>
+
+        {{ if or .Summary .SubLinks .Tags }}
+        <div class="dl-foot">
+          {{ if .Summary }}<p class="dl-summary">{{ .Summary }}</p>{{ end }}
+          {{ if or .SubLinks .Tags }}
+          <div class="dl-right">
+            {{ if .SubLinks }}
+            <span class="dl-subs"><span class="dl-k">附属链接：</span>{{ range .SubLinks }}<a href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .URL }}">{{ if .Title }}{{ .Title }}{{ else }}{{ short .URL }}{{ end }}</a>{{ end }}</span>
+            {{ end }}
+            {{ if .Tags }}<span class="dl-tags">{{ range .Tags }}<span class="htag">#{{ . }}</span>{{ end }}</span>{{ end }}
+          </div>
+          {{ end }}
+        </div>
+        {{ end }}
+      </article>
+      {{ end }}
+    </div>
+    <p class="share-foot-note">这是 {{ .Site.Name }} 的收纳箱分享页 · <a href="/">打开全部链接</a></p>
+    {{ else }}
+    <div class="share-missing">
+      <p class="share-missing-ico" aria-hidden="true">📦</p>
+      <h2>分享的链接已不可见</h2>
+      <p>这些链接可能已被隐藏或删除。</p>
+      <a class="share-home-btn" href="/">去首页看看全部链接</a>
+    </div>
+    {{ end }}
+  </main>
+</div>
+
+{{ if or .Site.Contact .Site.Icp .Site.Copyright }}
+<footer class="site-foot">
+  {{ if .Site.Copyright }}<span>{{ .Site.Copyright }}</span>{{ end }}
+  {{ if .Site.Icp }}<span>{{ .Site.Icp }}</span>{{ end }}
+  {{ if .Site.Contact }}<span>联系方式：{{ .Site.Contact }}</span>{{ end }}
+</footer>
+{{ end }}
+
+<script>
+// Same click beacon as the home page (hot list counting).
+function countClick(e) {
+  var a = e.target.closest ? e.target.closest('a[data-click-id]') : null;
+  if (!a) return;
+  var url = '/api/links/' + a.getAttribute('data-click-id') + '/click';
+  if (navigator.sendBeacon) { navigator.sendBeacon(url); }
+  else { fetch(url, { method: 'POST', keepalive: true }).catch(function () {}); }
+}
+document.addEventListener('click', countClick);
+document.addEventListener('auxclick', function (e) { if (e.button === 1) countClick(e); });
+
+// Copy extract code (same helper as the home page).
+document.addEventListener('click', function (e) {
+  var b = e.target.closest('.copy-btn');
+  if (!b) return;
+  var t = b.getAttribute('data-copy') || '';
+  var done = function () { b.textContent = '已复制'; setTimeout(function () { b.textContent = '复制'; }, 1200); };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(t).then(done, done);
+  } else {
+    var ta = document.createElement('textarea');
+    ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } catch (err) {}
+    document.body.removeChild(ta); done();
+  }
+});
+
+// Export the shared links as a bookmark HTML file (importable into
+// browsers) or a plain-text list. Items are read from the rendered
+// cards (title link = name + primary URL), so the export always
+// matches what the visitor sees.
+(function () {
+  function collect() {
+    var out = [];
+    var cards = document.querySelectorAll('.dl .dl-title-link');
+    for (var i = 0; i < cards.length; i++) {
+      out.push({ title: cards[i].textContent.trim(), url: cards[i].href });
+    }
+    return out;
+  }
+  function download(name, content, type) {
+    var blob = new Blob([content], { type: type });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+  function stamp() {
+    var d = new Date();
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate());
+  }
+  function escHTML(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  var htmlBtn = document.getElementById('shareExportHtml');
+  if (htmlBtn) htmlBtn.addEventListener('click', function () {
+    var items = collect();
+    if (!items.length) return;
+    var now = Math.floor(Date.now() / 1000);
+    var rows = items.map(function (it) {
+      return '        <DT><A HREF="' + escHTML(it.url) + '" ADD_DATE="' + now + '">' +
+        escHTML(it.title || it.url) + '</A>';
+    });
+    var html = '<!DOCTYPE NETSCAPE-Bookmark-file-1>\n' +
+      '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">\n' +
+      '<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n' +
+      '    <DT><H3 ADD_DATE="' + now + '">收纳箱分享</H3>\n    <DL><p>\n' +
+      rows.join('\n') + '\n    </DL><p>\n</DL><p>\n';
+    download('收纳箱分享-' + stamp() + '.html', html, 'text/html;charset=utf-8');
+  });
+  var txtBtn = document.getElementById('shareExportTxt');
+  if (txtBtn) txtBtn.addEventListener('click', function () {
+    var items = collect();
+    if (!items.length) return;
+    var lines = items.map(function (it) { return (it.title || it.url) + '\n' + it.url; });
+    download('收纳箱分享-' + stamp() + '.txt', lines.join('\n\n') + '\n', 'text/plain;charset=utf-8');
+  });
+})();
+</script>
+</body>
+</html>

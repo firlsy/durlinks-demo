@@ -488,6 +488,23 @@ func (d *DB) migrate() error {
 		}
 	}
 
+	// ShareBoxes: 收纳箱分享短码 (public share box). New table only,
+	// created here in migrate() with its indexes — never in
+	// schemaStatements (the IX_Links_IsStarred lesson). LinkIds is a
+	// JSON array of publicly visible link ids at mint time; the share
+	// page re-checks visibility per view. Timestamps are isoTime TEXT
+	// like the other B-round tables; ExpiresAt NULL = never expires
+	// (minting currently always sets shareBoxTTL).
+	d.execIgnore(`CREATE TABLE IF NOT EXISTS "ShareBoxes" (
+		"Id" ` + idPK("PK_ShareBoxes") + `,
+		"Code" TEXT NOT NULL,
+		"LinkIds" TEXT NOT NULL,
+		"CreatedAt" TEXT NOT NULL,
+		"ExpiresAt" TEXT NULL
+	)`)
+	d.execIgnore(`CREATE UNIQUE INDEX IF NOT EXISTS "UX_ShareBoxes_Code" ON "ShareBoxes" ("Code")`)
+	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_ShareBoxes_ExpiresAt" ON "ShareBoxes" ("ExpiresAt")`)
+
 	// A recognition task runs in a goroutine: a task still marked running after a
 	// restart has no worker behind it, so it must not sit in "识别中" forever.
 	d.execIgnore(`UPDATE "ImportTasks" SET "Status" = 'failed', "Message" = '服务重启，识别已中止，可点「重新识别」' WHERE "Status" = 'running'`)

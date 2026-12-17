@@ -68,6 +68,12 @@ type App struct {
 	// success/failure already distinguishes intranet port liveness.
 	llmProbeGuard *queryLimiter
 	submitGuard   *queryLimiter
+	// shareBoxGuard caps share-code minting per real IP (收纳箱分享):
+	// the endpoint is unauthenticated and writes a row per call.
+	shareBoxGuard *queryLimiter
+	// shareBoxDaily caps successful share mints per real IP per
+	// Asia/Shanghai calendar day (shareBoxDailyMax).
+	shareBoxDaily *shareBoxDailyLimiter
 	cfg           *Config
 	baseDir       string
 	webMode       string
@@ -221,6 +227,8 @@ func main() {
 		stepUpGuard:     newLoginLimiter(),
 		llmProbeGuard:   newQueryLimiter(time.Minute, 10),
 		submitGuard:     newQueryLimiter(10*time.Minute, 5),
+		shareBoxGuard:   newQueryLimiter(10*time.Minute, 20),
+		shareBoxDaily:   newShareBoxDailyLimiter(shareBoxDailyMax),
 		cfg:             cfg,
 		webMode:         cfg.Web.Mode,
 		adminWebMode:    cfg.Web.AdminMode,
@@ -339,8 +347,10 @@ func (a *App) portGuard(next http.Handler) http.Handler {
 			// Submission is the only write operation allowed on the public port; the path is
 			// hardcoded and never widened to any prefix. The click beacon is the one
 			// addition: POST /api/links/{id}/click, matched by shape so no other
-			// /api/links/* write slips through.
-			if r.Method == http.MethodPost && (path == "/api/submit" ||
+			// /api/links/* write slips through. 收纳箱 share minting
+			// (POST /api/share-box, exact path) is the third: it only
+			// stores ids of already-public links, rate-limited per IP.
+			if r.Method == http.MethodPost && (path == "/api/submit" || path == "/api/share-box" ||
 				(strings.HasPrefix(path, "/api/links/") && strings.HasSuffix(path, "/click"))) {
 				next.ServeHTTP(w, r)
 				return
@@ -510,6 +520,8 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 		mux.HandleFunc("POST /api/submit", a.handleSubmitLink)
 		// Click beacon for the hot list: counts a main-URL click, returns 204.
 		mux.HandleFunc("POST /api/links/{id}/click", a.handleLinkClick)
+		// 收纳箱分享: mint a share code for publicly visible links.
+		mux.HandleFunc("POST /api/share-box", a.handleCreateShareBox)
 		return mux
 	}
 
@@ -735,6 +747,12 @@ func (a *App) publicHandler() http.Handler {
 		// RSS feeds (latest / ?featured=1 / ?hot=1), public port only.
 		if path == "/rss.xml" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 			a.handleRSS(w, r)
+			return
+		}
+		// 收纳箱分享页 /s/{code}: server-rendered in both web modes,
+		// public port only (the admin handler never sees it).
+		if strings.HasPrefix(path, "/s/") {
+			a.handleSharePage(w, r)
 			return
 		}
 		// go mode: the public site is rendered directly by Go, with no frontend build artifacts

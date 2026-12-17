@@ -116,8 +116,8 @@
           {{ end }}
         </div>
 
-        {{ if or .Summary .SubLinks .Tags }}
-        <div class="dl-foot">
+        <div class="dl-foot dl-foot-box">
+          <div class="dl-foot-main">
           {{ if .Summary }}<p class="dl-summary">{{ .Summary }}</p>{{ end }}
           {{ if or .SubLinks .Tags }}
           <div class="dl-right">
@@ -127,8 +127,9 @@
             {{ if .Tags }}<span class="dl-tags">{{ range .Tags }}<span class="htag">#{{ . }}</span>{{ end }}</span>{{ end }}
           </div>
           {{ end }}
+          </div>
+          <button type="button" class="box-btn" data-box-id="{{ .ID }}" data-box-title="{{ .Title }}" data-box-url="{{ .PrimaryURL }}" aria-pressed="false" title="加入收纳箱，可导出或分享给好友">＋ 收纳</button>
         </div>
-        {{ end }}
       </article>
       {{ end }}
     </div>
@@ -160,6 +161,53 @@
   {{ if .Site.Contact }}<span>联系方式：{{ .Site.Contact }}</span>{{ end }}
 </footer>
 {{ end }}
+
+{{/* 收纳箱: localStorage collection + export + share-code minting.
+     Rendered unconditionally (not tied to .Libraries) so the box stays
+     reachable even when every library is hidden. */}}
+<button type="button" class="box-fab" id="boxFab" aria-haspopup="dialog" title="打开收纳箱">
+  <span aria-hidden="true">📦</span> 收纳箱<span class="box-fab-num" id="boxFabNum" hidden>0</span>
+</button>
+
+<dialog class="dlg dlg-box" id="boxDialog" aria-labelledby="boxTitle">
+  <div class="dlg-card">
+    <div class="dlg-head">
+      <div>
+        <h2 class="dlg-title" id="boxTitle">📦 我的收纳箱</h2>
+        <p class="dlg-sub" id="boxSub">收纳的链接保存在本机浏览器，可导出或生成分享链接发给好友。</p>
+      </div>
+      <div class="dlg-head-right">
+        <button type="button" class="dlg-x" data-box-close aria-label="关闭收纳箱">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
+               stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="box-list" id="boxList"></div>
+    <p class="box-empty" id="boxEmpty">收纳箱还是空的，点卡片右下角的「＋ 收纳」把链接放进来。</p>
+
+    <div class="box-share" id="boxShare" hidden>
+      <label class="fg-label" for="boxShareURL">分享链接（90 天内有效）</label>
+      <div class="box-share-row">
+        <input class="fg-input" id="boxShareURL" type="text" readonly>
+        <button type="button" class="btn-primary" id="boxShareCopy">复制</button>
+      </div>
+      <p class="box-share-note" id="boxShareNote"></p>
+    </div>
+    <p class="dlg-err box-err" id="boxErr" role="alert" hidden></p>
+
+    <div class="dlg-foot">
+      <span class="dlg-note" id="boxCount"></span>
+      <div class="dlg-btns box-btns">
+        <button type="button" class="btn-ghost box-clear" id="boxClear">清空</button>
+        <button type="button" class="btn-ghost" id="boxExportTxt">导出文本</button>
+        <button type="button" class="btn-ghost" id="boxExportHtml">导出书签</button>
+        <button type="button" class="btn-primary" id="boxShareBtn">生成分享链接</button>
+      </div>
+    </div>
+  </div>
+</dialog>
 
 {{ if .Libraries }}
 <dialog class="dlg dlg-submit" id="submitDialog" aria-labelledby="submitTitle">
@@ -972,6 +1020,275 @@ document.addEventListener('click', function (e) {
     markRestoreSeen(saved);
     open();
   })();
+})();
+
+// 收纳箱 (collection box): card buttons toggle links into a
+// localStorage list ({id,title,url}); the floating button opens the
+// panel with export (txt / bookmark HTML) and share-link minting
+// (POST /api/share-box -> /s/{code}). Purely local until sharing.
+(function () {
+  var KEY = 'durlinks_box_v1';
+  var MAX = 200;
+  var fab = document.getElementById('boxFab');
+  var fabNum = document.getElementById('boxFabNum');
+  var dlg = document.getElementById('boxDialog');
+  if (!fab || !dlg) return;
+  var listEl = document.getElementById('boxList');
+  var emptyEl = document.getElementById('boxEmpty');
+  var countEl = document.getElementById('boxCount');
+  var errEl = document.getElementById('boxErr');
+  var shareBox = document.getElementById('boxShare');
+  var shareURL = document.getElementById('boxShareURL');
+  var shareNote = document.getElementById('boxShareNote');
+  var busy = false;
+
+  function load() {
+    try {
+      var raw = localStorage.getItem(KEY);
+      var arr = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(arr)) return [];
+      return arr.filter(function (x) {
+        return x && typeof x.id === 'number' && x.id > 0;
+      }).slice(0, MAX);
+    } catch (e) { return []; }
+  }
+  function save(items) {
+    try { localStorage.setItem(KEY, JSON.stringify(items)); } catch (e) { /* private mode: box just won't persist */ }
+  }
+  var items = load();
+
+  function has(id) {
+    for (var i = 0; i < items.length; i++) if (items[i].id === id) return true;
+    return false;
+  }
+
+  function syncButtons() {
+    var btns = document.querySelectorAll('.box-btn');
+    for (var i = 0; i < btns.length; i++) {
+      var id = parseInt(btns[i].getAttribute('data-box-id'), 10);
+      var on = has(id);
+      btns[i].textContent = on ? '✓ 已收纳' : '＋ 收纳';
+      btns[i].classList.toggle('on', on);
+      btns[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+      var card = btns[i].closest ? btns[i].closest('.dl') : null;
+      if (card) card.classList.toggle('dl-boxed', on);
+    }
+    fabNum.textContent = String(items.length);
+    fabNum.hidden = items.length === 0;
+  }
+
+  function showErr(msg) {
+    errEl.textContent = msg || '';
+    errEl.hidden = !msg;
+  }
+
+  function renderList() {
+    listEl.innerHTML = '';
+    items.forEach(function (it) {
+      var row = document.createElement('div');
+      row.className = 'box-item';
+      var main = document.createElement('div');
+      main.className = 'box-item-main';
+      var a = document.createElement('a');
+      a.className = 'box-item-title';
+      a.textContent = it.title || it.url || ('#' + it.id);
+      if (it.url) {
+        a.href = it.url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+      }
+      var u = document.createElement('span');
+      u.className = 'box-item-url';
+      u.textContent = it.url || '';
+      main.appendChild(a);
+      main.appendChild(u);
+      var rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'box-item-rm';
+      rm.textContent = '移除';
+      rm.addEventListener('click', function () {
+        items = items.filter(function (x) { return x.id !== it.id; });
+        save(items);
+        shareBox.hidden = true;
+        showErr('');
+        syncButtons();
+        renderList();
+      });
+      row.appendChild(main);
+      row.appendChild(rm);
+      listEl.appendChild(row);
+    });
+    emptyEl.hidden = items.length > 0;
+    countEl.textContent = items.length ? ('共 ' + items.length + ' 条') : '';
+    var dis = items.length === 0;
+    ['boxClear', 'boxExportTxt', 'boxExportHtml', 'boxShareBtn'].forEach(function (id) {
+      var b = document.getElementById(id);
+      if (b) b.disabled = dis;
+    });
+  }
+
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('.box-btn') : null;
+    if (!b) return;
+    var id = parseInt(b.getAttribute('data-box-id'), 10);
+    if (!id) return;
+    if (has(id)) {
+      items = items.filter(function (x) { return x.id !== id; });
+    } else {
+      if (items.length >= MAX) {
+        window.alert('收纳箱最多放 ' + MAX + ' 条，先导出或清空一些吧。');
+        return;
+      }
+      items.push({
+        id: id,
+        title: b.getAttribute('data-box-title') || '',
+        url: b.getAttribute('data-box-url') || ''
+      });
+    }
+    save(items);
+    syncButtons();
+    if (dlg.open) renderList();
+  });
+
+  function openBox() {
+    showErr('');
+    renderList();
+    if (typeof dlg.showModal === 'function') {
+      dlg.showModal();
+      document.body.classList.add('dlg-open');
+    }
+  }
+  function closeBox() {
+    if (dlg.open) dlg.close();
+    document.body.classList.remove('dlg-open');
+    fab.focus();
+  }
+  fab.addEventListener('click', openBox);
+  dlg.addEventListener('cancel', function (e) { e.preventDefault(); closeBox(); });
+  dlg.addEventListener('close', function () { document.body.classList.remove('dlg-open'); });
+  Array.prototype.forEach.call(dlg.querySelectorAll('[data-box-close]'), function (b) {
+    b.addEventListener('click', closeBox);
+  });
+  // Backdrop click closes the box (nothing to lose, unlike the
+  // submission dialog): a click landing on the dialog element
+  // itself, outside the card.
+  dlg.addEventListener('click', function (e) {
+    if (e.target === dlg) closeBox();
+  });
+
+  document.getElementById('boxClear').addEventListener('click', function () {
+    if (!items.length) return;
+    if (!window.confirm('清空收纳箱里的 ' + items.length + ' 条链接？')) return;
+    items = [];
+    save(items);
+    shareBox.hidden = true;
+    showErr('');
+    syncButtons();
+    renderList();
+  });
+
+  function download(name, content, type) {
+    var blob = new Blob([content], { type: type });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+  function stamp() {
+    var d = new Date();
+    function p(n) { return (n < 10 ? '0' : '') + n; }
+    return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate());
+  }
+  function escHTML(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  document.getElementById('boxExportTxt').addEventListener('click', function () {
+    if (!items.length) return;
+    var lines = items.map(function (it) {
+      return (it.title || it.url) + '\n' + (it.url || '');
+    });
+    download('收纳箱-' + stamp() + '.txt', lines.join('\n\n') + '\n', 'text/plain;charset=utf-8');
+  });
+
+  document.getElementById('boxExportHtml').addEventListener('click', function () {
+    if (!items.length) return;
+    var now = Math.floor(Date.now() / 1000);
+    var rows = items.map(function (it) {
+      return '        <DT><A HREF="' + escHTML(it.url) + '" ADD_DATE="' + now + '">' +
+        escHTML(it.title || it.url) + '</A>';
+    });
+    var html = '<!DOCTYPE NETSCAPE-Bookmark-file-1>\n' +
+      '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">\n' +
+      '<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n' +
+      '    <DT><H3 ADD_DATE="' + now + '">收纳箱</H3>\n    <DL><p>\n' +
+      rows.join('\n') + '\n    </DL><p>\n</DL><p>\n';
+    download('收纳箱-' + stamp() + '.html', html, 'text/html;charset=utf-8');
+  });
+
+  function copyText(t, done) {
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(t).then(done, done);
+    } else {
+      var ta = document.createElement('textarea');
+      ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); } catch (err) {}
+      document.body.removeChild(ta);
+      done();
+    }
+  }
+
+  var shareBtn = document.getElementById('boxShareBtn');
+  shareBtn.addEventListener('click', function () {
+    if (busy || !items.length) return;
+    busy = true;
+    shareBtn.disabled = true;
+    shareBtn.textContent = '生成中…';
+    showErr('');
+    fetch('/api/share-box', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ linkIds: items.map(function (x) { return x.id; }) })
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (!res.ok) throw new Error((data && data.message) || '生成失败，请稍后再试');
+        return data;
+      });
+    }).then(function (data) {
+      var full = location.origin + data.url;
+      shareURL.value = full;
+      shareBox.hidden = false;
+      var note = '已生成，包含 ' + data.count + ' 条链接，链接已复制，发给好友即可。';
+      if (data.requested && data.count < data.requested) {
+        note += '有 ' + (data.requested - data.count) + ' 条已不可见，未包含在分享里。';
+      }
+      shareNote.textContent = note;
+      copyText(full, function () {});
+      shareURL.select();
+    }).catch(function (err) {
+      showErr(err && err.message ? err.message : '网络异常，请稍后再试');
+    }).then(function () {
+      busy = false;
+      shareBtn.disabled = items.length === 0;
+      shareBtn.textContent = '生成分享链接';
+    });
+  });
+
+  document.getElementById('boxShareCopy').addEventListener('click', function () {
+    var b = this;
+    copyText(shareURL.value, function () {
+      b.textContent = '已复制';
+      window.setTimeout(function () { b.textContent = '复制'; }, 1200);
+    });
+  });
+
+  syncButtons();
 })();
 </script>
 </body>

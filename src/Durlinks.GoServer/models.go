@@ -685,7 +685,11 @@ type DedupeSampleDto struct {
 }
 
 type LinkQuery struct {
-	ID            int
+	ID int
+	// IDs restricts to an explicit id set (share-box mint/view).
+	// Combined with public=true it inherits the full public
+	// visibility conditions, so it can never widen exposure.
+	IDs           []int
 	Q             string
 	Group         string
 	Tag           string

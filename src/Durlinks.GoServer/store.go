@@ -78,6 +78,11 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (join, where string, args 
 		args = append(args, q.ID)
 	}
 
+	if len(q.IDs) > 0 {
+		conds = append(conds, `l."Id" IN (`+placeholders(len(q.IDs))+`)`)
+		args = append(args, intsToArgs(q.IDs)...)
+	}
+
 	if q.LibraryID != nil && *q.LibraryID > 0 {
 		conds = append(conds, `l."LibraryId" = ?`)
 		args = append(args, *q.LibraryID)
