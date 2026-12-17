@@ -179,18 +179,19 @@ type adminData struct {
 	// (the same "default library" the import dialog falls back to).
 	DefaultLibID int
 
-	Q         string
-	Src       string
-	Group     string
-	Tag       string
-	Platform  string
-	Page      int
-	PageSize  int
-	Total     int
-	MaxPage   int
-	PrevPage  int
-	NextPage  int
-	PageSizes []int
+	Q              string
+	Src            string
+	ContentChanged bool
+	Group          string
+	Tag            string
+	Platform       string
+	Page           int
+	PageSize       int
+	Total          int
+	MaxPage        int
+	PrevPage       int
+	NextPage       int
+	PageSizes      []int
 
 	BackQuery string
 
@@ -451,13 +452,14 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 	data := adminData{
 		View: view, Title: navTitles[view],
 		User: claims.UniqueName, Role: claims.Role,
-		Initial:  strings.ToUpper(substrRunes(claims.UniqueName, 0, 1)),
-		Q:        strings.TrimSpace(qs.Get("q")),
-		Src:      queryParamAlias(qs, "importSource", "src"),
-		Group:    strings.TrimSpace(qs.Get("group")),
-		Tag:      strings.TrimSpace(qs.Get("tag")),
-		Platform: strings.TrimSpace(qs.Get("platform")),
-		Page:     page, PageSize: size, PageSizes: adminPageSizes,
+		Initial:        strings.ToUpper(substrRunes(claims.UniqueName, 0, 1)),
+		Q:              strings.TrimSpace(qs.Get("q")),
+		Src:            queryParamAlias(qs, "importSource", "src"),
+		ContentChanged: qs.Get("contentChanged") == "1",
+		Group:          strings.TrimSpace(qs.Get("group")),
+		Tag:            strings.TrimSpace(qs.Get("tag")),
+		Platform:       strings.TrimSpace(qs.Get("platform")),
+		Page:           page, PageSize: size, PageSizes: adminPageSizes,
 		NavFolded: qs.Get("nav") == "1",
 		base:      qs,
 	}
@@ -845,6 +847,7 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 			Q: data.Q, Channel: "web", Page: page, PageSize: size,
 			LibraryID: libPtr,
 			Group:     data.Group, Tag: data.Tag, Platform: data.Platform,
+			ContentChanged: data.ContentChanged,
 		}
 		if data.Src != "" {
 			src, ok, err := parseImportSource(data.Src)

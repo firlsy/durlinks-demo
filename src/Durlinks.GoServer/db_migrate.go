@@ -296,6 +296,21 @@ func (d *DB) migrate() error {
 		d.execIgnore(`ALTER TABLE "Links" ADD COLUMN "ManualOkBy" TEXT NOT NULL DEFAULT ''`)
 	}
 
+	// Content-change monitoring (queue round 2): baseline + latest
+	// page title / landing URL from server probes, plus the sticky
+	// 内容已变 flag. Admin-only, never in the public DTO. The partial
+	// index lives here, after the ALTERs (the IX_Links_IsStarred
+	// lesson), and only covers flagged rows.
+	for _, col := range []string{"ContentBaseTitle", "ContentBaseFinalUrl", "ContentLastTitle", "ContentLastFinalUrl", "ContentChangeReason"} {
+		if !d.columnExists("Links", col) {
+			d.execIgnore(`ALTER TABLE "Links" ADD COLUMN "` + col + `" TEXT NOT NULL DEFAULT ''`)
+		}
+	}
+	if !d.columnExists("Links", "ContentChangedAt") {
+		d.execIgnore(`ALTER TABLE "Links" ADD COLUMN "ContentChangedAt" ` + tsType + ` NULL`)
+	}
+	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_Links_ContentChangedAt" ON "Links" ("ContentChangedAt")`)
+
 	// Site-wide library hiding: IsSiteHidden is the master switch above the
 	// web/client channel switches. A hidden library (and its links) vanishes
 	// from every surface except the manage-libraries dialog; data is kept and
@@ -367,7 +382,8 @@ func (d *DB) migrate() error {
 		"Url" TEXT,
 		"StreakAfter" INTEGER,
 		"HiddenAfter" ` + boolCol + `,
-		"Applied" ` + boolCol + `
+		"Applied" ` + boolCol + `,
+		"ContentChange" TEXT
 	)`)
 	// Databases that already have CheckHistory from the first B-round
 	// build get the four columns added here, in migrate() only — never
@@ -384,6 +400,11 @@ func (d *DB) migrate() error {
 	}
 	if !d.columnExists("CheckHistory", "Applied") {
 		d.execIgnore(`ALTER TABLE "CheckHistory" ADD COLUMN "Applied" ` + boolCol)
+	}
+	// Content-change event text (queue round 2): non-empty only on
+	// the probe that raised/updated/cleared the 内容已变 flag.
+	if !d.columnExists("CheckHistory", "ContentChange") {
+		d.execIgnore(`ALTER TABLE "CheckHistory" ADD COLUMN "ContentChange" TEXT`)
 	}
 	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_CheckHistory_Link_Checked" ON "CheckHistory" ("LinkId", "CheckedAt")`)
 	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_CheckHistory_CheckedAt" ON "CheckHistory" ("CheckedAt")`)

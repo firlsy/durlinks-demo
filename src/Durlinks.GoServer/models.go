@@ -211,6 +211,10 @@ type LinkDto struct {
 	// CheckStatus='ok' as 检测可用， never who vouched for it).
 	ManualOkAt *string `json:"manualOkAt"`
 	ManualOkBy string  `json:"manualOkBy"`
+	// ContentChangedAt/ContentChangeReason are the content-change
+	// monitor flag (admin-only: the public DTO leaves them nil/"").
+	ContentChangedAt    *string `json:"contentChangedAt"`
+	ContentChangeReason string  `json:"contentChangeReason"`
 }
 
 type PagedResult struct {
@@ -717,8 +721,11 @@ type LinkQuery struct {
 	// CheckStatus filters by probe status: an exact status value (ok/broken/...),
 	// or the sentinels "failed" (broken set) and "unprobed" (never checked).
 	CheckStatus string
-	Page        int
-	PageSize    int
+	// ContentChanged restricts the admin list to rows flagged
+	// 内容已变 by the content monitor. Ignored on the public query.
+	ContentChanged bool
+	Page           int
+	PageSize       int
 }
 
 // APIError is the unified error body: { "message": "..." }.

@@ -127,6 +127,12 @@ type checkResult struct {
 	FinalURL  string
 	Err       string
 	LatencyMs int
+	// Page observation for content-change monitoring (server probes
+	// of HTML pages only): the extracted <title>, parking markers,
+	// and whether the body was actually read.
+	PageTitle    string
+	PageParked   bool
+	PageBodyRead bool
 }
 
 // cleanCheckURL validates the probe target before any network activity. Malformed
@@ -189,7 +195,7 @@ func (a *App) checkOneLink(ctx context.Context, rawURL string) checkResult {
 		// 没有证据就不判 blocked。嗅探命中时 Err 留下证据（与 200 路径的
 		// “疑似人机验证页”对应），否则管理员只能从状态反推判定依据。
 		if resp.StatusCode == http.StatusServiceUnavailable && isHTMLResponse(resp) {
-			if a.sniffChallengePage(ctx, target) {
+			if a.fetchCheckPage(ctx, target, resp).challenge {
 				res.Err = "HTTP 503 Service Unavailable（正文含人机验证标记）"
 			} else {
 				res.Status = checkWarn
@@ -214,9 +220,19 @@ func (a *App) checkOneLink(ctx context.Context, rawURL string) checkResult {
 	// cannot tell a challenge page from a real page. Browser ok is therefore
 	// treated as a weak signal in storeCheckResultSource, never overwriting
 	// a server verdict.
-	if isHTMLResponse(resp) && a.sniffChallengePage(ctx, target) {
-		res.Status = checkBlocked
-		res.Err = "疑似人机验证页（HTTP 200 返回验证页面）"
+	if isHTMLResponse(resp) {
+		page := a.fetchCheckPage(ctx, target, resp)
+		// Content observation rides along even when the page turns
+		// out to be a challenge wall: the title/landing drift is
+		// still admin-visible signal, and the verdict below is
+		// decided by the challenge markers alone.
+		res.PageTitle = page.title
+		res.PageParked = page.parked
+		res.PageBodyRead = page.bodyRead
+		if page.challenge {
+			res.Status = checkBlocked
+			res.Err = "疑似人机验证页（HTTP 200 返回验证页面）"
+		}
 	}
 	return res
 }
@@ -250,34 +266,58 @@ var checkChallengeMarkers = []string{
 	"attention required",
 }
 
-// sniffChallengePage fetches the first 8 KB of target with a ranged GET and
-// reports whether the body looks like a bot-challenge page. The GET
-// response's status is ignored — the HEAD status already decided the verdict;
-// the sniff only reads the body for markers. Any fetch/read failure returns
-// false (not a challenge): the caller keeps its original verdict. There is
-// no debug log level in this codebase (a.logf writes to the standard log),
-// so sniff failures are silent by design rather than spamming the log once
-// per challenged link.
-func (a *App) sniffChallengePage(ctx context.Context, target string) bool {
-	resp, err := a.doCheckRequest(ctx, http.MethodGet, target)
-	if err != nil {
-		return false
+// checkPageInfo is what one ranged-GET body read yields: challenge
+// markers for the verdict, plus the title/parking observation for
+// content-change monitoring.
+type checkPageInfo struct {
+	challenge bool
+	title     string
+	parked    bool
+	bodyRead  bool
+}
+
+// fetchCheckPage reads the first 64 KB of the page body — from the
+// probe response itself when it already was a GET, else one ranged
+// GET — and extracts challenge markers, <title> and parking markers.
+// The GET response's status is ignored — the HEAD status already
+// decided the verdict. Any fetch/read failure returns the zero value
+// (not a challenge, no observation): the caller keeps its original
+// verdict and no content conclusion is drawn. Failures are silent by
+// design rather than spamming the log once per challenged link.
+func (a *App) fetchCheckPage(ctx context.Context, target string, probeResp *http.Response) checkPageInfo {
+	var body []byte
+	if probeResp != nil && probeResp.Request != nil && probeResp.Request.Method == http.MethodGet && probeResp.Body != nil {
+		b, err := io.ReadAll(io.LimitReader(probeResp.Body, 65536))
+		if err != nil {
+			return checkPageInfo{}
+		}
+		body = b
+	} else {
+		resp, err := a.doCheckRequest(ctx, http.MethodGet, target)
+		if err != nil {
+			return checkPageInfo{}
+		}
+		defer closeCheckResponse(resp)
+		if resp.Body == nil {
+			return checkPageInfo{}
+		}
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
+		if err != nil {
+			return checkPageInfo{}
+		}
+		body = b
 	}
-	defer closeCheckResponse(resp)
-	if resp.Body == nil {
-		return false
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8192))
-	if err != nil {
-		return false
-	}
-	low := strings.ToLower(string(body))
+	text := string(body)
+	low := strings.ToLower(text)
+	info := checkPageInfo{bodyRead: true, title: parsePageMeta(text).Title}
+	info.parked = detectParkedPage(info.title, text)
 	for _, m := range checkChallengeMarkers {
 		if strings.Contains(low, m) {
-			return true
+			info.challenge = true
+			break
 		}
 	}
-	return false
+	return info
 }
 
 // isHTMLResponse reports whether the response claims to be an HTML document.
@@ -325,7 +365,7 @@ func (a *App) doCheckRequest(ctx context.Context, method, target string) (*http.
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
 	if method == http.MethodGet {
 		// Keep a fallback probe from downloading a whole installer.
-		req.Header.Set("Range", "bytes=0-8191")
+		req.Header.Set("Range", "bytes=0-65535")
 	}
 	return linkCheckClient.Do(req)
 }
@@ -925,15 +965,43 @@ func (a *App) storeCheckResultTxForURLTask(tx *sql.Tx, id int, res checkResult, 
 	// the server one it read before the server write landed. The browser
 	// UPDATE additionally carries AND CheckSource<>'server' as a
 	// conditional-write guard, checked via RowsAffected.
-	selectSQL := `SELECT "Url","IsDeleted","SubmissionState","CheckStatus","CheckSource","CheckFailedAt","CheckFailStreak","AutoHiddenAt","IsHidden","ManualOkAt" FROM "Links" WHERE "Id" = ?`
+	selectSQL := `SELECT "Url","IsDeleted","SubmissionState","CheckStatus","CheckSource","CheckFailedAt","CheckFailStreak","AutoHiddenAt","IsHidden","ManualOkAt",COALESCE("ContentBaseTitle",''),COALESCE("ContentBaseFinalUrl",''),COALESCE("ContentLastTitle",''),COALESCE("ContentLastFinalUrl",''),"ContentChangedAt",COALESCE("ContentChangeReason",'') FROM "Links" WHERE "Id" = ?`
 	if a.db.pg {
 		selectSQL += ` FOR UPDATE`
 	}
 	var curURL, oldStatus, oldSource string
 	var oldFailedAtRaw, oldAutoHiddenRaw, oldHiddenRaw, deletedRaw, manualOkAtRaw any
 	var oldStreak, submissionState int
+	var content contentState
+	var contentChangedAtRaw any
 	readErr := tx.QueryRow(a.db.Rebind(selectSQL), id).
-		Scan(&curURL, &deletedRaw, &submissionState, &oldStatus, &oldSource, &oldFailedAtRaw, &oldStreak, &oldAutoHiddenRaw, &oldHiddenRaw, &manualOkAtRaw)
+		Scan(&curURL, &deletedRaw, &submissionState, &oldStatus, &oldSource, &oldFailedAtRaw, &oldStreak, &oldAutoHiddenRaw, &oldHiddenRaw, &manualOkAtRaw,
+			&content.baseTitle, &content.baseFinalURL, &content.lastTitle, &content.lastFinalURL, &contentChangedAtRaw, &content.reason)
+	if t := scanTime(contentChangedAtRaw); !t.IsZero() {
+		content.changedAt = isoTime(t)
+	}
+	// Content-change evaluation (server probes only; a browser probe
+	// cannot read the page). Computed once here so the manual-ok,
+	// browser-loser and normal paths all fold the same observation.
+	contentEvent := ""
+	if source != checkTaskSourceBrowser {
+		content, contentEvent = evaluateContentChange(content, extractFirstURL(curURL), res.FinalURL,
+			contentObservation{title: res.PageTitle, parked: res.PageParked, bodyRead: res.PageBodyRead},
+			res.HTTP, isoTime(time.Now()))
+	}
+	contentChangedArg := func() any {
+		if content.changedAt == "" {
+			return nil
+		}
+		return content.changedAt
+	}
+	// contentSetSQL/contentArgs splice the content columns into an
+	// UPDATE ... SET list (manual-ok stamp and the normal verdict
+	// write share them).
+	contentSetSQL := `"ContentBaseTitle" = ?, "ContentBaseFinalUrl" = ?, "ContentLastTitle" = ?, "ContentLastFinalUrl" = ?, "ContentChangedAt" = ?, "ContentChangeReason" = ?`
+	contentArgs := func() []any {
+		return []any{content.baseTitle, content.baseFinalURL, content.lastTitle, content.lastFinalURL, contentChangedArg(), content.reason}
+	}
 	// probeURL is the first URL the probe actually fetched, recorded on
 	// the history row: the dispatch-time URL when bound, else the row's
 	// current first URL (unbound legacy callers probed the row itself).
@@ -980,7 +1048,11 @@ func (a *App) storeCheckResultTxForURLTask(tx *sql.Tx, id int, res checkResult, 
 	// row's current hidden state.
 	stampManualLoser := func() error {
 		checked := isoTime(time.Now())
-		wres, werr := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "CheckedAt" = ? WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1`), checked, id)
+		// The verdict does not land, but the content observation
+		// does: manual-ok links are monitored like any other, the
+		// mark only pins the availability judgement.
+		wres, werr := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "CheckedAt" = ?, `+contentSetSQL+` WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1`),
+			append([]any{checked}, append(contentArgs(), id)...)...)
 		if werr != nil {
 			return werr
 		}
@@ -990,7 +1062,7 @@ func (a *App) storeCheckResultTxForURLTask(tx *sql.Tx, id int, res checkResult, 
 		a.appendCheckHistoryBestEffort(tx, id, checkHistoryEntry{
 			checkedAt: checked, res: res, source: source, taskID: taskID,
 			url: probeURL, streakAfter: 0, hiddenAfter: scanBool(oldHiddenRaw),
-			applied: false,
+			applied: false, contentChange: contentEvent,
 		})
 		return nil
 	}
@@ -1103,12 +1175,13 @@ func (a *App) storeCheckResultTxForURLTask(tx *sql.Tx, id int, res checkResult, 
 	// The ManualOkAt predicate rides on the UPDATE too (not just the
 	// locked read), so a mark landing between read and write — on an
 	// engine/path without the row lock — still wins over this verdict.
-	updateSQL := `UPDATE "Links" SET "CheckStatus" = ?, "CheckHttp" = ?, "CheckError" = ?, "CheckLatency" = ?, "CheckedAt" = ?, "CheckSource" = ?, "CheckFailedAt" = ?, "CheckFailStreak" = ?, "IsHidden" = ?, "AutoHiddenAt" = ?, "CheckAi" = '', "CheckAiAt" = NULL WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False() + ` AND "SubmissionState" <> 1 AND "ManualOkAt" IS NULL`
+	updateSQL := `UPDATE "Links" SET "CheckStatus" = ?, "CheckHttp" = ?, "CheckError" = ?, "CheckLatency" = ?, "CheckedAt" = ?, "CheckSource" = ?, "CheckFailedAt" = ?, "CheckFailStreak" = ?, "IsHidden" = ?, "AutoHiddenAt" = ?, "CheckAi" = '', "CheckAiAt" = NULL, ` + contentSetSQL + ` WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False() + ` AND "SubmissionState" <> 1 AND "ManualOkAt" IS NULL`
 	if source == checkTaskSourceBrowser {
 		updateSQL += ` AND COALESCE("CheckSource",'') <> 'server'`
 	}
 	wres, err := tx.Exec(a.db.Rebind(updateSQL),
-		res.Status, res.HTTP, res.Err, res.LatencyMs, checked, source, newFailedAt, newStreak, a.db.BoolValue(newHidden), newAutoHidden, id)
+		append([]any{res.Status, res.HTTP, res.Err, res.LatencyMs, checked, source, newFailedAt, newStreak, a.db.BoolValue(newHidden), newAutoHidden},
+			append(contentArgs(), id)...)...)
 	if err != nil {
 		return err
 	}
@@ -1139,7 +1212,7 @@ func (a *App) storeCheckResultTxForURLTask(tx *sql.Tx, id int, res checkResult, 
 	a.appendCheckHistoryBestEffort(tx, id, checkHistoryEntry{
 		checkedAt: checked, res: res, source: source, taskID: taskID,
 		url: probeURL, streakAfter: newStreak, hiddenAfter: newHidden,
-		applied: true,
+		applied: true, contentChange: contentEvent,
 	})
 	return nil
 }

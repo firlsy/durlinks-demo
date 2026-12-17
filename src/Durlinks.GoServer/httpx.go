@@ -188,6 +188,9 @@ func parseLinkQuery(r *http.Request) (LinkQuery, error) {
 			q.CheckStatus = v
 		}
 	}
+	if r.URL.Query().Get("contentChanged") == "1" {
+		q.ContentChanged = true
+	}
 	for _, v := range queryStrings(r, "importSources") {
 		if src, ok, err := parseImportSource(v); err != nil {
 			return q, err

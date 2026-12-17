@@ -34,6 +34,9 @@ type CheckRowDto struct {
 	// shows who vouched for the row (Source is then 'manual').
 	ManualOkAt *string `json:"manualOkAt"`
 	ManualOkBy string  `json:"manualOkBy"`
+	// ContentChangedAt/ContentChangeReason: the content monitor flag.
+	ContentChangedAt    *string `json:"contentChangedAt"`
+	ContentChangeReason string  `json:"contentChangeReason"`
 }
 
 type CheckGroup struct {
@@ -91,6 +94,8 @@ func (a *App) handleListChecks(w http.ResponseWriter, r *http.Request) {
 		// Manual-ok rows are ok by construction; explicit guard for
 		// inconsistent marked-but-failed rows, matching checkCounts.
 		where += ` AND ` + checkFailedSQL(`l."CheckStatus"`) + ` AND l."ManualOkAt" IS NULL`
+	case "contentChanged":
+		where += ` AND l."ContentChangedAt" IS NOT NULL`
 	case "ok", checkBroken, checkBlocked, checkWarn, checkUnreachable, checkTimeout, checkUnsupported:
 		where += ` AND l."CheckStatus" = ?`
 		args = append(args, status)
@@ -128,7 +133,7 @@ func (a *App) handleListChecks(w http.ResponseWriter, r *http.Request) {
 	}
 	offset := (page - 1) * size
 	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT l."Id", l."Title", l."Url", l."LinkType", lib."Id", lib."Name",
-		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckAi", l."CheckAiAt", l."CheckSource", l."AutoHiddenAt", l."ManualOkAt", COALESCE(l."ManualOkBy", '')
+		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckAi", l."CheckAiAt", l."CheckSource", l."AutoHiddenAt", l."ManualOkAt", COALESCE(l."ManualOkBy", ''), l."ContentChangedAt", COALESCE(l."ContentChangeReason", '')
 		FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"
 		WHERE `+where+` ORDER BY lib."SortOrder", lib."Id", l."SortOrder", l."Id" LIMIT ? OFFSET ?`), append(args, size, offset)...)
 	if err != nil {
@@ -146,10 +151,11 @@ func (a *App) handleListChecks(w http.ResponseWriter, r *http.Request) {
 			checkedAt, aiAt   any
 			autoHiddenAt      any
 			manualOkAt        any
+			contentChangedAt  any
 			httpCode, latency int
 		)
 		if err := rows.Scan(&it.ID, &it.Title, &it.URL, &it.LinkType, &libID, &libName,
-			&it.Status, &httpCode, &it.Error, &latency, &checkedAt, &it.Ai, &aiAt, &it.Source, &autoHiddenAt, &manualOkAt, &it.ManualOkBy); err != nil {
+			&it.Status, &httpCode, &it.Error, &latency, &checkedAt, &it.Ai, &aiAt, &it.Source, &autoHiddenAt, &manualOkAt, &it.ManualOkBy, &contentChangedAt, &it.ContentChangeReason); err != nil {
 			writeInternalErr(w, err)
 			return
 		}
@@ -173,6 +179,10 @@ func (a *App) handleListChecks(w http.ResponseWriter, r *http.Request) {
 		if t := scanTime(manualOkAt); !t.IsZero() {
 			s := isoTime(t)
 			it.ManualOkAt = &s
+		}
+		if t := scanTime(contentChangedAt); !t.IsZero() {
+			s := isoTime(t)
+			it.ContentChangedAt = &s
 		}
 		items = append(items, it)
 	}
@@ -268,7 +278,7 @@ func (a *App) checkGroupItems(where string, args []any, libraryID *int, limit in
 		groupWhere += ` AND l."LibraryId" IS NULL`
 	}
 	query := `SELECT l."Id", l."Title", l."Url", l."LinkType", lib."Id", lib."Name",
-		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckAi", l."CheckAiAt", l."CheckSource", l."AutoHiddenAt", l."ManualOkAt", COALESCE(l."ManualOkBy", '')
+		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckAi", l."CheckAiAt", l."CheckSource", l."AutoHiddenAt", l."ManualOkAt", COALESCE(l."ManualOkBy", ''), l."ContentChangedAt", COALESCE(l."ContentChangeReason", '')
 		FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"
 		WHERE ` + groupWhere + `
 		ORDER BY CASE WHEN ` + checkFailedSQL(`l."CheckStatus"`) + ` AND l."ManualOkAt" IS NULL THEN 0
@@ -290,10 +300,11 @@ func (a *App) checkGroupItems(where string, args []any, libraryID *int, limit in
 			checkedAt, aiAt   any
 			autoHiddenAt      any
 			manualOkAt        any
+			contentChangedAt  any
 			httpCode, latency int
 		)
 		if err := rows.Scan(&it.ID, &it.Title, &it.URL, &it.LinkType, &libID, &libName,
-			&it.Status, &httpCode, &it.Error, &latency, &checkedAt, &it.Ai, &aiAt, &it.Source, &autoHiddenAt, &manualOkAt, &it.ManualOkBy); err != nil {
+			&it.Status, &httpCode, &it.Error, &latency, &checkedAt, &it.Ai, &aiAt, &it.Source, &autoHiddenAt, &manualOkAt, &it.ManualOkBy, &contentChangedAt, &it.ContentChangeReason); err != nil {
 			return nil, err
 		}
 		it.LibraryID = nullableInt(libID)
@@ -316,6 +327,10 @@ func (a *App) checkGroupItems(where string, args []any, libraryID *int, limit in
 		if t := scanTime(manualOkAt); !t.IsZero() {
 			s := isoTime(t)
 			it.ManualOkAt = &s
+		}
+		if t := scanTime(contentChangedAt); !t.IsZero() {
+			s := isoTime(t)
+			it.ContentChangedAt = &s
 		}
 		out = append(out, it)
 	}
@@ -377,7 +392,7 @@ func groupCheckRows(items []CheckRowDto) []CheckGroup {
 // what the list can show.
 func (a *App) checkCounts() (map[string]int, error) {
 	out := map[string]int{}
-	var total, ok, failed, unchecked, unsupported, autohidden, browserFailed int
+	var total, ok, failed, unchecked, unsupported, autohidden, browserFailed, contentChanged int
 	err := a.db.sql.QueryRow(`
 		SELECT COUNT(*),
 			COALESCE(SUM(CASE WHEN l."CheckStatus" = 'ok' OR l."ManualOkAt" IS NOT NULL THEN 1 ELSE 0 END),0),
@@ -385,8 +400,9 @@ func (a *App) checkCounts() (map[string]int, error) {
 			COALESCE(SUM(CASE WHEN l."CheckStatus" = '' AND l."ManualOkAt" IS NULL THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN l."CheckStatus" = 'unsupported' AND l."ManualOkAt" IS NULL THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN l."AutoHiddenAt" IS NOT NULL AND l."ManualOkAt" IS NULL THEN 1 ELSE 0 END),0),
-			COALESCE(SUM(CASE WHEN `+checkFailedSQL(`l."CheckStatus"`)+` AND COALESCE(l."CheckSource",'') = 'browser' AND l."ManualOkAt" IS NULL THEN 1 ELSE 0 END),0)
-		FROM "Links" l WHERE l."IsDeleted" = `+a.db.False()+` AND l."SubmissionState" <> 1 AND `+a.db.siteVisibleLinkCond("l")).Scan(&total, &ok, &failed, &unchecked, &unsupported, &autohidden, &browserFailed)
+			COALESCE(SUM(CASE WHEN `+checkFailedSQL(`l."CheckStatus"`)+` AND COALESCE(l."CheckSource",'') = 'browser' AND l."ManualOkAt" IS NULL THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN l."ContentChangedAt" IS NOT NULL THEN 1 ELSE 0 END),0)
+		FROM "Links" l WHERE l."IsDeleted" = `+a.db.False()+` AND l."SubmissionState" <> 1 AND `+a.db.siteVisibleLinkCond("l")).Scan(&total, &ok, &failed, &unchecked, &unsupported, &autohidden, &browserFailed, &contentChanged)
 	if err != nil {
 		return nil, err
 	}
@@ -400,6 +416,7 @@ func (a *App) checkCounts() (map[string]int, error) {
 	// (same failed-state set and scope, CheckSource='browser'), so the
 	// UI can separate "浏览器判定异常" from server-confirmed failures.
 	out["browserFailed"] = browserFailed
+	out["contentChanged"] = contentChanged
 	return out, nil
 }
 

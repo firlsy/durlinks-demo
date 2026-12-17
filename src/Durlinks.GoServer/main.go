@@ -561,6 +561,7 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/admin/links/batch/star", a.handleBatchStarred)
 	mux.HandleFunc("POST /api/admin/links/{id}/manual-ok", a.handleSetManualOk)
 	mux.HandleFunc("POST /api/admin/links/batch/manual-ok", a.handleBatchManualOk)
+	mux.HandleFunc("POST /api/admin/links/{id}/content-confirm", a.handleConfirmContentChange)
 	mux.HandleFunc("POST /api/admin/links/featured/order", a.handleFeaturedOrder)
 	mux.HandleFunc("PATCH /api/admin/links/batch/hidden", a.handleBatchHidden)
 	mux.HandleFunc("DELETE /api/admin/links/batch", a.handleBatchDelete)

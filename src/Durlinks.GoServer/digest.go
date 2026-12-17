@@ -112,12 +112,49 @@ func (a *App) buildWeeklyDigestWindow(end, since time.Time, window time.Duration
 			return "", 0, err
 		}
 	}
+	// Content-change section: rows first flagged 内容已变 inside the
+	// same window (ContentChangedAt keeps the first flag time, so a
+	// still-unconfirmed change is reported once, not every week).
+	// Manual-ok rows DO appear here — monitoring applies to them;
+	// only the failure section excludes them.
+	changedWhere := `l."IsDeleted" = ` + a.db.False() + ` AND l."SubmissionState" <> 1 AND ` + a.db.siteVisibleLinkCond("l") +
+		` AND l."ContentChangedAt" IS NOT NULL AND l."ContentChangedAt" > ? AND l."ContentChangedAt" <= ?`
+	var changedTotal int
+	if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "Links" l WHERE `+changedWhere), args...).Scan(&changedTotal); err != nil {
+		return "", 0, err
+	}
+	type changedItem struct{ title, reason string }
+	var changedItems []changedItem
+	if changedTotal > 0 {
+		rows, err := a.db.sql.Query(a.db.Rebind(`SELECT l."Title", COALESCE(l."ContentChangeReason",'') FROM "Links" l WHERE `+changedWhere+
+			fmt.Sprintf(` ORDER BY l."ContentChangedAt" DESC, l."Id" DESC LIMIT %d`, digestMaxItems)), args...)
+		if err != nil {
+			return "", 0, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var it changedItem
+			if err := rows.Scan(&it.title, &it.reason); err != nil {
+				return "", 0, err
+			}
+			it.title = digestSingleLine(truncateRunes(strings.TrimSpace(it.title), 40))
+			it.reason = digestSingleLine(truncateRunes(it.reason, 80))
+			changedItems = append(changedItems, it)
+		}
+		if err := rows.Err(); err != nil {
+			return "", 0, err
+		}
+	}
+
 	var b strings.Builder
 	b.WriteString("【DurLinks-demo】失效周汇总\n")
 	b.WriteString("统计周期：" + start.Format("2006-01-02") + " ~ " + end.Format("2006-01-02") + "\n")
-	if total == 0 {
+	if total == 0 && changedTotal == 0 {
 		b.WriteString("无新增失效")
 		return b.String(), 0, nil
+	}
+	if total == 0 {
+		b.WriteString("无新增失效\n")
 	}
 	if total > digestMaxItems {
 		fmt.Fprintf(&b, "新增失效 %d 条（仅列前 %d 条）：\n", total, digestMaxItems)
@@ -126,6 +163,16 @@ func (a *App) buildWeeklyDigestWindow(end, since time.Time, window time.Duration
 	}
 	for _, it := range items {
 		fmt.Fprintf(&b, "- %s（%s）→ %s\n", it.Title, it.Domain, it.Reason)
+	}
+	if changedTotal > 0 {
+		if changedTotal > digestMaxItems {
+			fmt.Fprintf(&b, "内容已变 %d 条（仅列前 %d 条）：\n", changedTotal, digestMaxItems)
+		} else {
+			fmt.Fprintf(&b, "内容已变 %d 条：\n", changedTotal)
+		}
+		for _, it := range changedItems {
+			fmt.Fprintf(&b, "- %s：%s\n", it.title, it.reason)
+		}
 	}
 	return strings.TrimRight(b.String(), "\n"), total, nil
 }

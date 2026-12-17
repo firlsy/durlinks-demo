@@ -3160,6 +3160,25 @@
     return ' <span class="badge manual-ok" title="' +
       esc('人工标记可用：检测结果不再改变状态 · ' + parts.join(' · ')) + '">人工可用</span>';
   }
+  // 内容已变徽记：标题大改/跳转新域名/停放页，原因进 title。
+  function contentChangedBadge(it) {
+    if (!it || !it.contentChangedAt) return '';
+    return ' <span class="badge content-changed" title="' +
+      esc('内容已变：' + (it.contentChangeReason || '') + ' · ' + (fmtCheckTime(it.contentChangedAt) || it.contentChangedAt)) +
+      '">内容已变</span>';
+  }
+  // 确认无误：清标记并以最新观测为新基线。检测列表就地刷新，
+  // 发布列表（SSR）整页刷新。
+  window.confirmContentChange = function (id, btn) {
+    if (btn && btn.disabled) return;
+    if (btn) btn.disabled = true;
+    api('/api/admin/links/' + id + '/content-confirm', 'POST', {}).then(function (r) {
+      if (!r.ok) { if (btn) btn.disabled = false; flash(r.data.message || '操作失败', true); return; }
+      flash('已确认无误，内容基线已更新');
+      if (document.getElementById('checkList')) loadChecks(checkPage);
+      else setTimeout(function () { location.reload(); }, 600);
+    }).catch(function () { if (btn) btn.disabled = false; flash('操作失败，请重试', true); });
+  };
   // ---------- Check history (per link, kept 90 days) ----------
   // One renderer, two hosts: the section inside the link editor and the
   // standalone modal opened from check-list rows. Each host owns its state
@@ -3190,6 +3209,9 @@
     var marks = '';
     if (it.applied === false) {
       marks += ' <span class="badge" title="浏览器弱结论未覆盖服务端判定，链接当前状态以服务端结论为准">未覆盖服务端判定</span>';
+    }
+    if (it.contentChange) {
+      marks += ' <span class="badge content-changed" title="' + esc(it.contentChange) + '">内容已变</span>';
     }
     if (it.hiddenAfter === true) {
       // Streak >= 3 is the auto-hide threshold; a hidden row below it
@@ -3678,6 +3700,7 @@
         chip('failed', '异常', counts.failed || 0) +
         chip('unchecked', '未检测', counts.unchecked || 0) +
         ((counts.unsupported || 0) ? chip('unsupported', '不支持', counts.unsupported) : '') +
+        ((counts.contentChanged || 0) ? chip('contentChanged', '内容已变', counts.contentChanged) : '') +
         ((counts.browserFailed || 0) ? '<span class="hint" title="浏览器弱结论不覆盖服务端判定、不驱动自动隐藏">异常中含浏览器判定 ' + counts.browserFailed + ' 条</span>' : '') +
         filteredNote;
     }
@@ -3711,7 +3734,7 @@
           '<td><div class="task-preview-title">' + esc(it.title || '（无标题）') + '</div>' +
             '<a class="check-url" href="' + esc(it.url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(it.url) + '">' + esc(it.url) + '</a>' +
             ai + err + '</td>' +
-          '<td>' + checkBadge(it.status, it.statusLabel) + manualOkBadge(it) +
+           '<td>' + checkBadge(it.status, it.statusLabel) + manualOkBadge(it) + contentChangedBadge(it) +
             (it.source === 'browser' ? ' <span class="badge check-src-browser" title="最近一次由浏览器检测（看不到 HTTP 状态码）">浏览器</span>' : '') +
             ((it.autoHiddenAt || it.autoHidden) ? ' <span class="badge auto-hidden" title="因多次服务端检测失效已被自动隐藏，前台不展示；服务端重检探活或手动取消隐藏可恢复">自动隐藏</span>' : '') + '</td>' +
           '<td style="white-space:nowrap">' + (httpCode ? 'HTTP ' + httpCode : '') + (latency ? '<br>' + latency : '') + '</td>' +
@@ -3723,6 +3746,7 @@
               (it.ai ? ' class="ai-done"' : '') +
               ' title="' + (it.ai ? '已有 AI 分析，点击重新分析' : (canAnalyze ? '让 AI 分析异常原因并给出建议' : '仅异常行可分析')) + '">AI</button>' +
             // id 是后端整数、布尔是字面量，onclick 无字符串插值（同检测/AI 按钮口径）。
+            (it.contentChangedAt ? '<button onclick="confirmContentChange(' + it.id + ',this)" title="确认内容变更无误，清除标记并更新基线">确认无误</button>' : '') +
             '<button onclick="setManualOk(' + it.id + ',' + (manualOk ? 'false' : 'true') + ',this)"' +
               ' title="' + (manualOk ? '取消人工可用标记，恢复以检测结果为准' : '检测误判时人工标记为可用，标记后检测结果不再改变状态') + '">' +
               (manualOk ? '取消标记' : '标记可用') + '</button>' +

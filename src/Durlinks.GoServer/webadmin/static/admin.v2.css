@@ -1047,6 +1047,9 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .console .badge.manual-ok { background: #e0f2fe; color: #0369a1; border-color: #bae6fd; border-style: dashed; }
 /* 发布列表标题列是纵向 flex，徽记别被拉满整行。 */
 .console .cell-name .badge.manual-ok { align-self: flex-start; margin-top: 2px; }
+/* 内容已变：标题大改/跳转新域名/停放页，紫色与状态徽记分开。 */
+.console .badge.content-changed { background: #f3e8ff; color: #7e22ce; border-color: #e9d5ff; }
+.console .cell-name .badge.content-changed { align-self: flex-start; margin-top: 2px; }
 
 /* ---------- 数据备份与恢复 ---------- */
 .console .backup-panel { margin-top: 16px; }

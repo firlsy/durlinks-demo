@@ -1384,6 +1384,14 @@ func (a *App) updateLinkOnce(w http.ResponseWriter, r *http.Request, id int, dto
 			add("CheckFailStreak", 0)
 			add("CheckAi", "")
 			add("CheckAiAt", nil)
+			// Content baseline describes the old address too: drop
+			// it so the next probe re-baselines without alerting.
+			add("ContentBaseTitle", "")
+			add("ContentBaseFinalUrl", "")
+			add("ContentLastTitle", "")
+			add("ContentLastFinalUrl", "")
+			add("ContentChangedAt", nil)
+			add("ContentChangeReason", "")
 			if !storedAutoHidden.IsZero() {
 				add("AutoHiddenAt", nil)
 				if dto.IsHidden == nil {

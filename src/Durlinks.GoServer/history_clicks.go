@@ -57,6 +57,10 @@ type CheckHistoryDto struct {
 	// visibility, but it never overwrote the server judgement. Nil on
 	// pre-column rows (all of which were applied verdicts).
 	Applied *bool `json:"applied"`
+	// ContentChange is the content-monitoring event this probe
+	// raised/updated/cleared ("" on ordinary probes and pre-column
+	// rows).
+	ContentChange string `json:"contentChange"`
 }
 
 // CheckHistoryPagedResult mirrors PagedResult's shape for history rows.
@@ -71,14 +75,15 @@ type CheckHistoryPagedResult struct {
 // checkHistoryEntry is one history row to append: the probe verdict
 // plus the link state right after it was processed.
 type checkHistoryEntry struct {
-	checkedAt   string
-	res         checkResult
-	source      string
-	taskID      int // <= 0 stores NULL
-	url         string
-	streakAfter int
-	hiddenAfter bool
-	applied     bool
+	checkedAt     string
+	res           checkResult
+	source        string
+	taskID        int // <= 0 stores NULL
+	url           string
+	streakAfter   int
+	hiddenAfter   bool
+	applied       bool
+	contentChange string
 }
 
 // appendCheckHistoryBestEffort appends one verdict row inside the
@@ -107,11 +112,12 @@ func (a *App) appendCheckHistoryBestEffort(tx *sql.Tx, linkID int, e checkHistor
 		taskArg = e.taskID
 	}
 	_, err := tx.Exec(a.db.Rebind(`INSERT INTO "CheckHistory"
-		("LinkId","CheckedAt","Status","Source","HttpCode","Error","LatencyMs","TaskId","Url","StreakAfter","HiddenAfter","Applied")
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`),
+		("LinkId","CheckedAt","Status","Source","HttpCode","Error","LatencyMs","TaskId","Url","StreakAfter","HiddenAfter","Applied","ContentChange")
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`),
 		linkID, e.checkedAt, e.res.Status, e.source, e.res.HTTP,
 		truncateRunesPlain(e.res.Err, 500), e.res.LatencyMs, taskArg,
-		e.url, e.streakAfter, a.db.BoolValue(e.hiddenAfter), a.db.BoolValue(e.applied))
+		e.url, e.streakAfter, a.db.BoolValue(e.hiddenAfter), a.db.BoolValue(e.applied),
+		truncateRunesPlain(e.contentChange, 500))
 	if err != nil {
 		a.logf("写入检查历史失败（跳过历史，结论不受影响）#%d：%v", linkID, err)
 		if _, rerr := tx.Exec(`ROLLBACK TO SAVEPOINT ` + savepoint); rerr != nil {
@@ -249,7 +255,7 @@ func (a *App) handleAdminLinkCheckHistory(w http.ResponseWriter, r *http.Request
 	}
 	items := []CheckHistoryDto{}
 	if total > 0 {
-		rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id","CheckedAt","Status","Source","HttpCode","Error","LatencyMs","TaskId","Url","StreakAfter","HiddenAfter","Applied"
+		rows, err := a.db.sql.Query(a.db.Rebind(`SELECT "Id","CheckedAt","Status","Source","HttpCode","Error","LatencyMs","TaskId","Url","StreakAfter","HiddenAfter","Applied",COALESCE("ContentChange",'')
 			FROM "CheckHistory" WHERE "LinkId" = ?
 			ORDER BY "CheckedAt" DESC, "Id" DESC LIMIT ? OFFSET ?`),
 			id, pageSize, (page-1)*pageSize)
@@ -272,7 +278,7 @@ func (a *App) handleAdminLinkCheckHistory(w http.ResponseWriter, r *http.Request
 				hidden  any
 				applied any
 			)
-			if err := rows.Scan(&it.ID, &it.CheckedAt, &status, &source, &httpC, &errText, &latency, &taskID, &url, &streak, &hidden, &applied); err != nil {
+			if err := rows.Scan(&it.ID, &it.CheckedAt, &status, &source, &httpC, &errText, &latency, &taskID, &url, &streak, &hidden, &applied, &it.ContentChange); err != nil {
 				writeInternalErr(w, err)
 				return
 			}

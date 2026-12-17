@@ -478,7 +478,7 @@ func TestCheckOneLinkHeadFallbackAndRedirect(t *testing.T) {
 	if res.Status != checkOK || headFallback != 1 || getFallback != 1 {
 		t.Fatalf("HEAD fallback = %+v, HEAD %d, GET %d", res, headFallback, getFallback)
 	}
-	if headRange != "" || getRange != "bytes=0-8191" {
+	if headRange != "" || getRange != "bytes=0-65535" {
 		t.Errorf("Range headers: HEAD=%q GET=%q", headRange, getRange)
 	}
 

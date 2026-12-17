@@ -273,11 +273,11 @@ func TestCheckOneLinkChallengePage(t *testing.T) {
 			t.Errorf("checkOneLink(%s) made %d GET requests, wantGET=%v", c.path, gets[c.path], c.wantGET)
 		}
 	}
-	if ranges["/challenge"] != "bytes=0-8191" {
-		t.Errorf("sniff GET Range = %q, want bytes=0-8191", ranges["/challenge"])
+	if ranges["/challenge"] != "bytes=0-65535" {
+		t.Errorf("sniff GET Range = %q, want bytes=0-65535", ranges["/challenge"])
 	}
-	if ranges["/unavailable-plain"] != "bytes=0-8191" {
-		t.Errorf("503 sniff GET Range = %q, want bytes=0-8191", ranges["/unavailable-plain"])
+	if ranges["/unavailable-plain"] != "bytes=0-65535" {
+		t.Errorf("503 sniff GET Range = %q, want bytes=0-65535", ranges["/unavailable-plain"])
 	}
 	if res := app.checkOneLink(context.Background(), server.URL+"/challenge"); res.Status != checkBlocked || !strings.Contains(res.Err, "人机验证") {
 		t.Errorf("challenge-page error = %q, want it to explain the verification page", res.Err)

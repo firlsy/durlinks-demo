@@ -227,6 +227,10 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (join, where string, args 
 		}
 	}
 
+	if q.ContentChanged && !public {
+		conds = append(conds, `l."ContentChangedAt" IS NOT NULL`)
+	}
+
 	return join, " WHERE " + strings.Join(conds, " AND "), append(joinArgs, args...)
 }
 
@@ -328,7 +332,8 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckSource",
 		l."CheckFailStreak", l."AutoHiddenAt", l."SubmissionState",
 		COALESCE(l."IconUrl", ''), l."IsStarred", l."StarredAt", l."StarredSort", l."ClickCount", l."LastClickedAt",
-		COALESCE(l."PendingTags", ''), COALESCE(l."MemoryPoint", ''), l."ManualOkAt", COALESCE(l."ManualOkBy", '')` + base +
+		COALESCE(l."PendingTags", ''), COALESCE(l."MemoryPoint", ''), l."ManualOkAt", COALESCE(l."ManualOkBy", ''),
+		l."ContentChangedAt", COALESCE(l."ContentChangeReason", '')` + base +
 		orderBy + ` LIMIT ? OFFSET ?`)
 	rows, err := d.sql.Query(listSQL, append(append(args, orderArgs...), q.PageSize, offset)...)
 	if err != nil {
@@ -365,13 +370,15 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 			memoryPoint                        string
 			manualOkAt                         any
 			manualOkBy                         string
+			contentChangedAt                   any
+			contentChangeReason                string
 		)
 		if err := rows.Scan(&it.ID, &sortOrder, &it.LinkType, &it.GroupName, &it.Title, &it.URL,
 			&extract, &expire, &platform, &version, &remark, &summary,
 			&createdAt, &importSource, &isHidden, &isDeleted, &libraryID, &libraryName, &libVisible,
 			&checkStatus, &checkHTTP, &checkError, &checkLatency, &checkedAt, &checkSource,
 			&checkFailStreak, &autoHiddenAt, &subState, &it.IconURL, &isStarred, &starredAt, &starredSort,
-			&clickCount, &lastClickedAt, &pendingTagJSON, &memoryPoint, &manualOkAt, &manualOkBy); err != nil {
+			&clickCount, &lastClickedAt, &pendingTagJSON, &memoryPoint, &manualOkAt, &manualOkBy, &contentChangedAt, &contentChangeReason); err != nil {
 			return nil, err
 		}
 		it.SubmissionState = subState
@@ -443,6 +450,11 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 				it.ManualOkAt = &s
 			}
 			it.ManualOkBy = manualOkBy
+			if t := scanTime(contentChangedAt); !t.IsZero() {
+				s := isoTime(t)
+				it.ContentChangedAt = &s
+			}
+			it.ContentChangeReason = contentChangeReason
 			it.StarredSort = starredSort
 			it.ClickCount = clickCount
 			if t := scanTime(lastClickedAt); !t.IsZero() {

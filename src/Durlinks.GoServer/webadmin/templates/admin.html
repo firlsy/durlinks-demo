@@ -52,6 +52,7 @@
                       {{ template "linkIconBadge" . }}
                       <span class="cell-name">
                         <a class="cell-title" href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .Title }}">{{ if .IsStarred }}<span class="star-mark" title="精选">★</span>{{ end }}{{ .Title }}</a>
+                        {{ if .ContentChangedAt }}<span class="badge content-changed" title="内容已变：{{ .ContentChangeReason }}（{{ ptr .ContentChangedAt }}）">内容已变</span>{{ end }}
                         {{ if .ManualOkAt }}<span class="badge manual-ok" title="人工标记可用：检测结果不再改变状态{{ if .ManualOkBy }} · 标记人 {{ .ManualOkBy }}{{ end }} · {{ ptr .ManualOkAt }}">人工可用</span>{{ end }}
                         {{ if .MemoryPoint }}<span class="cell-memory" title="记忆点（仅管理员可见）：{{ .MemoryPoint }}">记忆点：{{ .MemoryPoint }}</span>{{ end }}
                         <span class="cell-sub" title="{{ ptr .Summary }}">{{ ptr .Summary }}</span>
@@ -80,6 +81,7 @@
                     {{ if eq .SubmissionState 1 }}<button type="button" role="menuitem" disabled title="待审核的投稿不能更改隐藏状态，请先审核">待审核</button>{{ else }}<button type="button" role="menuitem" onclick="setHidden({{ .ID }},{{ if .IsHidden }}false{{ else }}true{{ end }})">{{ if .IsHidden }}显示{{ else }}隐藏{{ end }}</button>{{ end }}
                     <button type="button" role="menuitem" class="star-btn{{ if .IsStarred }} on{{ end }}" data-starred="{{ if .IsStarred }}1{{ else }}0{{ end }}" onclick="setStar({{ .ID }},this)" title="{{ if .IsStarred }}取消精选{{ else }}加入精选{{ end }}">{{ if .IsStarred }}★ 精选{{ else }}☆ 精选{{ end }}</button>
                     {{ if $withStarSort }}<button type="button" role="menuitem" onclick="moveStarred({{ .ID }},-1,this)" title="精选排序上移">↑ 上移</button><button type="button" role="menuitem" onclick="moveStarred({{ .ID }},1,this)" title="精选排序下移">↓ 下移</button>{{ end }}
+                    {{ if .ContentChangedAt }}<button type="button" role="menuitem" onclick="confirmContentChange({{ .ID }},this)" title="确认内容变更无误，清除「内容已变」标记并以最新页面为新基线">确认无误</button>{{ end }}
                     {{ if not $withSelect }}<button type="button" role="menuitem" onclick="enrichOne({{ .ID }})" title="AI 补料这条链接">AI 补料</button>{{ end }}
                     <button type="button" role="menuitem" class="danger" onclick="delOne({{ .ID }})" title="删除这条链接">删除</button>
                     </div>
@@ -382,6 +384,12 @@
                         <option value="0"{{ if eq .Src "0" }} selected{{ end }}>人工导入</option>
                         <option value="1"{{ if eq .Src "1" }} selected{{ end }}>AI接入</option>
                         <option value="2"{{ if eq .Src "2" }} selected{{ end }}>投稿</option>
+                      </select>
+                    </label>
+                    <label>内容监测
+                      <select onchange="applyFilter('contentChanged', this.value)" title="只看内容已变的链接">
+                        <option value="">全部</option>
+                        <option value="1"{{ if .ContentChanged }} selected{{ end }}>仅内容已变</option>
                       </select>
                     </label>
                   </div>
@@ -689,6 +697,7 @@
               <option value="unreachable">无法访问</option>
               <option value="unsupported">不支持</option>
               <option value="unchecked">未检测</option>
+              <option value="contentChanged">仅内容已变</option>
             </select>
           </div>
 
