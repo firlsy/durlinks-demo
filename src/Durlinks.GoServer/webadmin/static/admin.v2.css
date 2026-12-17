@@ -194,6 +194,7 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .console .toolbar button,
 .console .btn-row button,
 .console .panel > button,
+.console .panel-title button:not(.primary),
 .console .modal-foot button,
 .console .sub-go,
 .console .task-toolbar button,
@@ -216,6 +217,7 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .console .ghost:hover,
 .console .toolbar button:hover,
 .console .btn-row button:hover,
+.console .panel-title button:not(.primary):hover,
 .console .modal-foot button:hover,
 .console .sub-go:hover,
 .console .task-toolbar button:hover,
@@ -250,6 +252,7 @@ h1, h2, h3 { letter-spacing: -.01em; }
 }
 .console .toolbar button.danger:hover { background: #ffe2e8; border-color: #f2a9b9; }
 .console .toolbar button:disabled,
+.console .panel-title button:disabled,
 .console .modal-foot button:disabled { opacity: .5; cursor: not-allowed; }
 
 /* 面板内主按钮 / 危险按钮 */
@@ -911,6 +914,7 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .console .provider-actions button:hover { border-color: var(--ink-300); color: var(--ink-900); }
 .console .provider-actions button.danger { color: #be123c; border-color: #f7ccd5; background: #fff; }
 .console .provider-actions button:disabled { opacity: .55; cursor: not-allowed; }
+.console #llmTestAllSummary { white-space: nowrap; font-weight: 500; }
 .console .provider-sub { font-size: 11.5px; color: var(--ink-400); }
 .console .provider-sub b { color: var(--ink-600); }
 .console .provider-sub .key-missing, .console .provider-sub .provider-warn { color: #b45309; }
