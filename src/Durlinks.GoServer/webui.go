@@ -176,6 +176,9 @@ type webData struct {
 	// ShareBoxEnabled is the 收纳箱 master switch; off hides the card
 	// buttons, floating box and dialog entirely.
 	ShareBoxEnabled bool
+	// Controls is the super-admin front-end control set （投稿/公告/
+	// Tab/RSS 开关、每页条数、默认排序、维护模式、分享有效期）.
+	Controls frontControls
 
 	base url.Values
 }
@@ -276,6 +279,10 @@ func hotModeOf(lq LinkQuery) string {
 // handleWebIndex GET / — server-renders the search page; interactions use plain forms and
 // links, with no frontend framework.
 func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
+	controls := a.loadFrontControls()
+	if a.renderMaintenance(w, r, controls) {
+		return
+	}
 	qs := r.URL.Query()
 	page := queryInt(r, "page", 1)
 	if page < 1 {
@@ -283,25 +290,38 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	source := strings.TrimSpace(qs.Get("source"))
 
-	// Page size: only whitelist values accepted; anything else (including junk or negative)
-	// falls back to 20
-	size := queryInt(r, "size", webPageSizes[0])
-	if !webPageSizeAllowed(size) {
-		size = webPageSizes[0]
+	// Page size: explicit ?size= accepts the whitelist plus the
+	// configured default; no parameter uses the configured default
+	// （前台管控 每页条数）.
+	size := controls.PageSize
+	if qs.Has("size") {
+		if n := queryInt(r, "size", 0); webPageSizeAllowed(n) || n == controls.PageSize {
+			size = n
+		}
 	}
 
 	lq := LinkQuery{
-		Q:           strings.TrimSpace(qs.Get("q")),
-		Group:       strings.TrimSpace(qs.Get("group")),
-		Tag:         strings.TrimSpace(qs.Get("tag")),
-		Platform:    strings.TrimSpace(qs.Get("platform")),
-		Channel:     "web",
-		Page:        page,
-		PageSize:    size,
-		LibraryID:   queryIntPtr(r, "libraryId"),
-		StarredOnly: qs.Get("featured") == "1",
-		HotOnly:     qs.Get("hot") == "1",
-		HotWeek:     qs.Get("hot") == "week",
+		Q:         strings.TrimSpace(qs.Get("q")),
+		Group:     strings.TrimSpace(qs.Get("group")),
+		Tag:       strings.TrimSpace(qs.Get("tag")),
+		Platform:  strings.TrimSpace(qs.Get("platform")),
+		Channel:   "web",
+		Page:      page,
+		PageSize:  size,
+		LibraryID: queryIntPtr(r, "libraryId"),
+		// Tab switches: a disabled tab's parameter is ignored, so a
+		// hand-made ?featured=1 / ?hot=1 lands on the normal list.
+		StarredOnly: controls.FeaturedTabEnabled && qs.Get("featured") == "1",
+		HotOnly:     controls.HotTabEnabled && qs.Get("hot") == "1",
+		HotWeek:     controls.HotTabEnabled && qs.Get("hot") == "week",
+	}
+	// Default sort applies when no tab is selected; an explicit
+	// ?sort=latest|hot|featured wins over the configured default.
+	if !lq.StarredOnly && !lq.HotOnly && !lq.HotWeek {
+		lq.Sort = controls.DefaultSort
+		if s := qs.Get("sort"); validFrontSort(s) {
+			lq.Sort = s
+		}
 	}
 	// Featured is cross-library: a library filter would only narrow the
 	// featured set, so it is dropped when the tab is on. Same for hot
@@ -363,12 +383,23 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 	// in the dropdown is not silently reverted when saving
 	cats.LinkTypes = append([]string{}, linkTypeWhitelist...)
 
+	pageSizes := webPageSizes
+	if !webPageSizeAllowed(controls.PageSize) {
+		pageSizes = append([]int{}, webPageSizes...)
+		pageSizes = append(pageSizes, controls.PageSize)
+		for i := 1; i < len(pageSizes); i++ {
+			for j := i; j > 0 && pageSizes[j] < pageSizes[j-1]; j-- {
+				pageSizes[j], pageSizes[j-1] = pageSizes[j-1], pageSizes[j]
+			}
+		}
+	}
 	data := webData{
 		Q: lq.Q, Group: lq.Group, Tag: lq.Tag, Platform: lq.Platform, Source: source,
 		Page: page, Total: total, TotalPages: totalPages, MaxPage: maxPage,
 		PrevPage: page - 1, NextPage: page + 1,
-		PageSize: size, PageSizes: webPageSizes,
-		Filters: filters, Libraries: libs, Cats: cats,
+		PageSize: size, PageSizes: pageSizes,
+		Controls: controls,
+		Filters:  filters, Libraries: libs, Cats: cats,
 		AssetCSS:        webAssetVersion(),
 		Theme:           a.loadThemes().PublicTheme,
 		Site:            a.loadSiteInfo().withDefaults(),

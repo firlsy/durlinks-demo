@@ -539,6 +539,19 @@ func featuredOrderBy(q LinkQuery) (string, []any) {
 	if q.HotOnly {
 		return ` ORDER BY l."ClickCount" DESC, l."LastClickedAt" DESC NULLS LAST, l."Id"`, nil
 	}
+	// Public default sort (no tab selected). "hot" ranks everything
+	// by cumulative clicks (zero-click rows included, unlike the
+	// hot tab); "featured" floats starred rows first in their
+	// featured order, then the catalogue order; "latest" is newest
+	// first. Empty/unknown keeps the catalogue order (admin lists).
+	switch q.Sort {
+	case frontSortHot:
+		return ` ORDER BY l."ClickCount" DESC, l."LastClickedAt" DESC NULLS LAST, l."CreatedAt" DESC, l."Id" DESC`, nil
+	case frontSortFeatured:
+		return ` ORDER BY l."IsStarred" DESC, CASE WHEN l."StarredSort" > 0 THEN 0 ELSE 1 END, l."StarredSort" ASC, l."StarredAt" DESC NULLS LAST, l."SortOrder", l."Id"`, nil
+	case frontSortLatest:
+		return ` ORDER BY l."CreatedAt" DESC, l."Id" DESC`, nil
+	}
 	return ` ORDER BY l."SortOrder", l."Id"`, nil
 }
 

@@ -11,12 +11,13 @@
 <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
 <link rel="manifest" href="/assets/site.webmanifest">
 <meta name="theme-color" content="#fdf5de">
-<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} 最新收录" href="/rss.xml">
-<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} 精选" href="/rss.xml?featured=1">
-<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} 热门" href="/rss.xml?hot=1">
-<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} 近7天热门" href="/rss.xml?hot=week">
+{{ if .Controls.RssEnabled }}<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} 最新收录" href="/rss.xml">
+{{ if .Controls.FeaturedTabEnabled }}<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} 精选" href="/rss.xml?featured=1">{{ end }}
+{{ if .Controls.HotTabEnabled }}<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} 热门" href="/rss.xml?hot=1">
+<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} 近7天热门" href="/rss.xml?hot=week">{{ end }}{{ end }}
 </head>
 <body>
+{{ if and .Controls.AnnouncementEnabled .Controls.Announcement }}<div class="announce" role="note">📢 {{ .Controls.Announcement }}</div>{{ end }}
 
 <header class="top">
   <div class="top-inner">
@@ -49,7 +50,7 @@
            longer shown: import source is an internal field, not a visitor
            concern. */}}
       <button type="submit" class="search-go">搜索</button>
-      {{ if .Libraries }}
+      {{ if and .Libraries .Controls.SubmitEnabled }}
       <button type="button" class="contribute-btn" id="openSubmit" aria-haspopup="dialog">
         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor"
              stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
@@ -68,8 +69,8 @@
     <p class="libbar-title">发布库</p>
     <nav class="lib-list">
       <a class="lib{{ if not .SelLibrary }}{{ if not .Featured }}{{ if not .Hot }} on{{ end }}{{ end }}{{ end }}" href="{{ .Link "libraryId" 0 "featured" 0 "hot" 0 }}">全部链接</a>
-      <a class="lib{{ if .Featured }} on{{ end }}" href="{{ .Link "featured" 1 "libraryId" 0 "hot" 0 }}">⭐ 精选<span class="lib-num" title="精选链接 {{ .FeaturedCount }} 条">{{ .FeaturedCount }}</span></a>
-      <a class="lib{{ if .Hot }} on{{ end }}" href="{{ .Link "hot" 1 "libraryId" 0 "featured" 0 }}">🔥 热门</a>
+      {{ if .Controls.FeaturedTabEnabled }}<a class="lib{{ if .Featured }} on{{ end }}" href="{{ .Link "featured" 1 "libraryId" 0 "hot" 0 }}">⭐ 精选<span class="lib-num" title="精选链接 {{ .FeaturedCount }} 条">{{ .FeaturedCount }}</span></a>{{ end }}
+      {{ if .Controls.HotTabEnabled }}<a class="lib{{ if .Hot }} on{{ end }}" href="{{ .Link "hot" 1 "libraryId" 0 "featured" 0 }}">🔥 热门</a>{{ end }}
       {{ range .Libraries }}
       <a class="lib{{ if eq $.SelLibrary .ID }} on{{ end }}" href="{{ $.Link "libraryId" .ID "featured" 0 "hot" 0 }}"><span class="lib-name">{{ .Name }}</span></a>
       {{ end }}
@@ -175,7 +176,7 @@
     <div class="dlg-head">
       <div>
         <h2 class="dlg-title" id="boxTitle">📦 我的收纳箱</h2>
-        <p class="dlg-sub" id="boxSub">收纳上限 200 条；分享链接{{ if gt .ShareDailyLimit 0 }}每 IP 每天可生成 {{ .ShareDailyLimit }} 次{{ else }}每天生成次数不限{{ end }}，90 天后过期。</p>
+        <p class="dlg-sub" id="boxSub">收纳上限 200 条；分享链接{{ if gt .ShareDailyLimit 0 }}每 IP 每天可生成 {{ .ShareDailyLimit }} 次{{ else }}每天生成次数不限{{ end }}，{{ .Controls.ShareExpireDays }} 天后过期。</p>
       </div>
       <div class="dlg-head-right">
         <button type="button" class="dlg-x" data-box-close aria-label="关闭收纳箱">
@@ -211,7 +212,7 @@
 </dialog>
 {{ end }}
 
-{{ if .Libraries }}
+{{ if and .Libraries .Controls.SubmitEnabled }}
 <dialog class="dlg dlg-submit" id="submitDialog" aria-labelledby="submitTitle">
   <div class="dlg-card">
     <div class="dlg-head">
@@ -1171,12 +1172,8 @@ document.addEventListener('click', function (e) {
   Array.prototype.forEach.call(dlg.querySelectorAll('[data-box-close]'), function (b) {
     b.addEventListener('click', closeBox);
   });
-  // Backdrop click closes the box (nothing to lose, unlike the
-  // submission dialog): a click landing on the dialog element
-  // itself, outside the card.
-  dlg.addEventListener('click', function (e) {
-    if (e.target === dlg) closeBox();
-  });
+  // Unified dialog close rule: Esc (cancel event above) and the ×
+  // button close; clicking the blank backdrop does NOT close.
 
   document.getElementById('boxClear').addEventListener('click', function () {
     if (!items.length) return;

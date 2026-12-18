@@ -131,7 +131,7 @@ func (a *App) countSubmissions() (map[int]int, error) {
 // reviewSubmission single-entry review: state update and batch recalculation must share one transaction.
 // Previously UPDATE and syncBatchStatus() were two steps; a crash left "entries reviewed, batch still pending".
 // Optional body {useAi, items} (same shape as the batch endpoint): with useAi
-// the approval adopts the given AI title/tags for this link (1C, extended to
+// the approval adopts the checked AI fields for this link (1C, extended to
 // single entries 2026-12-10). No body (old callers, reject) means plain
 // approval with the submitted text.
 func (a *App) reviewSubmission(w http.ResponseWriter, r *http.Request, approve bool) {

@@ -105,6 +105,9 @@ type submissionRecognizeItem struct {
 	MemoryPoint string   `json:"memoryPoint"`
 	Version     string   `json:"version"`
 	Remark      string   `json:"remark"`
+	ExtractCode string   `json:"extractCode"`
+	ExpireAt    string   `json:"expireAt"`
+	SubLinks    []string `json:"subLinks"`
 	Tags        []string `json:"tags"`
 	Recognized  bool     `json:"recognized"`
 	Reason      string   `json:"reason"`
@@ -125,7 +128,7 @@ type submissionRecognizeItem struct {
 // pending entry's result on its row (AiRecogJson/AiRecogAt) so reopening
 // the dialog restores the preview instead of paying for a second model
 // call. With 1C, checking
-// "采用 AI 识别结果" makes the next approval write the displayed titles/tags
+// "采用 AI 识别结果" makes the next approval write the checked fields
 // to the library. A batch holds at most 10 links, and the whole request is
 // bounded by recognizeTotalBudget (L1): without it, 10 slow lines at 35s
 // each would take ~105s behind a proxy that cuts at ~30s. A single
@@ -223,10 +226,15 @@ func toSubmissionRecognizeItem(linkID int, item TaskItem) submissionRecognizeIte
 	if tags == nil {
 		tags = []string{}
 	}
+	subs := item.SubLinks
+	if subs == nil {
+		subs = []string{}
+	}
 	return submissionRecognizeItem{
 		LinkID: linkID, URL: item.URL, Title: item.Title, LinkType: item.LinkType,
 		GroupName: item.GroupName, Platform: item.Platform, Summary: item.Summary,
 		MemoryPoint: item.MemoryPoint, Version: item.Version, Remark: item.Remark,
+		ExtractCode: item.ExtractCode, ExpireAt: item.ExpireAt, SubLinks: subs,
 		Tags: tags, Recognized: item.Recognized, Reason: item.Reason,
 		HasInfo: recognitionHasInfo(item),
 	}
@@ -248,14 +256,27 @@ func recognitionHasInfo(item TaskItem) bool {
 }
 
 // aiAdoptItem is one recognition result the reviewer chose to adopt on approval
-// (1C: "采用 AI 识别结果" checkbox in the batch detail modal). Only title +
-// tags are adopted; summary/group/platform stay as submitted. The frontend
-// sends exactly what it displayed, so the approved content matches what the
-// reviewer saw — the backend never re-runs recognition here.
+// (1C: "采用 AI 识别结果" checkbox in the batch detail modal). Fields lists
+// the per-field checkboxes the reviewer left checked — only those fields are
+// adopted, unchecked fields keep the submitted values. A nil Fields (old
+// clients) means the legacy title+tags adoption. The frontend sends exactly
+// what it displayed, so the approved content matches what the reviewer saw —
+// the backend never re-runs recognition here.
 type aiAdoptItem struct {
-	LinkID int      `json:"linkId"`
-	Title  string   `json:"title"`
-	Tags   []string `json:"tags"`
+	LinkID      int      `json:"linkId"`
+	Fields      []string `json:"fields"`
+	Title       string   `json:"title"`
+	LinkType    string   `json:"linkType"`
+	GroupName   string   `json:"groupName"`
+	Platform    string   `json:"platform"`
+	Version     string   `json:"version"`
+	Summary     string   `json:"summary"`
+	Remark      string   `json:"remark"`
+	MemoryPoint string   `json:"memoryPoint"`
+	ExtractCode string   `json:"extractCode"`
+	ExpireAt    string   `json:"expireAt"`
+	SubLinks    []string `json:"subLinks"`
+	Tags        []string `json:"tags"`
 }
 
 type aiAdopt struct {
@@ -271,8 +292,8 @@ type aiAdoptRequest struct {
 
 // handleAdminBatchDecision POST /api/admin/submissions/batches/{id}/approve|reject
 // Approve/reject the whole batch; only processes entries still in pending state.
-// Optional body {useAi, items}: with useAi the approval adopts the given AI
-// titles/tags for the matching pending links (1C). No body (old callers,
+// Optional body {useAi, items}: with useAi the approval adopts the checked AI
+// fields for the matching pending links (1C). No body (old callers,
 // reject) means plain approval with the submitted text. The single-entry
 // approve endpoint accepts the same body for one link.
 func (a *App) handleAdminBatchDecision(w http.ResponseWriter, r *http.Request) {
@@ -370,7 +391,7 @@ func (a *App) handleAdminBatchDecide(w http.ResponseWriter, r *http.Request) {
 // status recalculation must happen in the same transaction: a crash between the two
 // steps would leave dirty state where "all entries reviewed but the batch still pending",
 // with no self-healing logic.
-// adopt (nil = no adoption) carries the reviewer's chosen AI titles/tags (1C);
+// adopt (nil = no adoption) carries the reviewer's checked AI fields (1C);
 // returns (affected, adopted, err).
 func (a *App) decideSubmissionBatch(id int, approve bool, adopt *aiAdopt) (int, int, error) {
 	tx, err := a.db.sql.Begin()
@@ -515,21 +536,26 @@ func (a *App) decideSubmissionBatch(id int, approve bool, adopt *aiAdopt) (int, 
 	return int(n), adopted, nil
 }
 
-// applyAdoptedAIQ applies the reviewer's chosen AI titles/tags (1C) to the
-// pending links of this batch, inside the approval transaction. Only payload
-// entries naming a still-pending link of this batch are applied; anything
-// else (foreign link ids, already-decided entries) is ignored. A repeated
-// linkId in the payload is last-wins. A title is applied when the AI title
-// is non-empty and not a weak (bare-domain) fallback for the link's URL
-// (M1: the recognizer fills a bare domain when it cannot find a title, and
-// that must never silently overwrite the submitter's real title); tags
-// replace the submitted PendingTags when the AI result has at least one
-// non-empty tag, and applyPendingMetaQ (called next) writes them through
-// the usual replaceTags path and clears PendingTags. Tags are intentionally
-// not capped to the public submission entry's 10-tag / 24-rune limits: this
-// is the admin-edit path (replaceTags), not the public submission path. Returns how many links
-// had an AI title or tags applied ("adopted" counts by selection, not by
-// diff — an AI title identical to the submitted one still counts).
+// applyAdoptedAIQ applies the reviewer's checked AI fields to the pending
+// links of this batch, inside the approval transaction. Only payload entries
+// naming a still-pending link of this batch are applied; anything else
+// (foreign link ids, already-decided entries) is ignored. A repeated linkId
+// in the payload is last-wins. Per-field checkboxes: ai.Fields lists the
+// checked fields and only those are adopted (unchecked keep the submitted
+// values); a nil Fields (old clients) adopts title+tags as before. A checked
+// field whose AI value is empty adopts nothing. A title is applied when the
+// AI title is non-empty and not a weak (bare-domain) fallback for the link's
+// URL (M1: the recognizer fills a bare domain when it cannot find a title,
+// and that must never silently overwrite the submitter's real title); tags
+// replace the submitted PendingTags and applyPendingMetaQ (called next)
+// writes them through the usual replaceTags path and clears PendingTags.
+// Group/platform adoption also updates the pendingMeta snapshot so the
+// category dictionaries learn the adopted names. Tags are intentionally not
+// capped to the public submission entry's 10-tag / 24-rune limits: this is
+// the admin-edit path (replaceTags), not the public submission path. Returns
+// how many links had at least one field applied ("adopted" counts by
+// selection, not by diff — an AI value identical to the submitted one still
+// counts).
 func (a *App) applyAdoptedAIQ(tx *sql.Tx, pendings []pendingMeta, items []aiAdoptItem) (int, error) {
 	byID := make(map[int]aiAdoptItem, len(items))
 	for _, it := range items {
@@ -543,35 +569,89 @@ func (a *App) applyAdoptedAIQ(tx *sql.Tx, pendings []pendingMeta, items []aiAdop
 		if !ok {
 			continue
 		}
-		title := strings.TrimSpace(ai.Title)
-		var tags []string
-		for _, t := range ai.Tags {
-			if v := strings.TrimSpace(t); v != "" {
-				tags = append(tags, v)
+		checked := func(field string) bool {
+			if ai.Fields == nil {
+				return field == "title" || field == "tags"
+			}
+			for _, f := range ai.Fields {
+				if f == field {
+					return true
+				}
+			}
+			return false
+		}
+		// Scalar columns: checked + non-empty AI value wins, truncated to
+		// the same caps the admin edit path enforces.
+		type colVal struct{ col, val string }
+		var sets []colVal
+		add := func(field, col, val string, cap int) {
+			if checked(field) && strings.TrimSpace(val) != "" {
+				sets = append(sets, colVal{col, truncateRunes(strings.TrimSpace(val), cap)})
 			}
 		}
+		title := strings.TrimSpace(ai.Title)
 		// M1: a bare-domain fallback title is not information — skip the
-		// title (tags may still be adopted). weakTitle also covers the
-		// empty title; the explicit URL equality covers an AI title that
-		// echoes the whole URL back.
+		// title (other checked fields may still be adopted). weakTitle also
+		// covers the empty title; the explicit URL equality covers an AI
+		// title that echoes the whole URL back.
 		if title == "" || weakTitle(title, pendings[i].url) || title == pendings[i].url {
 			title = ""
 		}
-		if title == "" && len(tags) == 0 {
+		add("title", "Title", title, linkCapTitle)
+		add("linkType", "LinkType", ai.LinkType, linkCapLinkType)
+		add("groupName", "GroupName", ai.GroupName, linkCapGroup)
+		add("platform", "Platform", ai.Platform, linkCapPlatform)
+		add("version", "Version", ai.Version, linkCapVersion)
+		add("summary", "Summary", ai.Summary, linkCapSummary)
+		add("remark", "Remark", ai.Remark, linkCapRemark)
+		add("memoryPoint", "MemoryPoint", ai.MemoryPoint, linkCapMemoryPoint)
+		add("extractCode", "ExtractCode", ai.ExtractCode, linkCapExtractCode)
+		add("expireAt", "ExpireAt", ai.ExpireAt, linkCapExpireAt)
+		var tags []string
+		if checked("tags") {
+			for _, t := range ai.Tags {
+				if v := strings.TrimSpace(t); v != "" {
+					tags = append(tags, v)
+				}
+			}
+		}
+		var subs []SubLinkDto
+		if checked("subLinks") {
+			for _, u := range ai.SubLinks {
+				if v := strings.TrimSpace(u); v != "" {
+					subs = append(subs, SubLinkDto{URL: v})
+				}
+			}
+		}
+		if len(sets) == 0 && len(tags) == 0 && len(subs) == 0 {
 			continue
 		}
-		if title != "" {
+		if len(sets) > 0 {
 			// L1: guard the write with the pending state, so a link another
 			// admin decided between the snapshot SELECT and this UPDATE is
-			// not rewritten. If it was decided meanwhile, skip its tags too.
-			res, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "Title" = ? WHERE "Id" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()),
-				truncateRunes(title, linkCapTitle), pendings[i].id, SubmissionPending)
+			// not rewritten. If it was decided meanwhile, skip the rest too.
+			parts := make([]string, len(sets))
+			args := make([]any, 0, len(sets)+2)
+			for j, sv := range sets {
+				parts[j] = `"` + sv.col + `" = ?`
+				args = append(args, sv.val)
+			}
+			args = append(args, pendings[i].id, SubmissionPending)
+			res, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET `+strings.Join(parts, ", ")+
+				` WHERE "Id" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()), args...)
 			if err != nil {
 				return 0, err
 			}
-			n, _ := res.RowsAffected()
-			if n == 0 {
+			if n, _ := res.RowsAffected(); n == 0 {
 				continue
+			}
+			for _, sv := range sets {
+				switch sv.col {
+				case "GroupName":
+					pendings[i].group = sv.val
+				case "Platform":
+					pendings[i].platform = sv.val
+				}
 			}
 		}
 		if len(tags) > 0 {
@@ -580,6 +660,11 @@ func (a *App) applyAdoptedAIQ(tx *sql.Tx, pendings []pendingMeta, items []aiAdop
 				return 0, err
 			}
 			pendings[i].tags = string(raw)
+		}
+		if len(subs) > 0 {
+			if err := a.replaceSubLinks(tx, pendings[i].id, subs); err != nil {
+				return 0, err
+			}
 		}
 		adopted++
 	}

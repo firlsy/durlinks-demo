@@ -124,6 +124,7 @@ func (a *App) siteInfoResponse() map[string]any {
 		"logoUrl": icons["logoUrl"], "faviconUrl": icons["faviconUrl"],
 		"shareDailyLimit": a.loadShareDailyLimit(),
 		"shareBoxEnabled": a.loadShareBoxEnabled(),
+		"frontControls":   a.loadFrontControls(),
 	}
 }
 
@@ -140,6 +141,21 @@ func (a *App) handleSaveSiteInfo(w http.ResponseWriter, r *http.Request) {
 		siteInfo
 		ShareDailyLimit *int  `json:"shareDailyLimit"`
 		ShareBoxEnabled *bool `json:"shareBoxEnabled"`
+		// FrontControls fields are pointers merged onto the current
+		// values: omitted (older client) keeps, present replaces.
+		FrontControls *struct {
+			SubmitEnabled       *bool   `json:"submitEnabled"`
+			AnnouncementEnabled *bool   `json:"announcementEnabled"`
+			Announcement        *string `json:"announcement"`
+			FeaturedTabEnabled  *bool   `json:"featuredTabEnabled"`
+			HotTabEnabled       *bool   `json:"hotTabEnabled"`
+			RssEnabled          *bool   `json:"rssEnabled"`
+			PageSize            *int    `json:"pageSize"`
+			DefaultSort         *string `json:"defaultSort"`
+			MaintenanceEnabled  *bool   `json:"maintenanceEnabled"`
+			MaintenanceText     *string `json:"maintenanceText"`
+			ShareExpireDays     *int    `json:"shareExpireDays"`
+		} `json:"frontControls"`
 	}
 	if err := decodeJSON(r, &req, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -154,6 +170,49 @@ func (a *App) handleSaveSiteInfo(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest,
 			"分享链接每日上限须在 0–"+strconv.Itoa(shareBoxDailyLimitMax)+" 之间（0 表示不限）")
 		return
+	}
+	var fc *frontControls
+	if req.FrontControls != nil {
+		merged := a.loadFrontControls()
+		p := req.FrontControls
+		if p.SubmitEnabled != nil {
+			merged.SubmitEnabled = *p.SubmitEnabled
+		}
+		if p.AnnouncementEnabled != nil {
+			merged.AnnouncementEnabled = *p.AnnouncementEnabled
+		}
+		if p.Announcement != nil {
+			merged.Announcement = *p.Announcement
+		}
+		if p.FeaturedTabEnabled != nil {
+			merged.FeaturedTabEnabled = *p.FeaturedTabEnabled
+		}
+		if p.HotTabEnabled != nil {
+			merged.HotTabEnabled = *p.HotTabEnabled
+		}
+		if p.RssEnabled != nil {
+			merged.RssEnabled = *p.RssEnabled
+		}
+		if p.PageSize != nil {
+			merged.PageSize = *p.PageSize
+		}
+		if p.DefaultSort != nil {
+			merged.DefaultSort = *p.DefaultSort
+		}
+		if p.MaintenanceEnabled != nil {
+			merged.MaintenanceEnabled = *p.MaintenanceEnabled
+		}
+		if p.MaintenanceText != nil {
+			merged.MaintenanceText = *p.MaintenanceText
+		}
+		if p.ShareExpireDays != nil {
+			merged.ShareExpireDays = *p.ShareExpireDays
+		}
+		if msg := normalizeFrontControls(&merged); msg != "" {
+			writeErr(w, http.StatusBadRequest, msg)
+			return
+		}
+		fc = &merged
 	}
 	if err := a.saveSiteInfo(req.siteInfo); err != nil {
 		writeInternalErr(w, err)
@@ -177,6 +236,13 @@ func (a *App) handleSaveSiteInfo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		detail += " 分享每日上限=" + strconv.Itoa(*req.ShareDailyLimit)
+	}
+	if fc != nil {
+		if err := a.saveFrontControls(*fc); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		detail += frontControlsAuditDetail(*fc)
 	}
 	a.auditLog(r, auditSettingsUpdate, "settings", "site_info", auditDetailf("%s", detail))
 	writeOK(w, a.siteInfoResponse())

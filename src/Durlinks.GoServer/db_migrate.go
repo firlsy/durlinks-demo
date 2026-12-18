@@ -501,6 +501,26 @@ func (d *DB) migrate() error {
 	if !d.columnExists("SiteSettings", "ShareBoxEnabled") {
 		d.execIgnore(`ALTER TABLE "SiteSettings" ADD COLUMN "ShareBoxEnabled" INTEGER NOT NULL DEFAULT 1`)
 	}
+	// Front-end controls （前台管控）: super-admin switches/values for
+	// the public site, added in migrate() only. Column defaults are
+	// the product defaults so existing rows land on them.
+	for _, col := range []struct{ name, ddl string }{
+		{"SubmitEnabled", `INTEGER NOT NULL DEFAULT 1`},
+		{"AnnouncementEnabled", `INTEGER NOT NULL DEFAULT 0`},
+		{"AnnouncementText", `TEXT NOT NULL DEFAULT ''`},
+		{"FeaturedTabEnabled", `INTEGER NOT NULL DEFAULT 1`},
+		{"HotTabEnabled", `INTEGER NOT NULL DEFAULT 1`},
+		{"RssEnabled", `INTEGER NOT NULL DEFAULT 1`},
+		{"FrontPageSize", `INTEGER NOT NULL DEFAULT ` + strconv.Itoa(frontPageSizeDefault)},
+		{"FrontDefaultSort", `TEXT NOT NULL DEFAULT '` + frontSortLatest + `'`},
+		{"MaintenanceEnabled", `INTEGER NOT NULL DEFAULT 0`},
+		{"MaintenanceText", `TEXT NOT NULL DEFAULT ''`},
+		{"ShareExpireDays", `INTEGER NOT NULL DEFAULT ` + strconv.Itoa(shareExpireDaysDefault)},
+	} {
+		if !d.columnExists("SiteSettings", col.name) {
+			d.execIgnore(`ALTER TABLE "SiteSettings" ADD COLUMN "` + col.name + `" ` + col.ddl)
+		}
+	}
 
 	// ShareBoxes: 收纳箱分享短码 (public share box). New table only,
 	// created here in migrate() with its indexes — never in
@@ -508,7 +528,7 @@ func (d *DB) migrate() error {
 	// JSON array of publicly visible link ids at mint time; the share
 	// page re-checks visibility per view. Timestamps are isoTime TEXT
 	// like the other B-round tables; ExpiresAt NULL = never expires
-	// (minting currently always sets shareBoxTTL).
+	// (minting stamps the configured expiry).
 	d.execIgnore(`CREATE TABLE IF NOT EXISTS "ShareBoxes" (
 		"Id" ` + idPK("PK_ShareBoxes") + `,
 		"Code" TEXT NOT NULL,

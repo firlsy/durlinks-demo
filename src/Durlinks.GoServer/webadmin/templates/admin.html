@@ -1130,12 +1130,53 @@
           <div class="set-field">
             <label>收纳箱</label>
             <label class="chk" style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="siteShareBoxEnabled" checked style="width:auto;margin:0"> 开启收纳箱</label>
-            <p class="set-hint">关闭后前台不显示收纳按钮与悬浮箱，也不能生成新的分享链接；已生成的分享链接仍可打开，至 90 天过期为止。保存后立即生效。</p>
+            <p class="set-hint">关闭后前台不显示收纳按钮与悬浮箱，也不能生成新的分享链接；已生成的分享链接仍可打开，至其有效期为止。保存后立即生效。</p>
           </div>
           <div class="set-field">
             <label>分享链接每日上限（每 IP）</label>
             <input id="siteShareDailyLimit" type="number" min="0" max="1000" step="1" placeholder="10" autocomplete="off">
             <p class="set-hint">收纳箱生成分享链接的次数上限，按公网 IP、每天（北京时间）计数；默认 10，填 0 表示不限，最大 1000。保存后立即生效。</p>
+          </div>
+          <div class="set-field">
+            <label>分享链接有效期（天）</label>
+            <input id="siteShareExpireDays" type="number" min="1" max="3650" step="1" placeholder="90" autocomplete="off">
+            <p class="set-hint">新生成的分享链接按此天数过期（默认 90，1–3650）；已生成的按生成时天数不变。</p>
+          </div>
+        </div>
+        <div class="front-ctl">
+          <div class="front-ctl-title">前台管控</div>
+          <div class="front-ctl-checks">
+            <label class="chk"><input type="checkbox" id="fcSubmit" checked> 投稿入口</label>
+            <label class="chk"><input type="checkbox" id="fcFeaturedTab" checked> 精选 Tab</label>
+            <label class="chk"><input type="checkbox" id="fcHotTab" checked> 热门 Tab</label>
+            <label class="chk"><input type="checkbox" id="fcRss" checked> RSS 订阅</label>
+            <label class="chk"><input type="checkbox" id="fcAnnounceOn"> 公告栏</label>
+            <label class="chk fc-maint"><input type="checkbox" id="fcMaintenance"> 维护模式</label>
+          </div>
+          <div class="set-grid">
+            <div class="set-field">
+              <label>公告文字</label>
+              <input id="fcAnnounce" maxlength="300" placeholder="开启公告栏后显示在前台顶部" autocomplete="off">
+            </div>
+            <div class="set-field">
+              <label>维护文案</label>
+              <input id="fcMaintenanceText" maxlength="500" placeholder="留空显示「站点维护中，请稍后再来。」" autocomplete="off">
+              <p class="set-hint">维护模式开启后前台、分享页、RSS 显示维护页，投稿与生成分享链接暂停；管理端照常。</p>
+            </div>
+            <div class="set-field">
+              <label>前台每页条数</label>
+              <input id="fcPageSize" type="number" min="10" max="100" step="1" placeholder="20" autocomplete="off">
+              <p class="set-hint">10–100，默认 20；访客仍可用页面上的每页选择切换。</p>
+            </div>
+            <div class="set-field">
+              <label>前台默认排序</label>
+              <select id="fcDefaultSort">
+                <option value="latest">最新收录（默认）</option>
+                <option value="hot">累计热门</option>
+                <option value="featured">精选优先</option>
+              </select>
+              <p class="set-hint">无 Tab 时的列表顺序；精选/热门 Tab 与 ?sort= 参数优先。</p>
+            </div>
           </div>
         </div>
         <div class="set-preview">

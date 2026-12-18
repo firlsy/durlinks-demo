@@ -10,6 +10,11 @@ import (
 
 // handlePublicLinks GET /api/links
 func (a *App) handlePublicLinks(w http.ResponseWriter, r *http.Request) {
+	controls := a.loadFrontControls()
+	if controls.MaintenanceEnabled {
+		writeErr(w, http.StatusServiceUnavailable, "站点维护中，请稍后再来")
+		return
+	}
 	q, err := parseLinkQuery(r)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -19,12 +24,26 @@ func (a *App) handlePublicLinks(w http.ResponseWriter, r *http.Request) {
 	// and mutually exclusive (featured wins), so the API cannot produce a
 	// single-library hot list or a featured∩hot intersection the UI never
 	// shows. parseLinkQuery itself stays shared with the admin list.
+	// Tab switches gate the parameters here too, same as SSR.
+	if !controls.FeaturedTabEnabled {
+		q.StarredOnly = false
+	}
+	if !controls.HotTabEnabled {
+		q.HotOnly = false
+		q.HotWeek = false
+	}
 	if q.StarredOnly {
 		q.LibraryID = nil
 		q.HotOnly = false
 		q.HotWeek = false
 	} else if q.HotOnly || q.HotWeek {
 		q.LibraryID = nil
+	}
+	if !q.StarredOnly && !q.HotOnly && !q.HotWeek {
+		q.Sort = controls.DefaultSort
+		if s := r.URL.Query().Get("sort"); validFrontSort(s) {
+			q.Sort = s
+		}
 	}
 	// Clamped like the SSR pages: an out-of-range page reports the last valid
 	// page instead of "page 5000/3, 0 items".

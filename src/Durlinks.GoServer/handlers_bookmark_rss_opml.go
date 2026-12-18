@@ -806,6 +806,14 @@ func (a *App) requestBaseURL(r *http.Request) string {
 // SSR tabs; ?hot=week is the last-7-days hot list, same window and order as
 // the API/SSR.
 func (a *App) handleRSS(w http.ResponseWriter, r *http.Request) {
+	controls := a.loadFrontControls()
+	if a.renderMaintenance(w, r, controls) {
+		return
+	}
+	if !controls.RssEnabled {
+		http.NotFound(w, r)
+		return
+	}
 	featured := r.URL.Query().Get("featured") == "1"
 	hot := !featured && r.URL.Query().Get("hot") == "1"
 	hotWeek := !featured && r.URL.Query().Get("hot") == "week"

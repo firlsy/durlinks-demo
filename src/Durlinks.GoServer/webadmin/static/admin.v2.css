@@ -1491,3 +1491,12 @@ html[data-theme="dark"] .console .notify-digest-row > button { background:var(--
 .dry-num.err b { color: #c0392b; }
 .dry-fails { font-size: 12px; max-height: 132px; overflow: auto; margin-bottom: 10px; opacity: .85; }
 .dry-fails div { padding: 2px 0; border-bottom: 1px dashed rgba(0,0,0,.06); }
+
+/* 前台管控 (site tab compact group) */
+.console .front-ctl { max-width:980px; margin-top:14px; padding:12px 16px 6px; border:1px solid var(--line, #e5e7eb); border-radius:12px; }
+.console .front-ctl-title { font-weight:700; font-size:13px; margin-bottom:8px; }
+.console .front-ctl-checks { display:flex; flex-wrap:wrap; gap:8px 22px; }
+.console .front-ctl-checks .chk { display:flex; align-items:center; gap:6px; cursor:pointer; font-size:13px; }
+.console .front-ctl-checks input { width:auto; margin:0; }
+.console .front-ctl-checks .fc-maint { color:#b91c1c; font-weight:600; }
+.console .set-field select { width:100%; margin:4px 0 2px; }

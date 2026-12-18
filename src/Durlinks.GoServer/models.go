@@ -728,8 +728,13 @@ type LinkQuery struct {
 	// ContentChanged restricts the admin list to rows flagged
 	// 内容已变 by the content monitor. Ignored on the public query.
 	ContentChanged bool
-	Page           int
-	PageSize       int
+	// Sort is the public default ordering when no tab is selected:
+	// "latest" | "hot" | "featured" (front_controls.go). Empty keeps
+	// the catalogue SortOrder (admin lists never set it). Tab
+	// selection (StarredOnly/HotOnly/HotWeek) wins over Sort.
+	Sort     string
+	Page     int
+	PageSize int
 }
 
 // APIError is the unified error body: { "message": "..." }.

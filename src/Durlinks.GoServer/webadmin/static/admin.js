@@ -215,7 +215,7 @@
     hideSecrets();
   };
 
-  // Modals only close via the top-right × (and each modal's own "Cancel" button).
+  // Modals only close via the top-right ×, each modal's own "Cancel" button, or Esc (top-most only).
   // Clicking the blank backdrop does NOT close them — an explicit product requirement: a stray click outside
   // during data entry must not wipe what has already been filled in. No backdrop click listeners are attached here on purpose;
   // when text is drag-selected inside an element and released over the backdrop, the browser dispatches the click
@@ -1029,17 +1029,35 @@
     var btn = document.getElementById('enrichHelp');
     if (btn && !btn.contains(e.target)) closeEnrichHelp();
   });
+  // Unified modal close rule (product requirement): Esc closes, the × /
+  // Cancel button closes, clicking the blank backdrop does NOT close.
+  // Esc closes only the top-most open modal, through that modal's own ×
+  // button so special closers (featured add/manage reload, manage-
+  // libraries, ask cancel callback, empty-cleanup busy guard) behave
+  // exactly as a × click. All masks share one z-index, so DOM order is
+  // paint order and the last visible mask is on top (askModal is last
+  // in the template, linkModal sits after the submission batch modal).
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape') {
-      // Close the top-most open dialog first (category-manage, then manage-libraries), then the help popover
-      var catManage = document.getElementById('catManageModal');
-      if (catManage && catManage.style.display !== 'none') { closeModal('catManageModal'); return; }
-      var manage = document.getElementById('libOrderModal');
-      if (manage && manage.style.display !== 'none') { closeLibOrder(); return; }
-      closeEnrichHelp();
-      closeFilterPanel();
-      closeCatLinkFilterPanel();
+    if (e.key !== 'Escape' || e.isComposing) return;
+    // Inner popups eat the first Esc: the ops menu and multi-select
+    // dropdowns have their own Escape handling; don't also close the
+    // modal underneath them.
+    if (document.querySelector('.ops-menu:not([hidden])')) return;
+    var menus = document.querySelectorAll('.multi-menu.open');
+    if (menus.length) {
+      for (var i = 0; i < menus.length; i++) menus[i].classList.remove('open');
+      return;
     }
+    var masks = document.querySelectorAll('.modal-mask');
+    for (var j = masks.length - 1; j >= 0; j--) {
+      if (masks[j].style.display === 'none') continue;
+      var x = masks[j].querySelector('.modal-x');
+      if (x) x.click(); else closeModal(masks[j].id);
+      return;
+    }
+    closeEnrichHelp();
+    closeFilterPanel();
+    closeCatLinkFilterPanel();
   });
 
   // ---------- Filter popover (publish toolbar) ----------
@@ -6685,28 +6703,59 @@
     openBatch(id);
   };
 
-  // batchItemInnerHTML builds one review row's head + field grid (without
-  // the outer .batch-item div and the recognition area), shared by the
-  // initial render and the in-place refresh after a manual edit.
+  // foldTextHTML wraps long text in a 3-line clamp with an explicit
+  // 展开/收起 toggle; short text renders plain. html is already-escaped
+  // markup, plainLen is the unescaped length used for the threshold.
+  function foldTextHTML(html, plainLen) {
+    if (!plainLen || plainLen <= 80) return html;
+    return '<span class="fold-text folded">' + html + '</span>' +
+      '<button type="button" class="fold-toggle" onclick="toggleFold(this)">展开</button>';
+  }
+  window.toggleFold = function (btn) {
+    var t = btn.previousElementSibling;
+    if (!t) return;
+    var folded = t.classList.toggle('folded');
+    btn.textContent = folded ? '展开' : '收起';
+  };
+
+  // batchItemInnerHTML builds one review entry as a compact two-column
+  // block (without the outer .batch-item div): left 投稿内容， right
+  // AI 识别的内容 + 勾选要采用的项 (the .batch-recog area, filled by
+  // renderRecogResult). Shared by the initial render and the in-place
+  // refresh after a manual edit.
   function batchItemInnerHTML(it, idx) {
     // Per-item review (item 4): pending items get their own edit / approve /
     // reject buttons; decided items show only the state badge.
     var itemPending = it.state !== 2 && it.state !== 3;
+    var remark = it.remark || '';
+    var subs = it.subLinks || [];
+    var subsHTML = subs.length
+      ? subs.map(function (u) { return '<div><a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + esc(u) + '</a></div>'; }).join('')
+      : '—';
     return '<div class="batch-item-head"><b>' + (idx + 1) + '. ' + esc(it.title) + '</b>' +
       '<span class="batch-item-right">' + itemStateBadge(it.state) +
       (itemPending ? '<span class="batch-item-actions"><button onclick="editSubItem(' + it.id + ')">编辑</button>' +
       '<button onclick="decideItem(' + it.id + ',1)">通过</button>' +
       '<button class="danger" onclick="decideItem(' + it.id + ',0)">拒绝</button></span>' : '') +
       '</span></div>' +
+      '<div class="batch-item-cols">' +
+      '<section class="batch-col batch-col-sub">' +
+      '<div class="batch-col-title">投稿内容</div>' +
       '<div class="batch-item-grid">' +
       '<div><label>链接形式</label><div>' + esc(it.linkType) + '</div></div>' +
       '<div><label>分组</label><div>' + esc(it.groupName) + '</div></div>' +
       '<div><label>平台</label><div>' + esc(it.platform || '—') + '</div></div>' +
       '<div><label>版本</label><div>' + esc(it.version || '—') + '</div></div>' +
       '<div class="span2"><label>URL</label><div><a href="' + esc(it.url) + '" target="_blank" rel="noopener noreferrer">' + esc(it.url) + '</a></div></div>' +
-      '<div class="span2"><label>备注</label><div>' + esc(it.remark || '—') + '</div></div>' +
       '<div class="span2"><label>标签</label><div>' + (it.tags && it.tags.length ? it.tags.map(function (t) { return '<span class="sub-tag">#' + esc(t) + '</span>'; }).join(' ') : '—') + '</div></div>' +
-      '<div class="span2"><label>附属链接</label><div>' + (it.subLinks && it.subLinks.length ? it.subLinks.map(function (u) { return '<div><a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + esc(u) + '</a></div>'; }).join('') : '—') + '</div></div>' +
+      '<div class="span2"><label>备注</label><div>' + (remark ? foldTextHTML(esc(remark), remark.length) : '—') + '</div></div>' +
+      '<div class="span2"><label>附属链接</label><div>' + foldTextHTML(subsHTML, subs.join('').length + subs.length * 30) + '</div></div>' +
+      '</div></section>' +
+      '<section class="batch-col batch-col-ai">' +
+      '<div class="batch-recog" id="sub-recog-' + it.id + '">' +
+      '<div class="batch-col-title">AI 识别的内容</div>' +
+      '<span class="hint">尚未识别，点上方「AI 识别」生成</span>' +
+      '</div></section>' +
       '</div>';
   }
 
@@ -6743,8 +6792,7 @@
         for (var i = 0; i < items.length; i++) {
           var it = items[i];
           html += '<div class="batch-item" data-linkid="' + it.id + '">' +
-            batchItemInnerHTML(it, i) +
-            '<div class="batch-recog" id="sub-recog-' + it.id + '"></div></div>';
+            batchItemInnerHTML(it, i) + '</div>';
         }
         body.innerHTML = html;
         // Restore archived recognition previews (识别→关闭→重开仍在）:
@@ -6784,20 +6832,74 @@
       });
   };
 
-  // renderRecogResult paints one recognition result under its row —
-  // shared by a fresh recognition run and by restoring the server-side
-  // archive when the batch is reopened. Stale archives (the entry URL
-  // changed after recognition) show the expired hint instead of the
-  // draft, and are never stashed for adoption/prefill.
+  // RECOG_FIELDS is the adoptable field list of a recognition result, in
+  // display order. Keys match the backend aiAdoptItem field names.
+  var RECOG_FIELDS = [
+    { key: 'title', label: '标题' },
+    { key: 'summary', label: '摘要' },
+    { key: 'linkType', label: '链接形式' },
+    { key: 'groupName', label: '分组' },
+    { key: 'platform', label: '平台' },
+    { key: 'version', label: '版本' },
+    { key: 'tags', label: '标签' },
+    { key: 'remark', label: '备注' },
+    { key: 'memoryPoint', label: '记忆点' },
+    { key: 'extractCode', label: '提取码' },
+    { key: 'expireAt', label: '有效期' },
+    { key: 'subLinks', label: '附属链接' }
+  ];
+  // recogFieldValue renders one field's AI value (escaped HTML), or ''
+  // when the recognition produced nothing for it.
+  function recogFieldValue(r, key) {
+    if (key === 'tags') {
+      var tags = (r.tags || []).filter(function (t) { return (t || '').trim() !== ''; });
+      return tags.length ? tags.map(function (t) { return '<span class="sub-tag">#' + esc(t) + '</span>'; }).join(' ') : '';
+    }
+    if (key === 'subLinks') {
+      var subs = (r.subLinks || []).filter(function (u) { return (u || '').trim() !== ''; });
+      return subs.length ? subs.map(function (u) { return esc(u); }).join('<br>') : '';
+    }
+    var v = (r[key] || '').trim();
+    return v ? esc(v) : '';
+  }
+  // recogCheckedFields reads the per-field checkboxes currently painted
+  // for one entry; null when no checkboxes are in the DOM (result not
+  // displayed), which callers treat as "all fields" for prefill and as
+  // "nothing" for the adopt payload.
+  function recogCheckedFields(linkId) {
+    var boxes = document.querySelectorAll('.recog-adopt-field[data-linkid="' + linkId + '"]');
+    if (!boxes.length) return null;
+    var out = [];
+    boxes.forEach(function (b) { if (b.checked) out.push(b.getAttribute('data-field')); });
+    return out;
+  }
+
+  // recogFieldPlainLen estimates a field value's display length for the
+  // fold threshold (tags/subLinks render as markup).
+  function recogFieldPlainLen(r, key) {
+    if (key === 'tags') return (r.tags || []).join('').length + (r.tags || []).length * 4;
+    if (key === 'subLinks') return (r.subLinks || []).join('').length + (r.subLinks || []).length * 30;
+    return (r[key] || '').trim().length;
+  }
+
+  // renderRecogResult paints one recognition result into the entry's
+  // right column — AI 识别的内容 on top (long values fold behind
+  // 展开/收起）, 勾选要采用的项 below. Shared by a fresh recognition run
+  // and by restoring the server-side archive when the batch is
+  // reopened. Stale archives (the entry URL changed after recognition)
+  // show the expired hint instead of the draft, and are never stashed
+  // for adoption/prefill.
   function renderRecogResult(r, stale) {
     var box = document.getElementById('sub-recog-' + r.linkId);
     if (!box) return;
     if (stale) {
-      box.innerHTML = '<span class="hint">AI 识别结果已失效（URL 已变更），请重新识别</span>';
+      box.innerHTML = '<div class="batch-col-title">AI 识别的内容</div>' +
+        '<span class="hint">AI 识别结果已失效（URL 已变更），请重新识别</span>';
       return;
     }
     if (!r.hasInfo) {
-      box.innerHTML = '<span class="hint">未识别出信息' + (r.reason ? '（' + esc(r.reason) + '）' : '') + '</span>';
+      box.innerHTML = '<div class="batch-col-title">AI 识别的内容</div>' +
+        '<span class="hint">未识别出信息' + (r.reason ? '（' + esc(r.reason) + '）' : '') + '</span>';
       return;
     }
     var when = '';
@@ -6805,36 +6907,42 @@
       var d = new Date(r.recognizedAt);
       if (!isNaN(d.getTime())) {
         var pad = function (n) { return (n < 10 ? '0' : '') + n; };
-        when = '（' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + '）';
+        when = ' <span class="batch-col-when">' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + '</span>';
       }
     }
-    var h = '<label>AI 识别结果' + when + '</label>';
-    if (r.title) h += '<div class="recog-title">' + esc(r.title) + '</div>';
-    if (r.summary) h += '<div class="recog-row">' + esc(r.summary) + '</div>';
-    var meta = [];
-    if (r.linkType) meta.push('形式：' + esc(r.linkType));
-    if (r.groupName) meta.push('分组：' + esc(r.groupName));
-    if (r.platform) meta.push('平台：' + esc(r.platform));
-    if (meta.length) h += '<div class="recog-row">' + meta.join(' · ') + '</div>';
-    if (r.tags && r.tags.length) h += '<div class="recog-row">' + r.tags.map(function (t) { return '<span class="sub-tag">#' + esc(t) + '</span>'; }).join(' ') + '</div>';
-    box.innerHTML = h;
+    var values = '', checks = '';
+    // Per-field adopt checkboxes, all checked by default: approval and
+    // edit-prefill only take the checked fields, unchecked fields keep
+    // the submitted values. Only fields the recognition actually
+    // produced get a value row and a checkbox.
+    RECOG_FIELDS.forEach(function (f) {
+      var v = recogFieldValue(r, f.key);
+      if (!v) return;
+      values += '<div class="recog-kv"><span class="recog-field-name">' + f.label + '</span>' +
+        '<span class="recog-field-val">' + foldTextHTML(v, recogFieldPlainLen(r, f.key)) + '</span></div>';
+      checks += '<label class="recog-adopt-chip"><input type="checkbox" class="recog-adopt-field" data-linkid="' + r.linkId +
+        '" data-field="' + f.key + '" checked> ' + f.label + '</label>';
+    });
+    box.innerHTML = '<div class="batch-col-title">AI 识别的内容' + when + '</div>' +
+      '<div class="recog-values">' + values + '</div>' +
+      '<div class="recog-adopt"><div class="batch-col-title">勾选要采用的项</div>' +
+      '<div class="recog-adopt-list">' + checks + '</div></div>';
   }
 
-  // updateAdoptBox enables the 采用 AI 识别结果 checkbox only when at
-  // least one stashed result actually has something to adopt (a
-  // non-empty title or tags); a summary/platform-only result enables
-  // nothing (P3-2). Shared by recognition, archive restore and edits.
+  // updateAdoptBox enables the 采用 AI 识别结果 master checkbox only when
+  // at least one stashed result has an adoptable field. Shared by
+  // recognition, archive restore and edits.
   function updateAdoptBox() {
     var adoptBox = document.getElementById('subAdoptAi');
     if (!adoptBox) return;
     var adoptable = Object.keys(subRecogMap).some(function (k) {
       var r = subRecogMap[k];
-      return !!r && ((r.title || '').trim() !== '' || (r.tags || []).length > 0);
+      return !!r && RECOG_FIELDS.some(function (f) { return recogFieldValue(r, f.key) !== ''; });
     });
     adoptBox.disabled = !adoptable;
     if (!adoptable) adoptBox.checked = false;
     var tip = adoptable
-      ? '通过时用 AI 识别的标题和标签入库（未识别出的条目保持原文案）'
+      ? '通过时只采用每条识别结果里勾选的字段，未勾选的保留投稿原值'
       : '先点 AI 识别，识别出结果后可勾选';
     adoptBox.title = tip;
     var adoptLabel = document.getElementById('subAdoptAiLabel');
@@ -6995,10 +7103,10 @@
     document.querySelectorAll('.batch-item-actions button').forEach(function (b) { b.disabled = disabled; });
   }
 
-  // Builds the 1C adopt body from the displayed recognition results: only
-  // entries with a title or tags, and only when the adopt checkbox is
-  // checked and enabled. Shared by the batch approve and the per-item
-  // approve (narrow single-adopt logic L1).
+  // Builds the 1C adopt body from the displayed recognition results: the
+  // master checkbox must be checked and enabled, and each entry carries
+  // only its per-field checked fields. Shared by the batch approve and
+  // the per-item approve (narrow single-adopt logic L1).
   function adoptPayload(linkIds) {
     var adoptBox = document.getElementById('subAdoptAi');
     if (!adoptBox || !adoptBox.checked || adoptBox.disabled) return null;
@@ -7006,9 +7114,17 @@
     linkIds.forEach(function (linkId) {
       var r = subRecogMap[linkId];
       if (!r) return;
-      var title = (r.title || '').trim();
-      var tags = (r.tags || []).filter(function (t) { return (t || '').trim() !== ''; });
-      if (title !== '' || tags.length) items.push({ linkId: Number(linkId), title: title, tags: tags });
+      var fields = recogCheckedFields(linkId);
+      if (!fields || !fields.length) return;
+      var item = { linkId: Number(linkId), fields: fields };
+      fields.forEach(function (key) {
+        if (key === 'tags' || key === 'subLinks') {
+          item[key] = (r[key] || []).filter(function (t) { return (t || '').trim() !== ''; });
+        } else {
+          item[key] = (r[key] || '').trim();
+        }
+      });
+      items.push(item);
     });
     return items.length ? { useAi: true, items: items } : null;
   }
@@ -7109,7 +7225,7 @@
             // Decided entries lose their archived preview server-side;
             // drop the stash + painted result to match.
             var recogBox = row.querySelector('.batch-recog');
-            if (recogBox) recogBox.innerHTML = '';
+            if (recogBox) recogBox.innerHTML = '<div class="batch-col-title">AI 识别的内容</div><span class="hint">已处理</span>';
           }
           delete subRecogMap[linkId];
           updateAdoptBox();
@@ -7143,15 +7259,19 @@
     var out = {};
     for (var k in l) out[k] = l[k];
     var blank = function (v) { return !v || String(v).trim() === ''; };
+    // Per-field checkboxes: only checked fields prefill. No checkboxes
+    // in the DOM (result not painted) keeps the old all-fields prefill.
+    var checkedFields = recogCheckedFields(l.id);
+    var on = function (field) { return !checkedFields || checkedFields.indexOf(field) >= 0; };
     var fill = function (field, aiVal) {
-      if (blank(out[field]) && !blank(aiVal)) out[field] = String(aiVal).trim();
+      if (on(field) && blank(out[field]) && !blank(aiVal)) out[field] = String(aiVal).trim();
     };
-    if (subTitleIsPlaceholder(out.title, out.url) && !blank(ai.title)) out.title = String(ai.title).trim();
-    if ((blank(out.linkType) || String(out.linkType).trim() === '普通网址') && !blank(ai.linkType)) {
+    if (on('title') && subTitleIsPlaceholder(out.title, out.url) && !blank(ai.title)) out.title = String(ai.title).trim();
+    if (on('linkType') && (blank(out.linkType) || String(out.linkType).trim() === '普通网址') && !blank(ai.linkType)) {
       out.linkType = String(ai.linkType).trim();
     }
     var groupAtoms = String(out.groupName || '').split(/[,，]/).map(function (s) { return s.trim(); }).filter(Boolean);
-    if ((!groupAtoms.length || groupAtoms.every(function (g) { return g === '未分类'; })) && !blank(ai.groupName)) {
+    if (on('groupName') && (!groupAtoms.length || groupAtoms.every(function (g) { return g === '未分类'; })) && !blank(ai.groupName)) {
       out.groupName = String(ai.groupName).trim();
     }
     fill('platform', ai.platform);
@@ -7159,8 +7279,13 @@
     fill('summary', ai.summary);
     fill('memoryPoint', ai.memoryPoint);
     fill('remark', ai.remark);
-    if ((!out.tags || !out.tags.length) && ai.tags && ai.tags.length) {
+    fill('extractCode', ai.extractCode);
+    fill('expireAt', ai.expireAt);
+    if (on('tags') && (!out.tags || !out.tags.length) && ai.tags && ai.tags.length) {
       out.tags = ai.tags.map(function (t) { return String(t).trim(); }).filter(Boolean);
+    }
+    if (on('subLinks') && (!out.subLinks || !out.subLinks.length) && ai.subLinks && ai.subLinks.length) {
+      out.subLinks = ai.subLinks.map(function (u) { return { url: String(u).trim() }; }).filter(function (x) { return x.url; });
     }
     return out;
   }
@@ -7217,8 +7342,7 @@
         if (!row) return;
         for (var i = 0; i < items.length; i++) {
           if (items[i].id !== linkId) continue;
-          row.innerHTML = batchItemInnerHTML(items[i], i) +
-            '<div class="batch-recog" id="sub-recog-' + linkId + '"></div>';
+          row.innerHTML = batchItemInnerHTML(items[i], i);
           // Rebuild the recognition area from the server archive: a
           // manual save cleared it (empty), a URL change left it stale
           // (expired hint), anything else restores the preview.
@@ -7576,12 +7700,18 @@
   };
   window.restoreSettingsDefaults = function () {
     if (settingsTab === 'site') {
-      ask('恢复默认', '只恢复「站点信息」标签：清空名称/简称/副标题/联系方式/备案号/版权（回到内置 DurLinks-demo 品牌），收纳箱恢复开启、分享链接每日上限回到 10。表单填好后还需点「保存设置」才生效。继续？', 'confirm', '', function () {
-        ['siteName', 'siteShortName', 'siteSubtitle', 'siteContact', 'siteIcp', 'siteCopyright'].forEach(function (id) {
+      ask('恢复默认', '只恢复「站点信息」标签：清空名称/简称/副标题/联系方式/备案号/版权（回到内置 DurLinks-demo 品牌），收纳箱恢复开启、分享链接每日上限回到 10、有效期回到 90 天，前台管控回到默认（投稿/精选/热门/RSS 开，公告/维护关，每页 20，最新排序）。表单填好后还需点「保存设置」才生效。继续？', 'confirm', '', function () {
+        ['siteName', 'siteShortName', 'siteSubtitle', 'siteContact', 'siteIcp', 'siteCopyright', 'fcAnnounce', 'fcMaintenanceText'].forEach(function (id) {
           var e = settingsEl(id); if (e) e.value = '';
         });
         var sdl = settingsEl('siteShareDailyLimit'); if (sdl) sdl.value = '10';
         var sbe = settingsEl('siteShareBoxEnabled'); if (sbe) sbe.checked = true;
+        var sed = settingsEl('siteShareExpireDays'); if (sed) sed.value = '90';
+        [['fcSubmit', true], ['fcFeaturedTab', true], ['fcHotTab', true], ['fcRss', true], ['fcAnnounceOn', false], ['fcMaintenance', false]].forEach(function (pair) {
+          var e = settingsEl(pair[0]); if (e) e.checked = pair[1];
+        });
+        var fps = settingsEl('fcPageSize'); if (fps) fps.value = '20';
+        var fds = settingsEl('fcDefaultSort'); if (fds) fds.value = 'latest';
         updateSitePreview(); markSettingsDirty();
       });
     } else if (settingsTab === 'theme') {
@@ -7622,6 +7752,18 @@
       if (sdl) sdl.value = (d.shareDailyLimit == null ? 10 : d.shareDailyLimit);
       var sbe = settingsEl('siteShareBoxEnabled');
       if (sbe) sbe.checked = d.shareBoxEnabled !== false;
+      var fc = d.frontControls || {};
+      var sed = settingsEl('siteShareExpireDays');
+      if (sed) sed.value = (fc.shareExpireDays == null ? 90 : fc.shareExpireDays);
+      [['fcSubmit', fc.submitEnabled], ['fcFeaturedTab', fc.featuredTabEnabled], ['fcHotTab', fc.hotTabEnabled], ['fcRss', fc.rssEnabled]].forEach(function (pair) {
+        var e = settingsEl(pair[0]); if (e) e.checked = pair[1] !== false;
+      });
+      var fao = settingsEl('fcAnnounceOn'); if (fao) fao.checked = !!fc.announcementEnabled;
+      var fan = settingsEl('fcAnnounce'); if (fan) fan.value = fc.announcement || '';
+      var fmn = settingsEl('fcMaintenance'); if (fmn) fmn.checked = !!fc.maintenanceEnabled;
+      var fmt = settingsEl('fcMaintenanceText'); if (fmt) fmt.value = fc.maintenanceText || '';
+      var fps = settingsEl('fcPageSize'); if (fps) fps.value = (fc.pageSize == null ? 20 : fc.pageSize);
+      var fds = settingsEl('fcDefaultSort'); if (fds) fds.value = fc.defaultSort || 'latest';
       applyBrandIconState(d);
       updateSitePreview();
     }).catch(function () {});
@@ -7681,6 +7823,26 @@
       var sdl = parseInt(sdlEl.value, 10);
       if (isNaN(sdl) || sdl < 0 || sdl > 1000) { flash('分享链接每日上限须在 0–1000 之间（0 表示不限）', true); return; }
       payload.shareDailyLimit = sdl;
+    }
+    if (settingsEl('fcSubmit')) {
+      var sed = parseInt((settingsEl('siteShareExpireDays') || {}).value, 10);
+      if (isNaN(sed) || sed < 1 || sed > 3650) { flash('分享链接有效期须在 1–3650 天之间', true); return; }
+      var fps = parseInt((settingsEl('fcPageSize') || {}).value, 10);
+      if (isNaN(fps) || fps < 10 || fps > 100) { flash('前台每页条数须在 10–100 之间', true); return; }
+      var chk = function (id) { var e = settingsEl(id); return !!(e && e.checked); };
+      payload.frontControls = {
+        submitEnabled: chk('fcSubmit'),
+        announcementEnabled: chk('fcAnnounceOn'),
+        announcement: (settingsEl('fcAnnounce') || {}).value ? settingsEl('fcAnnounce').value.trim() : '',
+        featuredTabEnabled: chk('fcFeaturedTab'),
+        hotTabEnabled: chk('fcHotTab'),
+        rssEnabled: chk('fcRss'),
+        pageSize: fps,
+        defaultSort: (settingsEl('fcDefaultSort') || {}).value || 'latest',
+        maintenanceEnabled: chk('fcMaintenance'),
+        maintenanceText: (settingsEl('fcMaintenanceText') || {}).value ? settingsEl('fcMaintenanceText').value.trim() : '',
+        shareExpireDays: sed
+      };
     }
     api('/api/admin/site-info', 'PUT', payload).then(function (r) {
       if (r.ok) { flash('站点信息已保存，前台与管理端刷新后生效'); clearSettingsDirty(); }

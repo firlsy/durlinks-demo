@@ -31,11 +31,10 @@ import (
 //     site-hidden / web-invisible / deleted / unknown ids filtered),
 //   - codes are 12 base62 chars from crypto/rand (~71 bits), so
 //     enumeration is not practical,
-//   - boxes expire after shareBoxTTL; expired rows are swept
+//   - boxes expire after the configured 分享有效期天数; expired rows are swept
 //     opportunistically on mint.
 const (
 	shareBoxMaxLinks = 200
-	shareBoxTTL      = 90 * 24 * time.Hour
 	shareBoxCodeLen  = 12
 	// shareBoxDailyDefault is the default daily cap on successful
 	// mints per real IP per Asia/Shanghai calendar day; the super
@@ -222,6 +221,11 @@ func (a *App) publicVisibleLinkIDs(ids []int) ([]int, error) {
 
 // handleCreateShareBox POST /api/share-box (public port only).
 func (a *App) handleCreateShareBox(w http.ResponseWriter, r *http.Request) {
+	controls := a.loadFrontControls()
+	if controls.MaintenanceEnabled {
+		writeErr(w, http.StatusServiceUnavailable, "站点维护中，暂停生成分享链接")
+		return
+	}
 	if !a.loadShareBoxEnabled() {
 		writeErr(w, http.StatusForbidden, "收纳箱分享功能已关闭")
 		return
@@ -276,7 +280,9 @@ func (a *App) handleCreateShareBox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	expires := now.Add(shareBoxTTL)
+	// Expiry is super-admin configurable （分享链接有效期天数）;
+	// already-minted boxes keep the expiry stamped at mint time.
+	expires := now.Add(time.Duration(controls.ShareExpireDays) * 24 * time.Hour)
 	// Opportunistic sweep so expired rows cannot accumulate forever
 	// without a background job.
 	_, _ = a.db.sql.Exec(a.db.Rebind(
@@ -341,6 +347,11 @@ var shareTemplate = template.Must(template.New("share.html").Funcs(template.Func
 func (a *App) handleSharePage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.NotFound(w, r)
+		return
+	}
+	// Maintenance covers share pages too (the whole public site is
+	// down); the box itself is untouched and works again afterwards.
+	if a.renderMaintenance(w, r, a.loadFrontControls()) {
 		return
 	}
 	code := strings.TrimPrefix(r.URL.Path, "/s/")

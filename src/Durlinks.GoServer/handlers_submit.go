@@ -401,6 +401,13 @@ type submitSkipped struct {
 // One submission carries 1-10 items and generates a submission ID (a Submissions batch);
 // all items enter pending review with IsHidden=true.
 func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
+	if controls := a.loadFrontControls(); controls.MaintenanceEnabled {
+		writeErr(w, http.StatusServiceUnavailable, "站点维护中，暂停投稿")
+		return
+	} else if !controls.SubmitEnabled {
+		writeErr(w, http.StatusForbidden, "投稿功能已关闭")
+		return
+	}
 	// Accept JSON only: cross-site forms can't send this Content-Type (it triggers a
 	// preflight), which also blocks a batch of junk submissions.
 	if ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))); !strings.HasPrefix(ct, "application/json") {
