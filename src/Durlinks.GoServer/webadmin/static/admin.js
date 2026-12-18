@@ -6703,19 +6703,101 @@
     openBatch(id);
   };
 
-  // foldTextHTML wraps long text in a 3-line clamp with an explicit
-  // 展开/收起 toggle; short text renders plain. html is already-escaped
-  // markup, plainLen is the unescaped length used for the threshold.
-  function foldTextHTML(html, plainLen) {
-    if (!plainLen || plainLen <= 80) return html;
-    return '<span class="fold-text folded">' + html + '</span>' +
-      '<button type="button" class="fold-toggle" onclick="toggleFold(this)">展开</button>';
+  // Every field in the two review columns shows at most FOLD_LIMIT
+  // characters; longer values fold behind an explicit 展开/收起 toggle.
+  // (Named toggleFoldText, not toggleFold: that name belongs to the
+  // nav/library column fold defined near the top of this file.)
+  var FOLD_LIMIT = 50;
+  // URL / 附属链接 get a wider budget: links are long by nature.
+  var FOLD_LIMIT_LINK = 100;
+  function foldChars(str) { return Array.from(String(str == null ? '' : str)); }
+  function foldTrunc(str, limit) {
+    var chars = foldChars(str);
+    return chars.length <= limit ? String(str) : chars.slice(0, limit).join('') + '…';
   }
-  window.toggleFold = function (btn) {
+  // foldWrapHTML wraps a short (<=limit chars) and a full rendering of
+  // the same value; plain is the value's plain-text form for the
+  // threshold. limit defaults to FOLD_LIMIT.
+  function foldWrapHTML(plain, shortHTML, fullHTML, limit) {
+    if (foldChars(plain).length <= (limit || FOLD_LIMIT)) return fullHTML;
+    return '<span class="fold-text folded"><span class="fold-short">' + shortHTML + '</span>' +
+      '<span class="fold-full">' + fullHTML + '</span></span>' +
+      '<button type="button" class="fold-toggle" onclick="toggleFoldText(this)">展开</button>';
+  }
+  // foldPlainHTML is the plain-text field case （形式/分组/平台/版本/备注…).
+  function foldPlainHTML(value) {
+    var v = String(value == null ? '' : value);
+    if (!v) return '—';
+    return foldWrapHTML(v, esc(foldTrunc(v, FOLD_LIMIT)), esc(v));
+  }
+  // foldLinkHTML truncates the visible text at FOLD_LIMIT_LINK chars;
+  // the link stays clickable in both states.
+  function foldLinkHTML(url) {
+    var u = String(url == null ? '' : url);
+    var a = function (text) {
+      return '<a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + esc(text) + '</a>';
+    };
+    return foldWrapHTML(u, a(foldTrunc(u, FOLD_LIMIT_LINK)), a(u), FOLD_LIMIT_LINK);
+  }
+  // foldTagsHTML caps the whole tag row at 50 plain chars ("#tag " per
+  // tag); the folded state keeps as many whole chips as fit, plus ….
+  function foldTagsHTML(tags) {
+    var list = (tags || []).filter(function (t) { return (t || '').trim() !== ''; });
+    if (!list.length) return '—';
+    var chip = function (t) { return '<span class="sub-tag">#' + esc(t) + '</span>'; };
+    var plain = list.map(function (t) { return '#' + t; }).join(' ');
+    var budget = FOLD_LIMIT, short = '';
+    for (var i = 0; i < list.length; i++) {
+      var cost = foldChars('#' + list[i]).length + (i ? 1 : 0);
+      if (cost > budget) {
+        // A single over-long tag still shows, truncated to the budget.
+        if (!short) short = chip(foldTrunc('#' + list[i], budget).replace(/^#/, ''));
+        short += ' …';
+        break;
+      }
+      budget -= cost;
+      short += (short ? ' ' : '') + chip(list[i]);
+      if (i === list.length - 1) break;
+      if (budget <= 1) { short += ' …'; break; }
+    }
+    return foldWrapHTML(plain, short, list.map(chip).join(' '));
+  }
+  // foldSubLinksHTML caps the 附属链接 field at FOLD_LIMIT_LINK plain
+  // chars across
+  // all links; folded links stay clickable, each truncated to the
+  // remaining budget.
+  function foldSubLinksHTML(subs) {
+    var list = (subs || []).filter(function (u) { return (u || '').trim() !== ''; });
+    if (!list.length) return '—';
+    var link = function (u, text) {
+      return '<div><a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + esc(text) + '</a></div>';
+    };
+    var plain = list.join(' ');
+    var budget = FOLD_LIMIT_LINK, short = '';
+    for (var i = 0; i < list.length; i++) {
+      var len = foldChars(list[i]).length + (i ? 1 : 0);
+      if (len <= budget) {
+        budget -= len;
+        short += link(list[i], list[i]);
+        if (i < list.length - 1 && budget <= 1) { short += '<div>…</div>'; break; }
+      } else {
+        short += link(list[i], foldTrunc(list[i], Math.max(budget - (i ? 1 : 0), 1)));
+        break;
+      }
+    }
+    return foldWrapHTML(plain, short, list.map(function (u) { return link(u, u); }).join(''), FOLD_LIMIT_LINK);
+  }
+  window.toggleFoldText = function (btn) {
     var t = btn.previousElementSibling;
     if (!t) return;
     var folded = t.classList.toggle('folded');
     btn.textContent = folded ? '展开' : '收起';
+  };
+  // toggleAdoptFields is the per-entry 全选/取消 for the 勾选要采用的项
+  // chips: only this entry's checkboxes (data-linkid) are touched.
+  window.toggleAdoptFields = function (linkId, checked) {
+    document.querySelectorAll('.recog-adopt-field[data-linkid="' + linkId + '"]')
+      .forEach(function (b) { b.checked = !!checked; });
   };
 
   // batchItemInnerHTML builds one review entry as a compact two-column
@@ -6727,11 +6809,6 @@
     // Per-item review (item 4): pending items get their own edit / approve /
     // reject buttons; decided items show only the state badge.
     var itemPending = it.state !== 2 && it.state !== 3;
-    var remark = it.remark || '';
-    var subs = it.subLinks || [];
-    var subsHTML = subs.length
-      ? subs.map(function (u) { return '<div><a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">' + esc(u) + '</a></div>'; }).join('')
-      : '—';
     return '<div class="batch-item-head"><b>' + (idx + 1) + '. ' + esc(it.title) + '</b>' +
       '<span class="batch-item-right">' + itemStateBadge(it.state) +
       (itemPending ? '<span class="batch-item-actions"><button onclick="editSubItem(' + it.id + ')">编辑</button>' +
@@ -6742,14 +6819,14 @@
       '<section class="batch-col batch-col-sub">' +
       '<div class="batch-col-title">投稿内容</div>' +
       '<div class="batch-item-grid">' +
-      '<div><label>链接形式</label><div>' + esc(it.linkType) + '</div></div>' +
-      '<div><label>分组</label><div>' + esc(it.groupName) + '</div></div>' +
-      '<div><label>平台</label><div>' + esc(it.platform || '—') + '</div></div>' +
-      '<div><label>版本</label><div>' + esc(it.version || '—') + '</div></div>' +
-      '<div class="span2"><label>URL</label><div><a href="' + esc(it.url) + '" target="_blank" rel="noopener noreferrer">' + esc(it.url) + '</a></div></div>' +
-      '<div class="span2"><label>标签</label><div>' + (it.tags && it.tags.length ? it.tags.map(function (t) { return '<span class="sub-tag">#' + esc(t) + '</span>'; }).join(' ') : '—') + '</div></div>' +
-      '<div class="span2"><label>备注</label><div>' + (remark ? foldTextHTML(esc(remark), remark.length) : '—') + '</div></div>' +
-      '<div class="span2"><label>附属链接</label><div>' + foldTextHTML(subsHTML, subs.join('').length + subs.length * 30) + '</div></div>' +
+      '<div><label>链接形式</label><div>' + foldPlainHTML(it.linkType) + '</div></div>' +
+      '<div><label>分组</label><div>' + foldPlainHTML(it.groupName) + '</div></div>' +
+      '<div><label>平台</label><div>' + foldPlainHTML(it.platform) + '</div></div>' +
+      '<div><label>版本</label><div>' + foldPlainHTML(it.version) + '</div></div>' +
+      '<div class="span2"><label>URL</label><div>' + foldLinkHTML(it.url) + '</div></div>' +
+      '<div class="span2"><label>标签</label><div>' + foldTagsHTML(it.tags) + '</div></div>' +
+      '<div class="span2"><label>备注</label><div>' + foldPlainHTML(it.remark) + '</div></div>' +
+      '<div class="span2"><label>附属链接</label><div>' + foldSubLinksHTML(it.subLinks) + '</div></div>' +
       '</div></section>' +
       '<section class="batch-col batch-col-ai">' +
       '<div class="batch-recog" id="sub-recog-' + it.id + '">' +
@@ -6848,19 +6925,20 @@
     { key: 'expireAt', label: '有效期' },
     { key: 'subLinks', label: '附属链接' }
   ];
-  // recogFieldValue renders one field's AI value (escaped HTML), or ''
-  // when the recognition produced nothing for it.
+  // recogFieldValue renders one field's AI value (escaped HTML, folded
+  // at 50 chars like the left column), or '' when the recognition
+  // produced nothing for it.
   function recogFieldValue(r, key) {
     if (key === 'tags') {
       var tags = (r.tags || []).filter(function (t) { return (t || '').trim() !== ''; });
-      return tags.length ? tags.map(function (t) { return '<span class="sub-tag">#' + esc(t) + '</span>'; }).join(' ') : '';
+      return tags.length ? foldTagsHTML(tags) : '';
     }
     if (key === 'subLinks') {
       var subs = (r.subLinks || []).filter(function (u) { return (u || '').trim() !== ''; });
-      return subs.length ? subs.map(function (u) { return esc(u); }).join('<br>') : '';
+      return subs.length ? foldSubLinksHTML(subs) : '';
     }
     var v = (r[key] || '').trim();
-    return v ? esc(v) : '';
+    return v ? foldPlainHTML(v) : '';
   }
   // recogCheckedFields reads the per-field checkboxes currently painted
   // for one entry; null when no checkboxes are in the DOM (result not
@@ -6872,14 +6950,6 @@
     var out = [];
     boxes.forEach(function (b) { if (b.checked) out.push(b.getAttribute('data-field')); });
     return out;
-  }
-
-  // recogFieldPlainLen estimates a field value's display length for the
-  // fold threshold (tags/subLinks render as markup).
-  function recogFieldPlainLen(r, key) {
-    if (key === 'tags') return (r.tags || []).join('').length + (r.tags || []).length * 4;
-    if (key === 'subLinks') return (r.subLinks || []).join('').length + (r.subLinks || []).length * 30;
-    return (r[key] || '').trim().length;
   }
 
   // renderRecogResult paints one recognition result into the entry's
@@ -6919,13 +6989,18 @@
       var v = recogFieldValue(r, f.key);
       if (!v) return;
       values += '<div class="recog-kv"><span class="recog-field-name">' + f.label + '</span>' +
-        '<span class="recog-field-val">' + foldTextHTML(v, recogFieldPlainLen(r, f.key)) + '</span></div>';
+        '<span class="recog-field-val">' + v + '</span></div>';
       checks += '<label class="recog-adopt-chip"><input type="checkbox" class="recog-adopt-field" data-linkid="' + r.linkId +
         '" data-field="' + f.key + '" checked> ' + f.label + '</label>';
     });
     box.innerHTML = '<div class="batch-col-title">AI 识别的内容' + when + '</div>' +
       '<div class="recog-values">' + values + '</div>' +
-      '<div class="recog-adopt"><div class="batch-col-title">勾选要采用的项</div>' +
+      '<div class="recog-adopt"><div class="recog-adopt-head">' +
+      '<span class="batch-col-title">勾选要采用的项</span>' +
+      '<span class="recog-adopt-bulk">' +
+      '<button type="button" onclick="toggleAdoptFields(' + r.linkId + ',true)">全选</button>' +
+      '<button type="button" onclick="toggleAdoptFields(' + r.linkId + ',false)">取消</button>' +
+      '</span></div>' +
       '<div class="recog-adopt-list">' + checks + '</div></div>';
   }
 
