@@ -6793,16 +6793,30 @@
     var folded = t.classList.toggle('folded');
     btn.textContent = folded ? '展开' : '收起';
   };
-  // toggleAdoptFields is the per-entry 全选/取消 for the 勾选要采用的项
+  // toggleAdoptFields is the per-entry 全选/取消 for the 采用的内容
   // chips: only this entry's checkboxes (data-linkid) are touched.
   window.toggleAdoptFields = function (linkId, checked) {
     document.querySelectorAll('.recog-adopt-field[data-linkid="' + linkId + '"]')
       .forEach(function (b) { b.checked = !!checked; });
   };
+  // setAdoptMode flips the per-entry 覆盖原内容/追加到原内容 toggle
+  // (default 覆盖）: edit-prefill and approval adoption both follow it.
+  window.setAdoptMode = function (linkId, mode) {
+    document.querySelectorAll('.recog-adopt-mode[data-linkid="' + linkId + '"] button')
+      .forEach(function (b) {
+        var on = b.getAttribute('data-mode') === mode;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+  };
+  function recogAdoptMode(linkId) {
+    var on = document.querySelector('.recog-adopt-mode[data-linkid="' + linkId + '"] button.on');
+    return on && on.getAttribute('data-mode') === 'append' ? 'append' : 'overwrite';
+  }
 
   // batchItemInnerHTML builds one review entry as a compact two-column
   // block (without the outer .batch-item div): left 投稿内容， right
-  // AI 识别的内容 + 勾选要采用的项 (the .batch-recog area, filled by
+  // AI 识别的内容 + 采用的内容 (the .batch-recog area, filled by
   // renderRecogResult). Shared by the initial render and the in-place
   // refresh after a manual edit.
   function batchItemInnerHTML(it, idx) {
@@ -6954,7 +6968,7 @@
 
   // renderRecogResult paints one recognition result into the entry's
   // right column — AI 识别的内容 on top (long values fold behind
-  // 展开/收起）, 勾选要采用的项 below. Shared by a fresh recognition run
+  // 展开/收起）, 采用的内容 below. Shared by a fresh recognition run
   // and by restoring the server-side archive when the batch is
   // reopened. Stale archives (the entry URL changed after recognition)
   // show the expired hint instead of the draft, and are never stashed
@@ -6996,7 +7010,11 @@
     box.innerHTML = '<div class="batch-col-title">AI 识别的内容' + when + '</div>' +
       '<div class="recog-values">' + values + '</div>' +
       '<div class="recog-adopt"><div class="recog-adopt-head">' +
-      '<span class="batch-col-title">勾选要采用的项</span>' +
+      '<span class="batch-col-title">采用的内容</span>' +
+      '<span class="recog-adopt-mode" data-linkid="' + r.linkId + '" role="group" aria-label="采用方式">' +
+      '<button type="button" class="on" data-mode="overwrite" aria-pressed="true" onclick="setAdoptMode(' + r.linkId + ',\'overwrite\')">覆盖原内容</button>' +
+      '<button type="button" data-mode="append" aria-pressed="false" onclick="setAdoptMode(' + r.linkId + ',\'append\')">追加到原内容</button>' +
+      '</span>' +
       '<span class="recog-adopt-bulk">' +
       '<button type="button" onclick="toggleAdoptFields(' + r.linkId + ',true)">全选</button>' +
       '<button type="button" onclick="toggleAdoptFields(' + r.linkId + ',false)">取消</button>' +
@@ -7017,7 +7035,7 @@
     adoptBox.disabled = !adoptable;
     if (!adoptable) adoptBox.checked = false;
     var tip = adoptable
-      ? '通过时只采用每条识别结果里勾选的字段，未勾选的保留投稿原值'
+      ? '通过时只采用每条识别结果里勾选的字段（覆盖/追加按各条切换），未勾选的保留投稿原值'
       : '先点 AI 识别，识别出结果后可勾选';
     adoptBox.title = tip;
     var adoptLabel = document.getElementById('subAdoptAiLabel');
@@ -7191,7 +7209,7 @@
       if (!r) return;
       var fields = recogCheckedFields(linkId);
       if (!fields || !fields.length) return;
-      var item = { linkId: Number(linkId), fields: fields };
+      var item = { linkId: Number(linkId), fields: fields, mode: recogAdoptMode(linkId) };
       fields.forEach(function (key) {
         if (key === 'tags' || key === 'subLinks') {
           item[key] = (r[key] || []).filter(function (t) { return (t || '').trim() !== ''; });
@@ -7318,16 +7336,67 @@
     run();
   };
 
+  // appendAdoptValueJS mirrors the backend appendAdoptValue: how a
+  // checked AI value merges into the submitted original in
+  // 追加到原内容 mode. Title space-joins, summary/remark/memoryPoint
+  // newline-join (skipped when already contained), group/platform
+  // comma-merge deduped （未分类 drops out), version "原 / AI",
+  // extractCode space-joins; linkType/expireAt are single-value — the
+  // original wins unless blank/default （普通网址）.
+  function appendAdoptValueJS(field, orig, ai) {
+    orig = String(orig || '').trim();
+    ai = String(ai || '').trim();
+    if (!orig) return ai;
+    var contains = function (hay, needle) { return hay.toLowerCase().indexOf(needle.toLowerCase()) >= 0; };
+    var atoms = function (v) {
+      var out = [];
+      String(v || '').replace(/，/g, ',').split(',').forEach(function (x) {
+        x = x.trim();
+        if (x && !out.some(function (y) { return y.toLowerCase() === x.toLowerCase(); })) out.push(x);
+      });
+      return out;
+    };
+    switch (field) {
+      case 'title':
+        return contains(orig, ai) ? orig : orig + ' ' + ai;
+      case 'summary': case 'remark': case 'memoryPoint':
+        return contains(orig, ai) ? orig : orig + '\n' + ai;
+      case 'groupName': case 'platform': {
+        var list = atoms(orig);
+        if (field === 'groupName') list = list.filter(function (g) { return g !== '未分类'; });
+        atoms(ai).forEach(function (g) {
+          if (!list.some(function (y) { return y.toLowerCase() === g.toLowerCase(); })) list.push(g);
+        });
+        return list.length ? list.join(',') : ai;
+      }
+      case 'version':
+        return contains(orig, ai) ? orig : orig + ' / ' + ai;
+      case 'extractCode':
+        return contains(orig, ai) ? orig : orig + ' ' + ai;
+      case 'linkType':
+        return orig === '普通网址' ? ai : orig;
+      default: // expireAt and anything else single-value
+        return orig;
+    }
+  }
+  function mergeAdoptListJS(orig, ai) {
+    var out = [];
+    (orig || []).concat(ai || []).forEach(function (v) {
+      v = String(v || '').trim();
+      if (v && !out.some(function (y) { return y.toLowerCase() === v.toLowerCase(); })) out.push(v);
+    });
+    return out;
+  }
+
   // subEditPrefill merges the displayed AI recognition result into the
   // pending link's values for the review editor, so 编辑 starts from the
-  // AI draft instead of the raw submission. 口径：投稿人原填优先，空缺
-  // 用 AI 补。系统默认值视为未填：分组「未分类」、链接形式「普通网址」
-  // （resolveLinkType 的兜底，与投稿人手选无法区分）；名称为空、等于
-  // URL/域名、或只是 URL 末段 slug（如 multi-agent-account-manager）
-  // 也视为未填，用 AI 名称。无识别结果（未识别/未识别出信息）原样
-  // 返回。保存后 saveSubEdit 把该条从 subRecogMap 摘掉，手工表单
-  // 为准，「采用 AI 识别结果」不会再覆盖编辑结果；取消编辑则识别
-  // 结果保留，勾选采用照常可用。
+  // checked AI fields. 口径跟随各条的覆盖/追加切换（默认覆盖）:
+  // 覆盖 = 勾选字段用 AI 值替换原值；追加 = 勾选字段按
+  // appendAdoptValueJS 合并进原值（标签/附属链接合并去重）。
+  // 未勾选字段保留原值；AI 值为空不覆盖。标题仍有守卫：AI 名称只是
+  // URL/域名/slug 占位时不采用。无识别结果原样返回。保存后
+  // saveSubEdit 把该条从 subRecogMap 摘掉，手工表单为准；取消编辑
+  // 则识别结果保留，勾选采用照常可用。
   function subEditPrefill(l) {
     var ai = (typeof subRecogMap !== 'undefined' && subRecogMap) ? subRecogMap[l.id] : null;
     if (!ai) return l;
@@ -7338,29 +7407,29 @@
     // in the DOM (result not painted) keeps the old all-fields prefill.
     var checkedFields = recogCheckedFields(l.id);
     var on = function (field) { return !checkedFields || checkedFields.indexOf(field) >= 0; };
-    var fill = function (field, aiVal) {
-      if (on(field) && blank(out[field]) && !blank(aiVal)) out[field] = String(aiVal).trim();
+    var append = recogAdoptMode(l.id) === 'append';
+    var apply = function (field, aiVal) {
+      if (!on(field) || blank(aiVal)) return;
+      aiVal = String(aiVal).trim();
+      out[field] = append ? appendAdoptValueJS(field, out[field], aiVal) : aiVal;
     };
-    if (on('title') && subTitleIsPlaceholder(out.title, out.url) && !blank(ai.title)) out.title = String(ai.title).trim();
-    if (on('linkType') && (blank(out.linkType) || String(out.linkType).trim() === '普通网址') && !blank(ai.linkType)) {
-      out.linkType = String(ai.linkType).trim();
+    if (!subTitleIsPlaceholder(ai.title, out.url)) apply('title', ai.title);
+    apply('linkType', ai.linkType);
+    apply('groupName', ai.groupName);
+    apply('platform', ai.platform);
+    apply('version', ai.version);
+    apply('summary', ai.summary);
+    apply('memoryPoint', ai.memoryPoint);
+    apply('remark', ai.remark);
+    apply('extractCode', ai.extractCode);
+    apply('expireAt', ai.expireAt);
+    if (on('tags') && ai.tags && ai.tags.length) {
+      out.tags = append ? mergeAdoptListJS(out.tags, ai.tags) : mergeAdoptListJS([], ai.tags);
     }
-    var groupAtoms = String(out.groupName || '').split(/[,，]/).map(function (s) { return s.trim(); }).filter(Boolean);
-    if (on('groupName') && (!groupAtoms.length || groupAtoms.every(function (g) { return g === '未分类'; })) && !blank(ai.groupName)) {
-      out.groupName = String(ai.groupName).trim();
-    }
-    fill('platform', ai.platform);
-    fill('version', ai.version);
-    fill('summary', ai.summary);
-    fill('memoryPoint', ai.memoryPoint);
-    fill('remark', ai.remark);
-    fill('extractCode', ai.extractCode);
-    fill('expireAt', ai.expireAt);
-    if (on('tags') && (!out.tags || !out.tags.length) && ai.tags && ai.tags.length) {
-      out.tags = ai.tags.map(function (t) { return String(t).trim(); }).filter(Boolean);
-    }
-    if (on('subLinks') && (!out.subLinks || !out.subLinks.length) && ai.subLinks && ai.subLinks.length) {
-      out.subLinks = ai.subLinks.map(function (u) { return { url: String(u).trim() }; }).filter(function (x) { return x.url; });
+    if (on('subLinks') && ai.subLinks && ai.subLinks.length) {
+      var origUrls = (out.subLinks || []).map(function (x) { return x && x.url; });
+      var urls = append ? mergeAdoptListJS(origUrls, ai.subLinks) : mergeAdoptListJS([], ai.subLinks);
+      out.subLinks = urls.map(function (u) { return { url: u }; });
     }
     return out;
   }

@@ -258,13 +258,17 @@ func recognitionHasInfo(item TaskItem) bool {
 // aiAdoptItem is one recognition result the reviewer chose to adopt on approval
 // (1C: "采用 AI 识别结果" checkbox in the batch detail modal). Fields lists
 // the per-field checkboxes the reviewer left checked — only those fields are
-// adopted, unchecked fields keep the submitted values. A nil Fields (old
-// clients) means the legacy title+tags adoption. The frontend sends exactly
-// what it displayed, so the approved content matches what the reviewer saw —
-// the backend never re-runs recognition here.
+// adopted, unchecked fields keep the submitted values. Mode is the
+// 覆盖原内容/追加到原内容 toggle ("overwrite" default, "append"): overwrite
+// replaces checked fields with the AI values, append merges them into the
+// submitted values (see appendAdoptValue). A nil Fields (old clients) means
+// the legacy title+tags adoption. The frontend sends exactly what it
+// displayed, so the approved content matches what the reviewer saw — the
+// backend never re-runs recognition here.
 type aiAdoptItem struct {
 	LinkID      int      `json:"linkId"`
 	Fields      []string `json:"fields"`
+	Mode        string   `json:"mode"`
 	Title       string   `json:"title"`
 	LinkType    string   `json:"linkType"`
 	GroupName   string   `json:"groupName"`
@@ -536,6 +540,92 @@ func (a *App) decideSubmissionBatch(id int, approve bool, adopt *aiAdopt) (int, 
 	return int(n), adopted, nil
 }
 
+// appendAdoptValue merges an AI value into the submitted original for
+// 追加到原内容 mode. Semantics per field:
+//   - title: space-joined ("原标题 AI标题"), skipped when already contained
+//   - summary/remark/memoryPoint: newline-joined, skipped when contained
+//   - groupName/platform: comma-merged multi-value atoms, deduped
+//     (EqualFold); the system default group 未分类 drops out
+//   - version: "原 / AI" when different; extractCode: space-joined codes
+//   - linkType/expireAt: single-value fields with no meaningful append —
+//     the original wins, except a blank/default （普通网址） original takes
+//     the AI value
+//
+// A blank original always takes the AI value. The edit-prefill mirror in
+// admin.js (appendAdoptValueJS) implements the same rules.
+func appendAdoptValue(field, orig, ai string) string {
+	orig = strings.TrimSpace(orig)
+	ai = strings.TrimSpace(ai)
+	if orig == "" {
+		return ai
+	}
+	contains := func(hay, needle string) bool {
+		return strings.Contains(strings.ToLower(hay), strings.ToLower(needle))
+	}
+	switch field {
+	case "title":
+		if contains(orig, ai) {
+			return orig
+		}
+		return orig + " " + ai
+	case "summary", "remark", "memoryPoint":
+		if contains(orig, ai) {
+			return orig
+		}
+		return orig + "\n" + ai
+	case "groupName", "platform":
+		atoms := splitCategoryNames(orig)
+		if field == "groupName" {
+			kept := atoms[:0]
+			for _, g := range atoms {
+				if g != "未分类" {
+					kept = append(kept, g)
+				}
+			}
+			atoms = kept
+		}
+		for _, g := range splitCategoryNames(ai) {
+			if !containsFold(atoms, g) {
+				atoms = append(atoms, g)
+			}
+		}
+		if len(atoms) == 0 {
+			return ai
+		}
+		return strings.Join(atoms, ",")
+	case "version":
+		if contains(orig, ai) {
+			return orig
+		}
+		return orig + " / " + ai
+	case "extractCode":
+		if contains(orig, ai) {
+			return orig
+		}
+		return orig + " " + ai
+	case "linkType":
+		if orig == "普通网址" {
+			return ai
+		}
+		return orig
+	default: // expireAt and anything else single-value
+		return orig
+	}
+}
+
+// mergeAdoptList appends AI entries after the originals, trimmed and
+// deduped (EqualFold) — tags and sub-links in append mode, and plain
+// dedupe of the AI list in overwrite mode.
+func mergeAdoptList(orig, ai []string) []string {
+	var out []string
+	for _, v := range append(append([]string{}, orig...), ai...) {
+		if v = strings.TrimSpace(v); v != "" && !containsFold(out, v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // applyAdoptedAIQ applies the reviewer's checked AI fields to the pending
 // links of this batch, inside the approval transaction. Only payload entries
 // naming a still-pending link of this batch are applied; anything else
@@ -547,7 +637,8 @@ func (a *App) decideSubmissionBatch(id int, approve bool, adopt *aiAdopt) (int, 
 // AI title is non-empty and not a weak (bare-domain) fallback for the link's
 // URL (M1: the recognizer fills a bare domain when it cannot find a title,
 // and that must never silently overwrite the submitter's real title); tags
-// replace the submitted PendingTags and applyPendingMetaQ (called next)
+// replace (overwrite) or merge into (append) the submitted PendingTags and
+// applyPendingMetaQ (called next)
 // writes them through the usual replaceTags path and clears PendingTags.
 // Group/platform adoption also updates the pendingMeta snapshot so the
 // category dictionaries learn the adopted names. Tags are intentionally not
@@ -580,14 +671,45 @@ func (a *App) applyAdoptedAIQ(tx *sql.Tx, pendings []pendingMeta, items []aiAdop
 			}
 			return false
 		}
-		// Scalar columns: checked + non-empty AI value wins, truncated to
-		// the same caps the admin edit path enforces.
+		appendMode := ai.Mode == "append"
+		// Original values, read inside the approval transaction and
+		// guarded by the pending state: append mode merges into them,
+		// and a row another admin already decided is skipped entirely
+		// (tags/sub-links included, not just the scalar UPDATE).
+		orig := map[string]string{}
+		{
+			var title, linkType, groupName, platform, version, summary, remark, memoryPoint, extractCode, expireAt sql.NullString
+			err := tx.QueryRow(a.db.Rebind(`SELECT "Title","LinkType","GroupName","Platform","Version","Summary","Remark","MemoryPoint","ExtractCode","ExpireAt"
+				FROM "Links" WHERE "Id" = ? AND "SubmissionState" = ? AND "IsDeleted" = `+a.db.False()),
+				pendings[i].id, SubmissionPending).Scan(&title, &linkType, &groupName, &platform, &version, &summary, &remark, &memoryPoint, &extractCode, &expireAt)
+			if err == sql.ErrNoRows {
+				continue
+			}
+			if err != nil {
+				return 0, err
+			}
+			for col, v := range map[string]sql.NullString{
+				"Title": title, "LinkType": linkType, "GroupName": groupName, "Platform": platform,
+				"Version": version, "Summary": summary, "Remark": remark, "MemoryPoint": memoryPoint,
+				"ExtractCode": extractCode, "ExpireAt": expireAt,
+			} {
+				orig[col] = v.String
+			}
+		}
+		// Scalar columns: checked + non-empty AI value, truncated to the
+		// same caps the admin edit path enforces. Overwrite replaces the
+		// submitted value; append merges via appendAdoptValue.
 		type colVal struct{ col, val string }
 		var sets []colVal
 		add := func(field, col, val string, cap int) {
-			if checked(field) && strings.TrimSpace(val) != "" {
-				sets = append(sets, colVal{col, truncateRunes(strings.TrimSpace(val), cap)})
+			val = strings.TrimSpace(val)
+			if !checked(field) || val == "" {
+				return
 			}
+			if appendMode {
+				val = appendAdoptValue(field, orig[col], val)
+			}
+			sets = append(sets, colVal{col, truncateRunes(val, cap)})
 		}
 		title := strings.TrimSpace(ai.Title)
 		// M1: a bare-domain fallback title is not information — skip the
@@ -609,18 +731,38 @@ func (a *App) applyAdoptedAIQ(tx *sql.Tx, pendings []pendingMeta, items []aiAdop
 		add("expireAt", "ExpireAt", ai.ExpireAt, linkCapExpireAt)
 		var tags []string
 		if checked("tags") {
-			for _, t := range ai.Tags {
-				if v := strings.TrimSpace(t); v != "" {
-					tags = append(tags, v)
-				}
+			if appendMode {
+				// Merge into the submitted PendingTags, deduped.
+				var submitted []string
+				_ = json.Unmarshal([]byte(pendings[i].tags), &submitted)
+				tags = mergeAdoptList(submitted, ai.Tags)
+			} else {
+				tags = mergeAdoptList(nil, ai.Tags)
 			}
 		}
 		var subs []SubLinkDto
 		if checked("subLinks") {
-			for _, u := range ai.SubLinks {
-				if v := strings.TrimSpace(u); v != "" {
-					subs = append(subs, SubLinkDto{URL: v})
+			var urls []string
+			if appendMode {
+				rows, err := tx.Query(a.db.Rebind(`SELECT "Url" FROM "LinkSubLinks" WHERE "LinkId" = ? ORDER BY "SortOrder"`), pendings[i].id)
+				if err != nil {
+					return 0, err
 				}
+				for rows.Next() {
+					var u string
+					if err := rows.Scan(&u); err != nil {
+						rows.Close()
+						return 0, err
+					}
+					urls = append(urls, u)
+				}
+				rows.Close()
+				if err := rows.Err(); err != nil {
+					return 0, err
+				}
+			}
+			for _, u := range mergeAdoptList(urls, ai.SubLinks) {
+				subs = append(subs, SubLinkDto{URL: u})
 			}
 		}
 		if len(sets) == 0 && len(tags) == 0 && len(subs) == 0 {

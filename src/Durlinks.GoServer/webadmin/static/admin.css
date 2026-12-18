@@ -1195,7 +1195,7 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; -webkit-
 .batch-item-actions button:hover { background:#f9fafb; }
 .batch-item-actions button.danger { color:#dc2626; }
 /* Two columns per entry: left 投稿内容 (wider), right AI 识别的内容 +
-   勾选要采用的项. Narrow screens stack. */
+   采用的内容. Narrow screens stack. */
 .batch-item-cols { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); gap:0 16px; align-items:start; }
 .batch-col { min-width:0; }
 .batch-col-ai { border-left:1px dashed #e5e7eb; padding-left:16px; }
@@ -1211,9 +1211,9 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; -webkit-
 .fold-text:not(.folded) .fold-short { display:none; }
 .fold-toggle { border:0; background:transparent; padding:1px 0 1px 6px; font-size:11px; color:#0e7c86; cursor:pointer; }
 .fold-toggle:hover { text-decoration:underline; }
-.recog-adopt-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; }
-.recog-adopt-head .batch-col-title { margin-bottom:0; }
-.recog-adopt-bulk { display:inline-flex; gap:5px; }
+.recog-adopt-head { display:flex; align-items:center; flex-wrap:wrap; gap:6px 8px; margin-bottom:6px; }
+.recog-adopt-head .batch-col-title { margin-bottom:0; flex:none; }
+.recog-adopt-bulk { display:inline-flex; gap:5px; margin-left:auto; flex:none; }
 .recog-adopt-bulk button { border:1px solid #e5e7eb; background:#fff; border-radius:5px; padding:2px 9px; font-size:11px; cursor:pointer; color:#374151; }
 .recog-adopt-bulk button:hover { background:#f9fafb; }
 .batch-recog-bar { display:flex; align-items:center; gap:10px; margin:0 0 8px; }
@@ -1227,6 +1227,12 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; -webkit-
 .batch-recog .recog-field-name { flex:none; color:#9ca3af; min-width:52px; }
 .batch-recog .recog-field-val { min-width:0; overflow-wrap:anywhere; }
 .recog-adopt { margin-top:10px; border-top:1px dashed #e5e7eb; padding-top:8px; }
+/* 覆盖原内容/追加到原内容 segmented toggle, on the 采用的内容 title row. */
+.recog-adopt-mode { display:inline-flex; flex:none; border:1px solid #e5e7eb; border-radius:999px; overflow:hidden; }
+.recog-adopt-mode button { border:0; background:#fff; padding:3px 11px; font-size:11px; white-space:nowrap; cursor:pointer; color:#6b7280; }
+.recog-adopt-mode button + button { border-left:1px solid #e5e7eb; }
+.recog-adopt-mode button.on { background:#0a5f68; color:#fff; font-weight:600; }
+.recog-adopt-mode button:not(.on):hover { background:#f9fafb; }
 .recog-adopt-list { display:flex; flex-wrap:wrap; gap:5px 6px; }
 .batch-recog .recog-adopt-chip { display:inline-flex; align-items:center; gap:4px; margin:0; padding:3px 8px;
   border:1px solid #e5e7eb; border-radius:999px; background:#f8fafc; font-size:12px; color:#374151; cursor:pointer; }
