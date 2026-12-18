@@ -115,9 +115,13 @@ func (a *App) appendCheckHistoryBestEffort(tx *sql.Tx, linkID int, e checkHistor
 		("LinkId","CheckedAt","Status","Source","HttpCode","Error","LatencyMs","TaskId","Url","StreakAfter","HiddenAfter","Applied","ContentChange")
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`),
 		linkID, e.checkedAt, e.res.Status, e.source, e.res.HTTP,
-		truncateRunesPlain(e.res.Err, 500), e.res.LatencyMs, taskArg,
-		e.url, e.streakAfter, a.db.BoolValue(e.hiddenAfter), a.db.BoolValue(e.applied),
-		truncateRunesPlain(e.contentChange, 500))
+		// validUTF8Text again at the write site: callers sanitise,
+		// but a NUL/invalid sequence here would still abort the
+		// caller's transaction on PostgreSQL before the savepoint
+		// rollback could save it.
+		truncateRunesPlain(validUTF8Text(e.res.Err), 500), e.res.LatencyMs, taskArg,
+		validUTF8Text(e.url), e.streakAfter, a.db.BoolValue(e.hiddenAfter), a.db.BoolValue(e.applied),
+		truncateRunesPlain(validUTF8Text(e.contentChange), 500))
 	if err != nil {
 		a.logf("写入检查历史失败（跳过历史，结论不受影响）#%d：%v", linkID, err)
 		if _, rerr := tx.Exec(`ROLLBACK TO SAVEPOINT ` + savepoint); rerr != nil {

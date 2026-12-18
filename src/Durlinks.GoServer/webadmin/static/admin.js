@@ -2362,16 +2362,20 @@
 
   // ---------- Import dry-run （预演） ----------
   // Every import entry first asks the server for a dry-run diff
-  // (?dryRun=1 / dryRun:true): 新增/重复跳过/将更新替换/疑似变体/失败，
-  // zero writes. The admin confirms, then the same request runs for
-  // real; cancelling writes nothing.
+  // (?dryRun=1 / dryRun:true), zero writes. The admin confirms, then
+  // the same request runs for real; cancelling writes nothing.
+  // Count semantics: 将新增 + 重复跳过 + 失败/跳过行 accounts for the
+  // total. replaceableCount is a subset of skipped (可替换自动隐藏，
+  // confirmed separately after the import) and
+  // suspectedDuplicateCount a subset of imported, so both render as
+  // subordinate 其中 lines below the main numbers — never as
+  // parallel cells that would add up past the total. dryReportText
+  // (the confirm-dialog form) uses the same wording.
   var pendingImportRun = null;
   function dryReportHTML(d) {
     var cells = [
       ['将新增', d.imported || 0, 'ok'],
       ['重复跳过', d.skipped || 0, ''],
-      ['将更新/替换', d.replaceableCount || 0, 'warn'],
-      ['疑似变体', d.suspectedDuplicateCount || 0, 'warn'],
       ['失败/跳过行', (d.failed || 0) + (d.skippedNonHTTP || 0) + (d.skippedInvalid || 0), (d.failed ? 'err' : '')]
     ];
     if (d.librariesCreated) cells.push(['将新建发布库', d.librariesCreated, '']);
@@ -2380,6 +2384,10 @@
       cells.map(function (c) {
         return '<div class="dry-num ' + c[2] + '"><b>' + c[1] + '</b><span>' + c[0] + '</span></div>';
       }).join('') + '</div>';
+    var subs = [];
+    if (d.replaceableCount) subs.push('其中可替换自动隐藏 ' + d.replaceableCount + ' 条（导入后另行确认）');
+    if (d.suspectedDuplicateCount) subs.push('疑似变体 ' + d.suspectedDuplicateCount + ' 条（包含在将新增中）');
+    if (subs.length) html += '<div class="dry-fails">' + subs.join('；') + '</div>';
     var fails = d.failures || [];
     if (fails.length) {
       html += '<div class="dry-fails">' + fails.slice(0, 20).map(function (f) {
@@ -2414,9 +2422,14 @@
     importMsg('已取消预演，未写入任何数据');
   };
   function dryReportText(d) {
+    // Same main/subordinate split as dryReportHTML: replaceable is
+    // part of skipped, suspected part of imported.
     var t = '将新增 ' + (d.imported || 0) + ' 条，重复跳过 ' + (d.skipped || 0) +
-      ' 条，将更新/替换 ' + (d.replaceableCount || 0) + ' 条，疑似变体 ' +
-      (d.suspectedDuplicateCount || 0) + ' 条，失败 ' + (d.failed || 0) + ' 条。';
+      ' 条，失败 ' + (d.failed || 0) + ' 条。';
+    var subs = [];
+    if (d.replaceableCount) subs.push('其中可替换自动隐藏 ' + d.replaceableCount + ' 条（导入后另行确认）');
+    if (d.suspectedDuplicateCount) subs.push('疑似变体 ' + d.suspectedDuplicateCount + ' 条（包含在将新增中）');
+    if (subs.length) t += '\n' + subs.join('；') + '。';
     var fails = (d.failures || []).slice(0, 5);
     if (fails.length) t += '\n' + fails.map(function (f) { return '· ' + (f.title || f.url || '') + '：' + (f.reason || ''); }).join('\n');
     return t + '\n\n确认导入吗？取消则不写入任何数据。';

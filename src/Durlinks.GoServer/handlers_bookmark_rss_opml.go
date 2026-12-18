@@ -560,8 +560,12 @@ func (a *App) handleImportBookmarkFile(w http.ResponseWriter, r *http.Request, k
 	msg := fmt.Sprintf("已导入 %d 条，跳过重复 %d 条，跳过非 http 链接 %d 条，无效 %d 条，失败 %d 条",
 		imported, skipped, res.skippedNonHTTP, res.skippedInvalid, failed) + suspectedNote(report.SuspectedDuplicateCount)
 	if dryRun {
-		msg = fmt.Sprintf("预演：将新增 %d 条，重复跳过 %d 条，将更新/替换 %d 条，疑似变体 %d 条，非 http/无效跳过 %d 条，失败 %d 条（尚未写入）",
-			imported, skipped, report.ReplaceableCount, report.SuspectedDuplicateCount, res.skippedNonHTTP+res.skippedInvalid, failed)
+		// Main counts first (they sum to the total); replaceable is a
+		// subset of skipped and suspected a subset of imported, so
+		// both are reported as subordinate 其中 items, never as
+		// parallel counts that would add up past the total.
+		msg = fmt.Sprintf("预演：将新增 %d 条，重复跳过 %d 条，非 http/无效跳过 %d 条，失败 %d 条（尚未写入）；其中可替换自动隐藏 %d 条（导入后另行确认），疑似变体 %d 条（包含在将新增中）",
+			imported, skipped, res.skippedNonHTTP+res.skippedInvalid, failed, report.ReplaceableCount, report.SuspectedDuplicateCount)
 	}
 	if res.degraded > 0 {
 		msg += fmt.Sprintf("；其中 %d 条做了降级处理（标题/分组截断、去除 URL 凭据或忽略异常时间）", res.degraded)
@@ -804,7 +808,10 @@ func (a *App) requestBaseURL(r *http.Request) string {
 // site-hidden); only title/link/summary/group/created leave the server —
 // no probe details, no click counts. Featured wins over hot, like the
 // SSR tabs; ?hot=week is the last-7-days hot list, same window and order as
-// the API/SSR.
+// the API/SSR. The tab switches gate the parameters: with the featured
+// (or hot) tab off, ?featured=1 (or ?hot=) is ignored and the ordinary
+// latest feed is served — unlike the RSS master switch above, which
+// 404s the whole endpoint, and maintenance, which 503s it.
 func (a *App) handleRSS(w http.ResponseWriter, r *http.Request) {
 	controls := a.loadFrontControls()
 	if a.renderMaintenance(w, r, controls) {
@@ -814,9 +821,9 @@ func (a *App) handleRSS(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	featured := r.URL.Query().Get("featured") == "1"
-	hot := !featured && r.URL.Query().Get("hot") == "1"
-	hotWeek := !featured && r.URL.Query().Get("hot") == "week"
+	featured := controls.FeaturedTabEnabled && r.URL.Query().Get("featured") == "1"
+	hot := controls.HotTabEnabled && !featured && r.URL.Query().Get("hot") == "1"
+	hotWeek := controls.HotTabEnabled && !featured && r.URL.Query().Get("hot") == "week"
 	q := LinkQuery{StarredOnly: featured, HotOnly: hot, HotWeek: hotWeek}
 	join, where, args := a.db.buildLinkWhere(q, true)
 	order := ` ORDER BY l."CreatedAt" DESC, l."Id" DESC`

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/html/charset"
 )
 
 // Link validity checks.
@@ -129,10 +132,19 @@ type checkResult struct {
 	LatencyMs int
 	// Page observation for content-change monitoring (server probes
 	// of HTML pages only): the extracted <title>, parking markers,
-	// and whether the body was actually read.
+	// and whether a *trusted* body was read. PageBodyRead is only
+	// true for a 2xx, non-challenge body whose GET landing matches
+	// the probe landing (see fetchCheckPage); an error page, a
+	// challenge wall or a differently-landing secondary GET leaves
+	// all three zero, so it can neither build a content baseline
+	// nor feed the title/parking judgement.
 	PageTitle    string
 	PageParked   bool
 	PageBodyRead bool
+	// PageChallenge marks a bot-challenge body: content monitoring
+	// must not build even the domain baseline from that probe, nor
+	// judge drift from it — the wall is not the linked page.
+	PageChallenge bool
 }
 
 // cleanCheckURL validates the probe target before any network activity. Malformed
@@ -196,6 +208,7 @@ func (a *App) checkOneLink(ctx context.Context, rawURL string) checkResult {
 		// “疑似人机验证页”对应），否则管理员只能从状态反推判定依据。
 		if resp.StatusCode == http.StatusServiceUnavailable && isHTMLResponse(resp) {
 			if a.fetchCheckPage(ctx, target, resp).challenge {
+				res.PageChallenge = true
 				res.Err = "HTTP 503 Service Unavailable（正文含人机验证标记）"
 			} else {
 				res.Status = checkWarn
@@ -222,14 +235,20 @@ func (a *App) checkOneLink(ctx context.Context, rawURL string) checkResult {
 	// a server verdict.
 	if isHTMLResponse(resp) {
 		page := a.fetchCheckPage(ctx, target, resp)
-		// Content observation rides along even when the page turns
-		// out to be a challenge wall: the title/landing drift is
-		// still admin-visible signal, and the verdict below is
-		// decided by the challenge markers alone.
-		res.PageTitle = page.title
-		res.PageParked = page.parked
-		res.PageBodyRead = page.bodyRead
+		// Only a trusted body (2xx, not a challenge wall, secondary
+		// GET landing on the same URL as the HEAD probe) becomes a
+		// content observation. A challenge page's title ("Attention
+		// Required"…) or an error page's title must never become
+		// the baseline or be compared against it — fetchCheckPage
+		// already zeroes those, and this guard keeps the rule at
+		// the assignment site too.
+		if page.bodyRead {
+			res.PageTitle = page.title
+			res.PageParked = page.parked
+			res.PageBodyRead = true
+		}
 		if page.challenge {
+			res.PageChallenge = true
 			res.Status = checkBlocked
 			res.Err = "疑似人机验证页（HTTP 200 返回验证页面）"
 		}
@@ -267,8 +286,12 @@ var checkChallengeMarkers = []string{
 }
 
 // checkPageInfo is what one ranged-GET body read yields: challenge
-// markers for the verdict, plus the title/parking observation for
-// content-change monitoring.
+// markers for the verdict, plus — only for a trusted body — the
+// title/parking observation for content-change monitoring.
+// bodyRead means "trusted content observation", not merely "bytes
+// arrived": it stays false for a non-2xx body, a challenge wall, a
+// body that no longer claims to be HTML, and a secondary GET that
+// landed on a different URL than the HEAD probe.
 type checkPageInfo struct {
 	challenge bool
 	title     string
@@ -279,19 +302,45 @@ type checkPageInfo struct {
 // fetchCheckPage reads the first 64 KB of the page body — from the
 // probe response itself when it already was a GET, else one ranged
 // GET — and extracts challenge markers, <title> and parking markers.
-// The GET response's status is ignored — the HEAD status already
-// decided the verdict. Any fetch/read failure returns the zero value
-// (not a challenge, no observation): the caller keeps its original
-// verdict and no content conclusion is drawn. Failures are silent by
-// design rather than spamming the log once per challenged link.
+//
+// The verdict still comes from the probe (HEAD, or the fallback GET)
+// status, and challenge markers are sniffed in whatever body came
+// back (a 503 challenge page must still classify as blocked). The
+// content observation is stricter, because it is persisted as a
+// baseline and compared against for months: title/parking are only
+// recorded when the body itself is 2xx (206 from the Range request
+// counts), is not a challenge wall, still claims HTML when it
+// declares a type at all, and — for the secondary GET — landed on
+// the same URL as the HEAD probe. Pairing a title read at one
+// landing with the domain baseline of another would manufacture
+// drift (or hide it), so a mismatched landing simply records no
+// title/parking this round; the HEAD landing domain is still
+// observed by evaluateContentChange. The cost is that a site whose
+// GET consistently redirects somewhere its HEAD does not never
+// builds a title baseline — acceptable next to a poisoned one.
+//
+// The body is charset-decoded per its Content-Type (falling back to
+// the <meta charset> sniff charset.NewReader does) before the title
+// is extracted, exactly like fetchPageMeta: Chinese sites still ship
+// GBK/GB18030 pages, and storing the raw bytes would put invalid
+// UTF-8 into a PostgreSQL TEXT column and roll back the whole
+// verdict transaction (status, streak, auto-hide, history — all of
+// it). validUTF8Text is the final belt either way.
+//
+// Any fetch/read failure returns the zero value (not a challenge, no
+// observation): the caller keeps its original verdict and no content
+// conclusion is drawn. Failures are silent by design rather than
+// spamming the log once per challenged link.
 func (a *App) fetchCheckPage(ctx context.Context, target string, probeResp *http.Response) checkPageInfo {
 	var body []byte
+	var bodyResp *http.Response
+	secondary := false
 	if probeResp != nil && probeResp.Request != nil && probeResp.Request.Method == http.MethodGet && probeResp.Body != nil {
 		b, err := io.ReadAll(io.LimitReader(probeResp.Body, 65536))
 		if err != nil {
 			return checkPageInfo{}
 		}
-		body = b
+		body, bodyResp = b, probeResp
 	} else {
 		resp, err := a.doCheckRequest(ctx, http.MethodGet, target)
 		if err != nil {
@@ -305,19 +354,80 @@ func (a *App) fetchCheckPage(ctx context.Context, target string, probeResp *http
 		if err != nil {
 			return checkPageInfo{}
 		}
-		body = b
+		body, bodyResp, secondary = b, resp, true
 	}
-	text := string(body)
+	text := decodeCheckPageText(body, bodyResp.Header.Get("Content-Type"))
 	low := strings.ToLower(text)
-	info := checkPageInfo{bodyRead: true, title: parsePageMeta(text).Title}
-	info.parked = detectParkedPage(info.title, text)
+	var info checkPageInfo
 	for _, m := range checkChallengeMarkers {
 		if strings.Contains(low, m) {
 			info.challenge = true
 			break
 		}
 	}
+	if info.challenge {
+		return info
+	}
+	if bodyResp.StatusCode < 200 || bodyResp.StatusCode >= 300 {
+		return info
+	}
+	if ct := strings.ToLower(bodyResp.Header.Get("Content-Type")); ct != "" && !strings.Contains(ct, "html") {
+		return info
+	}
+	if secondary && normalizeCheckLanding(checkFinalURL(probeResp, target)) != normalizeCheckLanding(checkFinalURL(bodyResp, target)) {
+		return info
+	}
+	info.bodyRead = true
+	info.title = validUTF8Text(parsePageMeta(text).Title)
+	info.parked = detectParkedPage(info.title, text)
 	return info
+}
+
+// decodeCheckPageText converts a probe body to UTF-8 text using the
+// declared charset (GBK/GB18030 and friends, via the same
+// golang.org/x/net/html/charset reader fetchPageMeta uses; with no
+// declared charset it sniffs the BOM / <meta charset>). A decode
+// failure falls back to the raw bytes. Either way the result is
+// forced to valid UTF-8, so nothing downstream — title extraction,
+// parking markers, the TEXT columns — ever sees invalid sequences.
+func decodeCheckPageText(body []byte, contentType string) string {
+	if decoded, err := charset.NewReader(bytes.NewReader(body), contentType); err == nil {
+		// GBK→UTF-8 expands Chinese text up to 1.5×; cap generously
+		// so the decoded window covers roughly the raw 64 KB.
+		if b, rerr := io.ReadAll(io.LimitReader(decoded, 3*65536)); rerr == nil && len(b) > 0 {
+			return validUTF8Text(string(b))
+		}
+	}
+	return validUTF8Text(string(body))
+}
+
+// normalizeCheckLanding canonicalises a probe landing URL for the
+// HEAD-vs-GET comparison: scheme/host case, a trailing-dot host, a
+// default port and the fragment (never sent to the server) do not
+// make two landings different; path and query do.
+func normalizeCheckLanding(raw string) string {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port := u.Port(); port != "" && !(scheme == "http" && port == "80") && !(scheme == "https" && port == "443") {
+		host += ":" + port
+	}
+	path := u.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	out := scheme + "://" + host + path
+	if u.RawQuery != "" {
+		out += "?" + u.RawQuery
+	}
+	return out
 }
 
 // isHTMLResponse reports whether the response claims to be an HTML document.
@@ -958,6 +1068,16 @@ func (a *App) storeCheckResultTxForURL(tx *sql.Tx, id int, res checkResult, sour
 // appendCheckHistoryBestEffort): a history failure never rolls back
 // the verdict or the caller's batch transaction.
 func (a *App) storeCheckResultTxForURLTask(tx *sql.Tx, id int, res checkResult, source, expectedURL string, taskID int) error {
+	// Last line of defence against invalid UTF-8 or NUL bytes
+	// reaching a TEXT column: on PostgreSQL one bad sequence (an
+	// undecoded GBK title, a network error quoting raw bytes) or
+	// one \x00 aborts the whole transaction and the verdict,
+	// streak and history are all lost.
+	// The probe already charset-decodes; this makes every caller —
+	// browser reports included — safe by construction.
+	res.Err = validUTF8Text(res.Err)
+	res.FinalURL = validUTF8Text(res.FinalURL)
+	res.PageTitle = validUTF8Text(res.PageTitle)
 	// Read-modify-write under a row lock (PG: SELECT ... FOR UPDATE;
 	// SQLite: the single-connection pool serialises the tx), so a server
 	// and a browser probe landing concurrently on the same link cannot
@@ -986,7 +1106,7 @@ func (a *App) storeCheckResultTxForURLTask(tx *sql.Tx, id int, res checkResult, 
 	contentEvent := ""
 	if source != checkTaskSourceBrowser {
 		content, contentEvent = evaluateContentChange(content, extractFirstURL(curURL), res.FinalURL,
-			contentObservation{title: res.PageTitle, parked: res.PageParked, bodyRead: res.PageBodyRead},
+			contentObservation{title: res.PageTitle, parked: res.PageParked, bodyRead: res.PageBodyRead, challenge: res.PageChallenge},
 			res.HTTP, isoTime(time.Now()))
 	}
 	contentChangedArg := func() any {
@@ -1000,7 +1120,18 @@ func (a *App) storeCheckResultTxForURLTask(tx *sql.Tx, id int, res checkResult, 
 	// write share them).
 	contentSetSQL := `"ContentBaseTitle" = ?, "ContentBaseFinalUrl" = ?, "ContentLastTitle" = ?, "ContentLastFinalUrl" = ?, "ContentChangedAt" = ?, "ContentChangeReason" = ?`
 	contentArgs := func() []any {
-		return []any{content.baseTitle, content.baseFinalURL, content.lastTitle, content.lastFinalURL, contentChangedArg(), content.reason}
+		// evaluateContentChange already sanitises; repeat it at the
+		// write site so the browser path (which skips evaluation but
+		// still rewrites these columns) can never persist a legacy
+		// invalid sequence or NUL byte either.
+		return []any{
+			validUTF8Text(content.baseTitle),
+			validUTF8Text(content.baseFinalURL),
+			validUTF8Text(content.lastTitle),
+			validUTF8Text(content.lastFinalURL),
+			contentChangedArg(),
+			validUTF8Text(content.reason),
+		}
 	}
 	// probeURL is the first URL the probe actually fetched, recorded on
 	// the history row: the dispatch-time URL when bound, else the row's
@@ -1009,6 +1140,7 @@ func (a *App) storeCheckResultTxForURLTask(tx *sql.Tx, id int, res checkResult, 
 	if probeURL == "" {
 		probeURL = extractFirstURL(curURL)
 	}
+	probeURL = validUTF8Text(probeURL)
 	stampOnly := func() error {
 		// Stamp CheckedAt (the probe happened) without touching the
 		// verdict or its streak. Deleted/pending rows are never stamped:

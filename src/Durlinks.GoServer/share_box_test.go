@@ -16,6 +16,7 @@ func mintShareBox(t *testing.T, a *App, ids []int) (int, shareBoxCreateResponse,
 	t.Helper()
 	body, _ := json.Marshal(shareBoxCreateRequest{LinkIDs: ids})
 	req := httptest.NewRequest("POST", "/api/share-box", strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
 	req.RemoteAddr = "203.0.113.9:12345"
 	rec := httptest.NewRecorder()
 	a.handleCreateShareBox(rec, req)
@@ -220,6 +221,7 @@ func TestShareBoxPublicHandler(t *testing.T) {
 
 	body, _ := json.Marshal(shareBoxCreateRequest{LinkIDs: []int{id}})
 	req := httptest.NewRequest("POST", "/api/share-box", strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
 	req.RemoteAddr = "203.0.113.10:12345"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

@@ -71,6 +71,13 @@ func scanLibraryRows(rows *sql.Rows, counts map[int]int) ([]LibraryDto, error) {
 
 // handlePublicLibraries GET /api/libraries?channel=web|client
 func (a *App) handlePublicLibraries(w http.ResponseWriter, r *http.Request) {
+	// Same maintenance refusal as /api/links: the public library
+	// list closes with the site (admin library endpoints are
+	// unaffected — maintenance never locks the console).
+	if a.loadFrontControls().MaintenanceEnabled {
+		writeErr(w, http.StatusServiceUnavailable, "站点维护中，请稍后再来")
+		return
+	}
 	channel := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("channel")))
 	out, err := a.publicLibraries(channel)
 	if err != nil {

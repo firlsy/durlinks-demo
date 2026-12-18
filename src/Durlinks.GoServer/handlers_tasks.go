@@ -520,6 +520,29 @@ func applyLinkInfo(item *TaskItem, info linkInfo) {
 	if item.MemoryPoint == "" && info.MemoryPoint != "" {
 		item.MemoryPoint = info.MemoryPoint
 	}
+	// The five adoptable fields follow the same fill-empty rule: a value
+	// already on the row (manual edit / submitted text) is never
+	// overwritten by the AI draft. Sub-link titles stop at linkInfo —
+	// TaskItem carries URL strings (the wire/archive contract).
+	if item.Version == "" {
+		item.Version = info.Version
+	}
+	if item.Remark == "" {
+		item.Remark = info.Remark
+	}
+	if item.ExtractCode == "" {
+		item.ExtractCode = info.ExtractCode
+	}
+	if item.ExpireAt == "" {
+		item.ExpireAt = info.ExpireAt
+	}
+	if len(item.SubLinks) == 0 && len(info.SubLinks) > 0 {
+		subs := make([]string, 0, len(info.SubLinks))
+		for _, sub := range info.SubLinks {
+			subs = append(subs, sub.URL)
+		}
+		item.SubLinks = subs
+	}
 	item.Reason = info.Reason
 	if info.SummaryFrom != "" {
 		item.SummaryFrom = info.SummaryFrom
@@ -1155,7 +1178,11 @@ func (a *App) handleImportImportTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		report := a.planParsedLinksReport(parsed, libID, ImportAI)
-		msg := fmt.Sprintf("预演：将新增 %d 条，重复跳过 %d 条，将更新/替换 %d 条，疑似变体 %d 条，失败 %d 条（尚未写入）",
+		// Replaceable rows are a subset of the skipped duplicates (they
+		// match auto-hidden links and are only offered for replacement
+		// after the real import), so the count is phrased as part of
+		// 重复跳过 — listing it beside 新增/跳过 summed past the total.
+		msg := fmt.Sprintf("预演：将新增 %d 条，重复跳过 %d 条（其中可替换自动隐藏 %d 条，导入后另行确认），疑似变体 %d 条，失败 %d 条（尚未写入）",
 			report.Imported, report.Skipped, report.ReplaceableCount, report.SuspectedDuplicateCount, report.Failed)
 		writeOK(w, map[string]any{"dryRun": true, "total": len(parsed), "imported": report.Imported, "skipped": report.Skipped, "failed": report.Failed, "message": msg, "libraryId": libID, "replaceable": report.Replaceable, "replaceableCount": report.ReplaceableCount, "failures": report.Failures,
 			"suspectedDuplicates": report.SuspectedDuplicates, "suspectedDuplicateCount": report.SuspectedDuplicateCount})
@@ -1477,7 +1504,10 @@ func (a *App) planBatchImportTasks(w http.ResponseWriter, ids []int) {
 		writeErr(w, http.StatusBadRequest, lastErr)
 		return
 	}
-	msg := fmt.Sprintf("预演：%d 个任务将新增 %d 条，重复跳过 %d 条，将更新/替换 %d 条，疑似变体 %d 条，失败 %d 条（尚未写入）",
+	// Same subset phrasing as the single-task dry run: replaceable is
+	// part of 重复跳过 (deduped by existingId across tasks), not an
+	// additional bucket on top of 新增+跳过+失败.
+	msg := fmt.Sprintf("预演：%d 个任务将新增 %d 条，重复跳过 %d 条（其中可替换自动隐藏 %d 条，导入后另行确认），疑似变体 %d 条，失败 %d 条（尚未写入）",
 		done, imported, skipped, len(replaceable), suspectedCount, failed)
 	if ignored > 0 {
 		msg += "；忽略 " + itoa(ignored) + " 个（识别中/已导入/已取消/空任务/全站隐藏）"

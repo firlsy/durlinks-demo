@@ -34,7 +34,7 @@
     <div class="share-missing">
       <p class="share-missing-ico" aria-hidden="true">📦</p>
       <h2>{{ if .Expired }}这个分享链接已过期{{ else }}这个分享链接不存在{{ end }}</h2>
-      <p>{{ if .Expired }}收纳箱分享链接有效期为 90 天，请让分享人重新生成。{{ else }}链接可能输错了，或者分享已被清理。{{ end }}</p>
+      <p>{{ if .Expired }}收纳箱分享链接有效期为 {{ .ShareExpireDays }} 天，请让分享人重新生成。{{ else }}链接可能输错了，或者分享已被清理。{{ end }}</p>
       <a class="share-home-btn" href="/">去首页看看全部链接</a>
     </div>
     {{ else if .Items }}

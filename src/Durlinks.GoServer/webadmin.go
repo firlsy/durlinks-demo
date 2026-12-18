@@ -433,10 +433,12 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 	if _, ok := navTitles[view]; !ok {
 		view = "dashboard"
 	}
-	// Audit log is super-admin only (same gate as its API): an ordinary
-	// admin hand-typing ?view=audit lands on the dashboard, not a panel
-	// whose data calls would all 403.
-	if view == "audit" && claims.Role != "SuperAdmin" {
+	// Audit log and LLM settings are super-admin only (same gate as
+	// their APIs): an ordinary admin hand-typing ?view=audit or
+	// ?view=llm lands on the dashboard, not a panel whose data calls
+	// would all 403 — and for LLM the SSR itself must not render the
+	// provider config metadata (name/endpoint/model) it loads below.
+	if (view == "audit" || view == "llm") && claims.Role != "SuperAdmin" {
 		view = "dashboard"
 	}
 

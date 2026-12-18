@@ -27,6 +27,18 @@ func (a *App) handlePublicLinks(w http.ResponseWriter, r *http.Request) {
 	// Tab switches gate the parameters here too, same as SSR.
 	if !controls.FeaturedTabEnabled {
 		q.StarredOnly = false
+		// parseLinkQuery suppresses ?hot= whenever ?featured=1 is
+		// present (featured wins); a disabled featured tab must not
+		// block an enabled hot tab, matching the SSR page where the
+		// two parameters are gated independently.
+		if controls.HotTabEnabled && !q.HotOnly && !q.HotWeek {
+			switch r.URL.Query().Get("hot") {
+			case "1":
+				q.HotOnly = true
+			case "week":
+				q.HotWeek = true
+			}
+		}
 	}
 	if !controls.HotTabEnabled {
 		q.HotOnly = false
@@ -41,7 +53,14 @@ func (a *App) handlePublicLinks(w http.ResponseWriter, r *http.Request) {
 	}
 	if !q.StarredOnly && !q.HotOnly && !q.HotWeek {
 		q.Sort = controls.DefaultSort
-		if s := r.URL.Query().Get("sort"); validFrontSort(s) {
+		// An explicit ?sort=hot|featured recreates the tab ranking
+		// without the tab filter, so it is gated by the same tab
+		// switch: with the tab off the parameter is ignored and the
+		// configured default sort applies. (The default sort itself
+		// is the admin's own setting and is not gated here.)
+		if s := r.URL.Query().Get("sort"); validFrontSort(s) &&
+			(s != frontSortHot || controls.HotTabEnabled) &&
+			(s != frontSortFeatured || controls.FeaturedTabEnabled) {
 			q.Sort = s
 		}
 	}
@@ -83,6 +102,13 @@ func (a *App) handleLinkClick(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r, "id")
 	if !ok || id <= 0 {
 		writeErr(w, http.StatusBadRequest, "链接 id 不合法")
+		return
+	}
+	// Maintenance mode: the public site is closed, so a beacon (stale
+	// page, script) must not move the hot ranking. Silent 204 like
+	// every other non-counted beacon, and no limiter quota charged.
+	if a.loadFrontControls().MaintenanceEnabled {
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	ip := a.realClientIP(r)
@@ -413,6 +439,12 @@ func (a *App) publicFilterOptions(channel string) (FilterOptionsDto, error) {
 
 // handleFilters GET /api/filters?channel=web|client
 func (a *App) handleFilters(w http.ResponseWriter, r *http.Request) {
+	// Same maintenance refusal as /api/links: the filter vocabulary
+	// is public catalogue data and closes with the site.
+	if a.loadFrontControls().MaintenanceEnabled {
+		writeErr(w, http.StatusServiceUnavailable, "站点维护中，请稍后再来")
+		return
+	}
 	channel := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("channel")))
 	out, err := a.publicFilterOptions(channel)
 	if err != nil {

@@ -35,8 +35,22 @@ func (a *App) handleExportPackage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "登录状态已失效，请重新登录")
 		return
 	}
-	if strings.TrimSpace(req.Password) == "" || !a.verifyPassword(user, req.Password) {
+	// Step-up check through the shared failure limiter (same budget as
+	// MFA/password-change): a stolen session must not get unlimited
+	// password guesses against the whole-site export. Failures are
+	// audited (coalesced like login failures, so locked-out retries
+	// cannot flood AuditLog); the detail never carries the password.
+	switch stepUp, left := a.verifyStepUpPassword(r, user, req.Password); stepUp {
+	case stepUpLocked:
+		a.logf("导出数据包被拒绝：%s 密码校验失败次数过多已限流", claims.UniqueName)
+		a.auditCoalesced(r, auditExportPackageFailed+"|"+itoa(user.ID), claims.UniqueName, user.ID,
+			auditExportPackageFailed, "export", "", "导出数据包密码校验失败次数过多，已限流，未执行导出")
+		writeStepUpLocked(w, left)
+		return
+	case stepUpWrong:
 		a.logf("导出数据包被拒绝：%s 密码校验未通过", claims.UniqueName)
+		a.auditCoalesced(r, auditExportPackageFailed+"|"+itoa(user.ID), claims.UniqueName, user.ID,
+			auditExportPackageFailed, "export", "", "导出数据包密码校验失败，未执行导出")
 		writeErr(w, http.StatusBadRequest, "密码错误，未执行导出")
 		return
 	}
@@ -365,8 +379,21 @@ func (a *App) handleImportPackage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "登录状态已失效，请重新登录")
 		return
 	}
-	if strings.TrimSpace(password) == "" || !a.verifyPassword(user, password) {
+	// Same shared step-up failure limiter as the package export (and
+	// MFA/password-change): rotating between export and import must not
+	// multiply the guess budget. Failures are audited coalesced, with
+	// no password in the detail.
+	switch stepUp, left := a.verifyStepUpPassword(r, user, password); stepUp {
+	case stepUpLocked:
+		a.logf("导入备份包被拒绝：%s 密码校验失败次数过多已限流", claims.UniqueName)
+		a.auditCoalesced(r, auditImportPackageFailed+"|"+itoa(user.ID), claims.UniqueName, user.ID,
+			auditImportPackageFailed, "import", "", "导入备份包密码校验失败次数过多，已限流，未执行导入")
+		writeStepUpLocked(w, left)
+		return
+	case stepUpWrong:
 		a.logf("导入备份包被拒绝：%s 密码校验未通过", claims.UniqueName)
+		a.auditCoalesced(r, auditImportPackageFailed+"|"+itoa(user.ID), claims.UniqueName, user.ID,
+			auditImportPackageFailed, "import", "", "导入备份包密码校验失败，未执行导入")
 		writeErr(w, http.StatusBadRequest, "密码错误，未执行导入")
 		return
 	}
@@ -461,15 +488,23 @@ func (a *App) handleImportPackage(w http.ResponseWriter, r *http.Request) {
 		}
 		report := a.planParsedLinksReport(parsed, target, ImportManual)
 		failed, failures := mergeImportFailures(parseFailures, report)
-		msg := fmt.Sprintf("预演：将恢复新增 %d 条，重复跳过 %d 条，将更新/替换 %d 条，疑似变体 %d 条，失败 %d 条，将新建发布库 %d 个（尚未写入）",
-			report.Imported, report.Skipped, report.ReplaceableCount, report.SuspectedDuplicateCount, failed, wouldCreate)
+		// A package restore deliberately drops the auto-hidden replace
+		// candidates (see the real import below: skipped rows stay
+		// skipped, a backup must not resurrect auto-hidden links), so
+		// the preview must not promise a 将更新/替换 count the restore
+		// will never perform. replaceableCount stays in the response
+		// for shape compatibility with the other import previews but
+		// is always 0 for a package dry-run; the admin.js copy must
+		// not render a replaceable item for package previews.
+		msg := fmt.Sprintf("预演：将恢复新增 %d 条，重复跳过 %d 条，疑似变体 %d 条，失败 %d 条，将新建发布库 %d 个（尚未写入）",
+			report.Imported, report.Skipped, report.SuspectedDuplicateCount, failed, wouldCreate)
 		if len(warnings) > 20 {
 			warnings = warnings[:20]
 		}
 		if len(warnings) > 0 {
 			msg += "；警告：" + strings.Join(warnings, "；")
 		}
-		writeOK(w, map[string]any{"dryRun": true, "total": len(parsed) + len(parseFailures), "imported": report.Imported, "skipped": report.Skipped, "failed": failed, "librariesCreated": wouldCreate, "message": msg, "failures": failures, "replaceableCount": report.ReplaceableCount,
+		writeOK(w, map[string]any{"dryRun": true, "total": len(parsed) + len(parseFailures), "imported": report.Imported, "skipped": report.Skipped, "failed": failed, "librariesCreated": wouldCreate, "message": msg, "failures": failures, "replaceableCount": 0,
 			"suspectedDuplicates": report.SuspectedDuplicates, "suspectedDuplicateCount": report.SuspectedDuplicateCount})
 		return
 	}

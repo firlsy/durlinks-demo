@@ -263,6 +263,23 @@ func (a *App) fillCheckSources(items []LinkDto) {
 	}
 }
 
+// sortParamAllowed gates an explicit ?sort= value on the tab
+// switches: with the 热门/精选 tab off, ?sort=hot|featured must not
+// reproduce that tab's ranking on the normal list (the ?hot=1 /
+// ?featured=1 parameters are gated the same way in handleWebIndex).
+// The configured DefaultSort is the super admin's own choice and is
+// not gated here.
+func sortParamAllowed(sort string, controls frontControls) bool {
+	switch sort {
+	case frontSortHot:
+		return controls.HotTabEnabled
+	case frontSortFeatured:
+		return controls.FeaturedTabEnabled
+	default:
+		return validFrontSort(sort)
+	}
+}
+
 // hotModeOf names the hot ranking a query is in, for SSR (see
 // webData.HotMode). Featured wins over hot, so a featured query is "".
 func hotModeOf(lq LinkQuery) string {
@@ -316,10 +333,12 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 		HotWeek:     controls.HotTabEnabled && qs.Get("hot") == "week",
 	}
 	// Default sort applies when no tab is selected; an explicit
-	// ?sort=latest|hot|featured wins over the configured default.
+	// ?sort=latest|hot|featured wins over the configured default,
+	// except a sort naming a disabled tab is ignored (falls back
+	// to the configured default) so it cannot bypass the switch.
 	if !lq.StarredOnly && !lq.HotOnly && !lq.HotWeek {
 		lq.Sort = controls.DefaultSort
-		if s := qs.Get("sort"); validFrontSort(s) {
+		if s := qs.Get("sort"); sortParamAllowed(s, controls) {
 			lq.Sort = s
 		}
 	}

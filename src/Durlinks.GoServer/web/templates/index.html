@@ -190,7 +190,7 @@
     <p class="box-empty" id="boxEmpty">收纳箱还是空的，点卡片右下角的「＋ 收纳」把链接放进来。</p>
 
     <div class="box-share" id="boxShare" hidden>
-      <label class="fg-label" for="boxShareURL">分享链接（90 天内有效）</label>
+      <label class="fg-label" for="boxShareURL">分享链接（{{ .Controls.ShareExpireDays }} 天内有效）</label>
       <div class="box-share-row">
         <input class="fg-input" id="boxShareURL" type="text" readonly>
         <button type="button" class="btn-primary" id="boxShareCopy">复制</button>

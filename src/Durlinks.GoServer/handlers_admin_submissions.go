@@ -99,9 +99,11 @@ type submissionRecognizeItem struct {
 	GroupName string `json:"groupName"`
 	Platform  string `json:"platform"`
 	Summary   string `json:"summary"`
-	// MemoryPoint/Version/Remark ride along so the review editor can
-	// prefill them from the AI draft (original-filled wins, AI fills
-	// blanks); they are not shown in the recognition summary row.
+	// MemoryPoint and the five adoptable fields (Version/Remark/
+	// ExtractCode/ExpireAt/SubLinks) ride along so the review editor
+	// can prefill/adopt them from the AI draft (original-filled wins,
+	// AI fills blanks); the recognition pipeline now actually produces
+	// them (linkInfoSchema), stated-only per the prompt.
 	MemoryPoint string   `json:"memoryPoint"`
 	Version     string   `json:"version"`
 	Remark      string   `json:"remark"`
@@ -247,6 +249,14 @@ func toSubmissionRecognizeItem(linkID int, item TaskItem) submissionRecognizeIte
 // information either.
 func recognitionHasInfo(item TaskItem) bool {
 	if item.Summary != "" || item.Platform != "" || len(item.Tags) > 0 {
+		return true
+	}
+	// The five adoptable fields count on their own: a result that only
+	// found the extract code (or version/remark/expiry/sub-links) is
+	// still worth showing, archiving and offering for adoption.
+	if strings.TrimSpace(item.Version) != "" || strings.TrimSpace(item.Remark) != "" ||
+		strings.TrimSpace(item.ExtractCode) != "" || strings.TrimSpace(item.ExpireAt) != "" ||
+		len(item.SubLinks) > 0 {
 		return true
 	}
 	if weakTitle(item.Title, item.URL) {
@@ -728,7 +738,15 @@ func (a *App) applyAdoptedAIQ(tx *sql.Tx, pendings []pendingMeta, items []aiAdop
 		add("remark", "Remark", ai.Remark, linkCapRemark)
 		add("memoryPoint", "MemoryPoint", ai.MemoryPoint, linkCapMemoryPoint)
 		add("extractCode", "ExtractCode", ai.ExtractCode, linkCapExtractCode)
-		add("expireAt", "ExpireAt", ai.ExpireAt, linkCapExpireAt)
+		// ExpireAt: the admin edit path bounds it by length only, but an
+		// adopted AI value must be an actual date (the recognition
+		// prompt's YYYY-MM-DD contract). An invalid value adopts
+		// nothing for this field instead of failing the whole approval
+		// or storing model prose as an expiry; the submitted value (if
+		// any) stays. Valid slash dates normalize to dashes.
+		if exp, ok := normalizeExpireAtValue(ai.ExpireAt); ok {
+			add("expireAt", "ExpireAt", exp, linkCapExpireAt)
+		}
 		var tags []string
 		if checked("tags") {
 			if appendMode {
@@ -762,6 +780,16 @@ func (a *App) applyAdoptedAIQ(tx *sql.Tx, pendings []pendingMeta, items []aiAdop
 				}
 			}
 			for _, u := range mergeAdoptList(urls, ai.SubLinks) {
+				// Drop unusable AI URLs before replaceSubLinks: a checked
+				// subLinks field whose values are all dangerous/overlong
+				// must adopt nothing, not wipe the submitted sub-links
+				// (replaceSubLinks deletes first, then skips invalid).
+				if len(u) > linkCapURLBytes {
+					continue
+				}
+				if _, err := sanitizeLinkURL(u); err != nil {
+					continue
+				}
 				subs = append(subs, SubLinkDto{URL: u})
 			}
 		}

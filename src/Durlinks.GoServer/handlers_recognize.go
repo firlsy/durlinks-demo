@@ -15,6 +15,36 @@ import (
 // before recognition so the model only ever sees real links.
 var importLinkPattern = regexp.MustCompile(`(?i)(?:https?|ftp|thunder)://[^\s"'<>）】\]]+|magnet:\?[^\s"'<>）】\]]+|ed2k://\|[^\s"'<>）】\]]+`)
 
+// flexString is a model-output string field parsed tolerantly. The
+// prompt asks for strings, but models answer extractCode/version as
+// bare JSON numbers (1234, 2.1) often enough that strict string
+// fields failed the whole row's Unmarshal — every field lost over
+// one numeric extract code. Numbers keep their literal spelling,
+// bools become "true"/"false", null is empty, and an object/array
+// drops just this field instead of the row.
+type flexString string
+
+func (s *flexString) UnmarshalJSON(raw []byte) error {
+	raw = []byte(strings.TrimSpace(string(raw)))
+	if len(raw) == 0 || string(raw) == "null" {
+		*s = ""
+		return nil
+	}
+	switch raw[0] {
+	case '"':
+		var v string
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return err
+		}
+		*s = flexString(v)
+	case '{', '[':
+		*s = "" // structured junk in a scalar field: drop the field
+	default: // number or bool literal
+		*s = flexString(string(raw))
+	}
+	return nil
+}
+
 // linkInfo is the LLM's recognition result for one line of text.
 type linkInfo struct {
 	Title     string
@@ -28,9 +58,149 @@ type linkInfo struct {
 	// fallbacks never fabricate one, so a failed recognition leaves it
 	// empty rather than echoing the summary into it.
 	MemoryPoint string
+	// Version/Remark/ExtractCode/ExpireAt/SubLinks are the five fields
+	// the submission review can adopt per-field. Like MemoryPoint they
+	// are model output only — the prompt asks for them solely when the
+	// text/page states them explicitly （未明示留空）, and the source
+	// fallbacks never fabricate them. SubLinks carries title+URL pairs;
+	// downstream TaskItem/submission shapes keep URL strings only (the
+	// existing wire contract), so titles stop at this boundary.
+	Version     string
+	Remark      string
+	ExtractCode string
+	ExpireAt    string // YYYY-MM-DD when valid; clampLinkInfo drops anything else
+	SubLinks    []SubLinkDto
 	Recognized  bool
 	SummaryFrom string // "github" when the summary came from the repo About, not the model
 	Reason      string // why the model call failed, shown to the admin instead of a bare "识别失败"
+}
+
+// linkInfoSchema is the JSON shape the recognition prompt asks the model
+// for. The five adoptable fields (version/remark/extractCode/expireAt/
+// subLinks) are part of it: without them in the schema the model never
+// returns them and the review dialog's per-field adoption is dead code.
+const linkInfoSchema = `{"title":"标题","linkType":"下载直链|普通网址|网盘|磁力","groupName":"分类","platform":"平台(Windows/Android/iOS/Mac/Linux/Web/跨平台等,不确定留空)","tags":["标签1","标签2"],"summary":"一句话摘要","memoryPoint":"一句话记忆点","version":"版本号","remark":"备注","extractCode":"提取码","expireAt":"有效期(YYYY-MM-DD)","subLinks":[{"title":"附属链接标题","url":"附属链接URL"}]}`
+
+// recogSubLinks parses the model's subLinks value tolerantly: the prompt
+// asks for [{"title","url"}] objects, but models also answer with plain
+// URL strings (or a single string/object instead of an array). Entries
+// without a URL are dropped later, in clampLinkInfo.
+type recogSubLinks []SubLinkDto
+
+func (s *recogSubLinks) UnmarshalJSON(raw []byte) error {
+	raw = []byte(strings.TrimSpace(string(raw)))
+	if len(raw) == 0 || string(raw) == "null" {
+		*s = nil
+		return nil
+	}
+	var items []json.RawMessage
+	if raw[0] == '[' {
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return err
+		}
+	} else {
+		items = []json.RawMessage{raw}
+	}
+	out := make([]SubLinkDto, 0, len(items))
+	for _, item := range items {
+		var plain string
+		if err := json.Unmarshal(item, &plain); err == nil {
+			if u := strings.TrimSpace(plain); u != "" {
+				out = append(out, SubLinkDto{URL: u})
+			}
+			continue
+		}
+		var obj struct {
+			Title flexString `json:"title"`
+			URL   flexString `json:"url"`
+		}
+		if err := json.Unmarshal(item, &obj); err != nil {
+			continue // one malformed entry must not fail the whole result
+		}
+		if u := strings.TrimSpace(string(obj.URL)); u != "" {
+			sub := SubLinkDto{URL: u}
+			if t := strings.TrimSpace(string(obj.Title)); t != "" {
+				sub.Title = &t
+			}
+			out = append(out, sub)
+		}
+	}
+	*s = out
+	return nil
+}
+
+// parseLinkInfoJSON parses one model answer into a linkInfo. It is the
+// single parse exit for recognition output, so the five adoptable fields
+// cannot be dropped between the model and the review dialog again.
+func parseLinkInfoJSON(text string) (linkInfo, error) {
+	// Every scalar is a flexString: one numeric extractCode/version
+	// (or title) must not fail the whole row's parse.
+	var parsed struct {
+		Title       flexString    `json:"title"`
+		LinkType    flexString    `json:"linkType"`
+		GroupName   flexString    `json:"groupName"`
+		Platform    flexString    `json:"platform"`
+		Summary     flexString    `json:"summary"`
+		Tags        []flexString  `json:"tags"`
+		MemoryPoint flexString    `json:"memoryPoint"`
+		Version     flexString    `json:"version"`
+		Remark      flexString    `json:"remark"`
+		ExtractCode flexString    `json:"extractCode"`
+		ExpireAt    flexString    `json:"expireAt"`
+		SubLinks    recogSubLinks `json:"subLinks"`
+	}
+	if err := json.Unmarshal([]byte(extractJSONBlock(text)), &parsed); err != nil {
+		return linkInfo{}, err
+	}
+	out := linkInfo{
+		Title:       strings.TrimSpace(string(parsed.Title)),
+		LinkType:    strings.TrimSpace(string(parsed.LinkType)),
+		GroupName:   strings.TrimSpace(string(parsed.GroupName)),
+		Platform:    strings.TrimSpace(string(parsed.Platform)),
+		Summary:     strings.TrimSpace(string(parsed.Summary)),
+		MemoryPoint: string(parsed.MemoryPoint),
+		Version:     strings.TrimSpace(string(parsed.Version)),
+		Remark:      strings.TrimSpace(string(parsed.Remark)),
+		ExtractCode: strings.TrimSpace(string(parsed.ExtractCode)),
+		ExpireAt:    strings.TrimSpace(string(parsed.ExpireAt)),
+		SubLinks:    []SubLinkDto(parsed.SubLinks),
+		Recognized:  true,
+	}
+	// Bounded tag scan (model output is untrusted): examine at most
+	// maxTaskTagsInput raw tags, keep maxRecognizeTags deduped.
+	rawFlexTags := parsed.Tags
+	if len(rawFlexTags) > maxTaskTagsInput {
+		rawFlexTags = rawFlexTags[:maxTaskTagsInput]
+	}
+	rawTags := make([]string, len(rawFlexTags))
+	for i, t := range rawFlexTags {
+		rawTags[i] = string(t)
+	}
+	out.Tags = dedupeFoldStrings(rawTags, maxRecognizeTags)
+	return out, nil
+}
+
+// normalizeExpireAtValue validates an AI-supplied expireAt. The admin
+// edit path stores ExpireAt as free text bounded only by linkCapExpireAt
+// (placeholder 2026-12-31), but an adopted AI value must be an actual
+// date: the prompt asks for YYYY-MM-DD, and prose like 「30天后」/「永久」
+// would land in the column as a bogus expiry. Slash dates normalize to
+// dashes; an optional HH:MM[:SS] time is kept. Anything else reports
+// ok=false and the caller drops the value instead of writing it.
+func normalizeExpireAtValue(v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "", false
+	}
+	for _, layout := range []string{"2006-01-02", "2006/01/02", "2006-01-02 15:04", "2006-01-02 15:04:05"} {
+		if t, err := time.Parse(layout, v); err == nil {
+			if layout == "2006/01/02" {
+				return t.Format("2006-01-02"), true
+			}
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // recognizeLink asks the model to extract a block of text into structured
@@ -125,11 +295,14 @@ func (a *App) recognizeLinkWithModelTimeout(ctx context.Context, cfg *LlmConfig,
 	if cfg == nil {
 		return failed("未配置可用模型")
 	}
-	schema := `{"title":"标题","linkType":"下载直链|普通网址|网盘|磁力","groupName":"分类","platform":"平台(Windows/Android/iOS/Mac/Linux/Web/跨平台等,不确定留空)","tags":["标签1","标签2"],"summary":"一句话摘要","memoryPoint":"一句话记忆点"}`
 	prompt := "你是链接信息整理助手。根据下面的文本，输出 JSON（只输出 JSON，不要解释）：\n" +
-		schema + "\n" + githubAboutContext(about) + pageMetaContext(page) + "\n文本：\n" + rawText +
+		linkInfoSchema + "\n" + githubAboutContext(about) + pageMetaContext(page) + "\n文本：\n" + rawText +
 		"\n规则：无法确定的字段留空字符串，tags 最多 5 个。若文本里没有任何可判断信息，title 用完整 URL。" +
 		"memoryPoint 是面向管理员的一句话记忆提示（不超过40字），说明什么时候会用到这条链接（如「适合查 X 时用」），不要复述 title 或 summary；判断不出用途时留空。" +
+		"version/remark/extractCode/expireAt/subLinks 只填文本或页面明示的内容，未明示一律留空（subLinks 留空数组），不得推测或编造：" +
+		"version 仅在明示版本号时填；remark 仅在明示备注/注意事项时填；extractCode 仅在明示提取码/密码时填其值本身；" +
+		"expireAt 仅在明示到期/过期日期时填，格式 YYYY-MM-DD；" +
+		"subLinks 仅在明示附属/备用/镜像等附属链接时填，每项含 title 与 url，不要把主链接本身放进去。" +
 		"提供了 GitHub 仓库信息时，summary 必须优先采用其中的 About（可译成中文），不得写「无法确认」「未知」。" +
 		"提供了网页源码信息时，title 必须优先采用页面标题（去掉站点后缀），summary 必须采用页面简介（可浓缩成一句话），" +
 		"并据此推断 linkType、groupName 与 tags；不得写「无法确认」「未知」「无法获取内容」。"
@@ -155,36 +328,21 @@ func (a *App) recognizeLinkWithModelTimeout(ctx context.Context, cfg *LlmConfig,
 	}
 
 	modelCtx, modelCancel := context.WithTimeout(ctx, modelTimeout)
-	text, err := a.callChat(modelCtx, cfg, "你是信息抽取助手，只输出合法 JSON。", prompt, 700)
+	// 900 (was 700): the schema now also carries version/remark/
+	// extractCode/expireAt/subLinks, and a truncated answer fails the
+	// whole row's JSON parse.
+	text, err := a.callChat(modelCtx, cfg, "你是信息抽取助手，只输出合法 JSON。", prompt, 900)
 	modelCancel()
 	if err != nil {
 		reason := describeLLMError(err, modelTimeout)
 		a.logf("链接识别失败（%s）：%v", reason, err)
 		return failed(reason)
 	}
-	var parsed struct {
-		Title       string   `json:"title"`
-		LinkType    string   `json:"linkType"`
-		GroupName   string   `json:"groupName"`
-		Platform    string   `json:"platform"`
-		Summary     string   `json:"summary"`
-		Tags        []string `json:"tags"`
-		MemoryPoint string   `json:"memoryPoint"`
-	}
-	if err := json.Unmarshal([]byte(extractJSONBlock(text)), &parsed); err != nil {
+	out, err := parseLinkInfoJSON(text)
+	if err != nil {
 		reason := "模型输出不是合法 JSON（可能被截断，或接口不支持 JSON 模式）"
 		a.logf("识别结果解析失败（%s）：%v；原始输出：%s", reason, err, sanitizeUpstreamText(text, 200))
 		return failed(reason)
-	}
-
-	out := linkInfo{
-		Title:       strings.TrimSpace(parsed.Title),
-		LinkType:    strings.TrimSpace(parsed.LinkType),
-		GroupName:   strings.TrimSpace(parsed.GroupName),
-		Platform:    strings.TrimSpace(parsed.Platform),
-		Summary:     strings.TrimSpace(parsed.Summary),
-		MemoryPoint: parsed.MemoryPoint,
-		Recognized:  true,
 	}
 	if about != nil && (out.Summary == "" || weakSummary(out.Summary)) {
 		out.Summary = githubRepoBlurb(about)
@@ -242,14 +400,10 @@ func (a *App) recognizeLinkWithModelTimeout(ctx context.Context, cfg *LlmConfig,
 			out.Reason = localInferenceReason("")
 		}
 	}
-	// Bounded tag scan (model output is untrusted): examine at most
-	// maxTaskTagsInput raw tags, keep maxRecognizeTags deduped.
-	rawTags := parsed.Tags
-	if len(rawTags) > maxTaskTagsInput {
-		rawTags = rawTags[:maxTaskTagsInput]
-	}
-	out.Tags = dedupeFoldStrings(rawTags, maxRecognizeTags)
-	return clampLinkInfo(out)
+	// The model sometimes echoes the main link back as its own
+	// sub-link; a sub-link identical to the link itself is noise in
+	// the review dialog and a duplicate row if adopted.
+	return dropMainURLSubLinks(clampLinkInfo(out), extractURL(rawText))
 }
 
 // clampLinkInfo applies the task-row clamp (clampTaskItemCaps with the
@@ -265,11 +419,96 @@ func clampLinkInfo(info linkInfo) linkInfo {
 		Title: info.Title, LinkType: info.LinkType, GroupName: info.GroupName,
 		Platform: info.Platform, Summary: info.Summary, Tags: info.Tags,
 		MemoryPoint: info.MemoryPoint, Reason: info.Reason,
+		Version: info.Version, Remark: info.Remark,
+		ExtractCode: info.ExtractCode, ExpireAt: info.ExpireAt,
 	}
 	clampTaskItem(&it)
 	info.Title, info.LinkType, info.GroupName = it.Title, it.LinkType, it.GroupName
 	info.Platform, info.Summary, info.Tags, info.Reason = it.Platform, it.Summary, it.Tags, it.Reason
 	info.MemoryPoint = cleanMemoryPointDraft(it.MemoryPoint, info.Title, info.Summary)
+	info.Version, info.Remark, info.ExtractCode = it.Version, it.Remark, it.ExtractCode
+	// Placeholder prose is not data: a model that fills 未知/暂无/N/A
+	// instead of leaving the field empty must not get that adopted
+	// into the row (expireAt placeholders already die in
+	// normalizeExpireAtValue below).
+	info.Version = dropPlaceholderValue(info.Version)
+	info.Remark = dropPlaceholderValue(info.Remark)
+	info.ExtractCode = dropPlaceholderValue(info.ExtractCode)
+	// An expireAt that is not an actual date is model prose, not an
+	// expiry: drop it here so it never reaches the review dialog,
+	// the archive, or an adoption write.
+	if exp, ok := normalizeExpireAtValue(it.ExpireAt); ok {
+		info.ExpireAt = exp
+	} else {
+		info.ExpireAt = ""
+	}
+	// Sub-links: same bounds the task-row clamp applies to URL strings
+	// (count cap, length cap), plus dangerous-scheme rejection and
+	// EqualFold dedupe; titles are bounded like link titles.
+	subs := make([]SubLinkDto, 0, min(len(info.SubLinks), maxImportSubLinks))
+	seen := make(map[string]bool, len(info.SubLinks))
+	for _, sub := range info.SubLinks {
+		u := strings.TrimSpace(sub.URL)
+		if u == "" || len(u) > linkCapURLBytes || seen[strings.ToLower(u)] {
+			continue
+		}
+		if _, err := sanitizeLinkURL(u); err != nil {
+			continue
+		}
+		seen[strings.ToLower(u)] = true
+		clean := SubLinkDto{URL: u}
+		if sub.Title != nil {
+			if t := clampRunes(strings.TrimSpace(*sub.Title), linkCapTitle); t != "" {
+				clean.Title = &t
+			}
+		}
+		subs = append(subs, clean)
+		if len(subs) >= maxImportSubLinks {
+			break
+		}
+	}
+	info.SubLinks = subs
+	return info
+}
+
+// placeholderValues are the "I don't know" fillers models write into
+// fields the prompt told them to leave empty. Exact match only
+// (after trimming and dropping one trailing full stop): a remark
+// that merely contains 无 is real content.
+var placeholderValues = map[string]bool{
+	"未知": true, "无": true, "暂无": true, "没有": true,
+	"不详": true, "无法确认": true, "无法获取": true, "未提供": true,
+	"未明示": true, "不确定": true,
+	"n/a": true, "na": true, "null": true, "none": true, "unknown": true,
+	"-": true, "--": true,
+}
+
+// dropPlaceholderValue blanks a placeholder-only field value.
+func dropPlaceholderValue(v string) string {
+	t := strings.TrimSpace(v)
+	t = strings.TrimSuffix(t, "。")
+	t = strings.TrimSuffix(t, ".")
+	if placeholderValues[strings.ToLower(strings.TrimSpace(t))] {
+		return ""
+	}
+	return v
+}
+
+// dropMainURLSubLinks removes sub-links that are the main link
+// itself (case-insensitive, one trailing slash ignored).
+func dropMainURLSubLinks(info linkInfo, mainURL string) linkInfo {
+	main := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(mainURL)), "/")
+	if main == "" || len(info.SubLinks) == 0 {
+		return info
+	}
+	kept := info.SubLinks[:0]
+	for _, sub := range info.SubLinks {
+		if strings.TrimSuffix(strings.ToLower(strings.TrimSpace(sub.URL)), "/") == main {
+			continue
+		}
+		kept = append(kept, sub)
+	}
+	info.SubLinks = kept
 	return info
 }
 
@@ -339,6 +578,8 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 			"rawText": raw, "title": title, "linkType": "普通网址",
 			"groupName": "未分类", "platform": "", "summary": "",
 			"tags": []string{}, "recognized": false, "memoryPoint": "",
+			"version": "", "remark": "", "extractCode": "", "expireAt": "",
+			"subLinks": []string{},
 		}
 		// Download thank-you / direct links are inferable from the URL
 		// alone; without a model they still land as recognized drafts
@@ -425,6 +666,17 @@ func (a *App) handleParseLinks(w http.ResponseWriter, r *http.Request) {
 		// fallbacks never fabricate one), so this is "" whenever the model
 		// failed or echoed the title/summary.
 		item["memoryPoint"] = info.MemoryPoint
+		// The five adoptable fields likewise only exist on model success;
+		// sub-links travel as URL strings, the draft editor's shape.
+		item["version"] = info.Version
+		item["remark"] = info.Remark
+		item["extractCode"] = info.ExtractCode
+		item["expireAt"] = info.ExpireAt
+		subs := make([]string, 0, len(info.SubLinks))
+		for _, sub := range info.SubLinks {
+			subs = append(subs, sub.URL)
+		}
+		item["subLinks"] = subs
 		// Provenance survives the merge verbatim: a local-inference row
 		// from recognizeLink keeps its summaryFrom/reason annotation, and
 		// a plain model row never inherits one from the fallback.

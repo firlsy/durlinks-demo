@@ -69,15 +69,36 @@ func (a *App) handleSetHidden(w http.ResponseWriter, r *http.Request) {
 	// Unhiding also resets the failure streak: the admin looked at this
 	// link and chose to show it again, so it gets a fresh chance instead
 	// of being re-hidden by the very next failed probe (its streak was 3).
-	undoRows := a.snapshotUndoRows(a.db.sql, []int{id}, "")
-	hideSQL := `UPDATE "Links" SET ` + manualHiddenSetSQL(dto.Hidden) + ` WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False() + ` AND ` + a.db.siteVisibleLinkCond(`"Links"`)
-	res, err := a.db.sql.Exec(a.db.Rebind(hideSQL), a.db.BoolValue(dto.Hidden), id)
+	// Snapshot and write in one transaction under the row lock, so
+	// the undo snapshot is the true pre-operation state of exactly
+	// the row this update hits (four-checks 2026-12-19 #5).
+	tx, err := a.db.sql.Begin()
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	defer tx.Rollback()
+	if err := a.lockLinkWriteOrder(tx); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	if err := a.lockLinkRowsTx(tx, []int{id}); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	undoRows := markUndoHidden(a.snapshotUndoRows(tx, []int{id}, `"IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND `+a.db.siteVisibleLinkCond(`"Links"`)), dto.Hidden)
+	hideSQL := `UPDATE "Links" SET ` + manualHiddenSetSQL(dto.Hidden) + ` WHERE "Id" = ? AND "IsDeleted" = ` + a.db.False() + ` AND "SubmissionState" <> 1 AND ` + a.db.siteVisibleLinkCond(`"Links"`)
+	res, err := tx.Exec(a.db.Rebind(hideSQL), a.db.BoolValue(dto.Hidden), id)
 	if err != nil {
 		writeInternalErr(w, err)
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		writeErr(w, http.StatusNotFound, "链接不存在")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		writeInternalErr(w, err)
 		return
 	}
 	a.auditLog(r, auditLinkHide, "link", auditID(id), auditDetailf("链接隐藏=%v", dto.Hidden))
@@ -204,11 +225,12 @@ func (a *App) handleSetStarred(w http.ResponseWriter, r *http.Request) {
 	wasStarred := scanBool(curStarred)
 	var undoRows []undoRow
 	if wasStarred != *dto.Starred {
-		undoRows = a.snapshotUndoRows(tx, []int{id}, "")
+		undoRows = a.snapshotUndoRows(tx, []int{id}, `"IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond(`"Links"`))
 	}
 	// The write only lands if the star state is still the snapshot's.
 	pinned := ` WHERE "Id" = ? AND "IsStarred" = ? AND "IsDeleted" = ` + a.db.False() + ` AND ` + a.db.siteVisibleLinkCond(`"Links"`)
 	newSort := curSort
+	var starRes sql.Result
 	if *dto.Starred {
 		if !wasStarred {
 			if newSort, err = a.nextStarredSortTx(tx); err != nil {
@@ -216,14 +238,28 @@ func (a *App) handleSetStarred(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		_, err = tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsStarred" = ?, "StarredAt" = ?, "StarredSort" = ?`+pinned), a.db.BoolValue(true), a.db.now(), newSort, id, a.db.BoolValue(wasStarred))
+		// Capture the exact StarredAt written: undo CAS-guards on it,
+		// so a later re-star refreshing the stamp blocks the undo.
+		nowVal := a.db.now()
+		starRes, err = tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsStarred" = ?, "StarredAt" = ?, "StarredSort" = ?`+pinned), a.db.BoolValue(true), nowVal, newSort, id, a.db.BoolValue(wasStarred))
+		if err == nil && wasStarred != *dto.Starred {
+			undoRows = markUndoStarred(undoRows, true, undoPostTime(nowVal), map[int]int{id: newSort})
+		}
 	} else {
 		newSort = 0
-		_, err = tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsStarred" = ?, "StarredAt" = NULL, "StarredSort" = 0`+pinned), a.db.BoolValue(false), id, a.db.BoolValue(wasStarred))
+		starRes, err = tx.Exec(a.db.Rebind(`UPDATE "Links" SET "IsStarred" = ?, "StarredAt" = NULL, "StarredSort" = 0`+pinned), a.db.BoolValue(false), id, a.db.BoolValue(wasStarred))
+		if err == nil && wasStarred != *dto.Starred {
+			undoRows = markUndoStarred(undoRows, false, nil, map[int]int{id: 0})
+		}
 	}
 	if err != nil {
 		writeInternalErr(w, err)
 		return
+	}
+	if n, _ := starRes.RowsAffected(); n == 0 {
+		// The pinned write missed (library hidden meanwhile): this
+		// operation changed nothing, so it issues no undo token.
+		undoRows = nil
 	}
 	if err := tx.Commit(); err != nil {
 		writeInternalErr(w, err)
@@ -286,7 +322,6 @@ func (a *App) handleBatchStarred(w http.ResponseWriter, r *http.Request) {
 	if *dto.Starred {
 		opposite = a.db.False()
 	}
-	undoRows := a.snapshotUndoRows(a.db.sql, ids, `"IsDeleted" = `+a.db.False()+` AND "IsStarred" = `+opposite+` AND `+a.db.siteVisibleLinkCond(`"Links"`))
 	tx, err := a.db.sql.Begin()
 	if err != nil {
 		writeInternalErr(w, err)
@@ -372,9 +407,24 @@ func (a *App) handleBatchStarred(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
+	// Undo snapshot inside the transaction, after the row locks, over
+	// exactly the rows about to be written (four-checks 2026-12-19
+	// #5): a pre-transaction snapshot could cover rows this batch
+	// never hits and miss rows it does.
+	undoRows := a.snapshotUndoRows(tx, writeIDs, `"IsDeleted" = `+a.db.False()+` AND "IsStarred" = `+opposite+` AND `+a.db.siteVisibleLinkCond(`"Links"`))
+	sortByID := make(map[int]int, len(writes))
+	for _, wr := range writes {
+		sortByID[wr.id] = wr.sortVal
+	}
 	sort.Slice(writes, func(i, j int) bool { return writes[i].id < writes[j].id })
 	affected := 0
+	hitIDs := map[int]bool{}
 	now := a.db.now()
+	if *dto.Starred {
+		undoRows = markUndoStarred(undoRows, true, undoPostTime(now), sortByID)
+	} else {
+		undoRows = markUndoStarred(undoRows, false, nil, sortByID)
+	}
 	for _, wr := range writes {
 		var res sql.Result
 		var err error
@@ -391,10 +441,13 @@ func (a *App) handleBatchStarred(w http.ResponseWriter, r *http.Request) {
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
 			affected++
+			hitIDs[wr.id] = true
 		} else {
 			unchanged++
 		}
 	}
+	// The undo snapshot covers only rows this batch actually hit.
+	undoRows = filterUndoRows(undoRows, hitIDs)
 	if err := tx.Commit(); err != nil {
 		writeInternalErr(w, err)
 		return
@@ -584,7 +637,7 @@ func (a *App) handleSoftDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	var delTitle string
 	_ = a.db.sql.QueryRow(a.db.Rebind(`SELECT "Title" FROM "Links" WHERE "Id" = ?`), id).Scan(&delTitle)
-	undoRows := a.snapshotUndoRows(a.db.sql, []int{id}, `"IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond(`"Links"`))
+	undoRows := markUndoDeleted(a.snapshotUndoRows(a.db.sql, []int{id}, `"IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond(`"Links"`)))
 	n, err := a.softDeleteLinks([]int{id})
 	if err != nil {
 		writeInternalErr(w, err)
@@ -604,22 +657,56 @@ func (a *App) handleBatchHidden(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Cap BEFORE any snapshot/query work (four-checks 2026-12-19 #4):
+	// the undo snapshot used to run first, so a multi-million-id
+	// request amplified into chunked snapshot queries before the
+	// 1000-id limit ever rejected it.
+	if len(dto.IDs) > maxBatchIDs {
+		writeErr(w, http.StatusBadRequest, "一次最多操作 1000 条链接")
+		return
+	}
 	// Like the single toggle above: a manual batch hide/unhide clears the
 	// Phase 3 auto-hide marker, so the rows are under manual control again.
 	// Unhiding also resets the failure streak (fresh chance per row).
 	// M2 (global logic 2026-12-10): pending submissions are skipped, not
 	// flipped — unhiding one would publish unreviewed content. The skipped
 	// count is reported so the admin knows why affected < selected.
-	undoRows := a.snapshotUndoRows(a.db.sql, dto.IDs, `"IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND `+a.db.siteVisibleLinkCond(`"Links"`))
-	batchHideSQL := `UPDATE "Links" SET ` + manualHiddenSetSQL(dto.Hidden) + ` WHERE "IsDeleted" = ` + a.db.False() + ` AND "SubmissionState" <> 1 AND ` + a.db.siteVisibleLinkCond(`"Links"`) + ` AND "Id" IN (%s)`
-	affected, err := a.execOnIDs(dto.IDs, batchHideSQL, a.db.BoolValue(dto.Hidden))
-	if err != nil {
-		if errors.Is(err, errBatchTooLarge) {
-			writeErr(w, http.StatusBadRequest, "一次最多操作 1000 条链接")
+	// Snapshot and write share one transaction under Id-ordered row
+	// locks, so the undo snapshot is the true pre-operation state of
+	// the eligible set (four-checks 2026-12-19 #5).
+	affected := 0
+	var undoRows []undoRow
+	if len(dto.IDs) > 0 {
+		tx, err := a.db.sql.Begin()
+		if err != nil {
+			writeInternalErr(w, err)
 			return
 		}
-		writeInternalErr(w, err)
-		return
+		defer tx.Rollback()
+		if err := a.lockLinkWriteOrder(tx); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		if err := a.lockLinkRowsTx(tx, dto.IDs); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		undoRows = markUndoHidden(a.snapshotUndoRows(tx, dto.IDs, `"IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND `+a.db.siteVisibleLinkCond(`"Links"`)), dto.Hidden)
+		batchHideSQL := `UPDATE "Links" SET ` + manualHiddenSetSQL(dto.Hidden) + ` WHERE "IsDeleted" = ` + a.db.False() + ` AND "SubmissionState" <> 1 AND ` + a.db.siteVisibleLinkCond(`"Links"`) + ` AND "Id" IN (` + placeholders(len(dto.IDs)) + `)`
+		res, err := tx.Exec(a.db.Rebind(batchHideSQL), append([]any{a.db.BoolValue(dto.Hidden)}, intsToArgs(dto.IDs)...)...)
+		if err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		n, _ := res.RowsAffected()
+		affected = int(n)
+		// Narrow the snapshot to rows that actually reached the
+		// post-operation state inside this transaction.
+		undoRows = a.filterUndoRowsHit(tx, undoRows)
+		if err := tx.Commit(); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
 	}
 	var skippedPending int
 	if len(dto.IDs) > 0 {
@@ -650,7 +737,14 @@ func (a *App) handleBatchDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	undoRows := a.snapshotUndoRows(a.db.sql, dto.IDs, `"IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond(`"Links"`))
+	// Cap BEFORE the undo snapshot (four-checks 2026-12-19 #4), same
+	// as batch hide: softDeleteLinks enforced the limit only after
+	// the snapshot had already amplified an oversized request.
+	if len(dto.IDs) > maxBatchIDs {
+		writeErr(w, http.StatusBadRequest, "一次最多删除 1000 项")
+		return
+	}
+	undoRows := markUndoDeleted(a.snapshotUndoRows(a.db.sql, dto.IDs, `"IsDeleted" = `+a.db.False()+` AND `+a.db.siteVisibleLinkCond(`"Links"`)))
 	affected, err := a.softDeleteLinks(dto.IDs)
 	if err != nil {
 		if errors.Is(err, errBatchTooLarge) {
@@ -659,6 +753,11 @@ func (a *App) handleBatchDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		writeInternalErr(w, err)
 		return
+	}
+	if affected > 0 {
+		// Narrow the snapshot to rows that actually reached the
+		// deleted post-state; the undo-time CAS is the final guard.
+		undoRows = a.filterUndoRowsHit(a.db.sql, undoRows)
 	}
 	var skippedSiteHidden int
 	if len(dto.IDs) > 0 {
@@ -1702,15 +1801,26 @@ func (a *App) handleMoveLinks(w http.ResponseWriter, r *http.Request) {
 	// P3-3 (global review 2026-12-10): only rows NOT already in the target
 	// library are re-sorted — moving a mixed selection used to shuffle the
 	// order of rows that were already there.
-	undoRows := a.snapshotUndoRows(tx, moveIDs, "")
+	undoRows := a.snapshotUndoRows(tx, moveIDs, `"IsDeleted" = `+a.db.False()+` AND "SubmissionState" <> 1 AND `+a.db.siteVisibleLinkCond(`"Links"`))
 	next := a.maxSortOrder(tx, target)
+	sortByID := make(map[int]int, len(moveIDs))
+	hitIDs := map[int]bool{}
 	for _, id := range moveIDs {
 		next++
-		if _, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "LibraryId" = ?, "SortOrder" = ? WHERE "Id" = ?`), target, next, id); err != nil {
+		sortByID[id] = next
+		res, err := tx.Exec(a.db.Rebind(`UPDATE "Links" SET "LibraryId" = ?, "SortOrder" = ? WHERE "Id" = ?`), target, next, id)
+		if err != nil {
 			writeInternalErr(w, err)
 			return
 		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			hitIDs[id] = true
+		}
 	}
+	// Field-level undo annotation + exact hit set (four-checks
+	// 2026-12-19 #5): undo restores LibraryId/SortOrder only, and
+	// only while the row still sits where this move put it.
+	undoRows = filterUndoRows(markUndoMoved(undoRows, target, sortByID), hitIDs)
 	if err := tx.Commit(); err != nil {
 		writeInternalErr(w, err)
 		return
@@ -1818,11 +1928,15 @@ func (a *App) handleCopyLinks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Deep-copy URL / sub-links / tags
-		undoRows = append(undoRows, undoRow{ID: newID, DeleteCopy: true})
 		if err := copyChildren(tx, src.ID, newID, a); err != nil {
 			writeInternalErr(w, err)
 			return
 		}
+		// Creation baseline for copy undo (four-checks 2026-12-19
+		// #5): undo deletes the copy only while it still matches
+		// this state — edited/starred/moved/clicked copies skip.
+		targetID := target
+		undoRows = append(undoRows, undoRow{ID: newID, DeleteCopy: true, copy: a.snapshotCopyBaseline(tx, newID), postLibraryID: &targetID})
 	}
 	if err := tx.Commit(); err != nil {
 		writeInternalErr(w, err)
@@ -1908,8 +2022,8 @@ func (a *App) handleImportLinks(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := fmt.Sprintf("已导入 %d 条，跳过重复 %d 条，失败 %d 条", report.Imported, report.Skipped, report.Failed) + suspectedNote(report.SuspectedDuplicateCount)
 	if dryRun {
-		msg = fmt.Sprintf("预演：将新增 %d 条，重复跳过 %d 条，将更新/替换 %d 条，疑似变体 %d 条，失败 %d 条（尚未写入）",
-			report.Imported, report.Skipped, report.ReplaceableCount, report.SuspectedDuplicateCount, report.Failed)
+		msg = fmt.Sprintf("预演：将新增 %d 条，重复跳过 %d 条，失败 %d 条（尚未写入）；其中可替换自动隐藏 %d 条（导入后另行确认），疑似变体 %d 条（包含在将新增中）",
+			report.Imported, report.Skipped, report.Failed, report.ReplaceableCount, report.SuspectedDuplicateCount)
 	}
 	writeOK(w, map[string]any{"dryRun": dryRun, "total": len(parsed), "imported": report.Imported, "skipped": report.Skipped, "failed": report.Failed, "replaceable": report.Replaceable, "replaceableCount": report.ReplaceableCount, "failures": report.Failures, "source": "AI接入",
 		"suspectedDuplicates": report.SuspectedDuplicates, "suspectedDuplicateCount": report.SuspectedDuplicateCount,

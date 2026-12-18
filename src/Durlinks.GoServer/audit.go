@@ -77,18 +77,20 @@ const (
 	auditLibraryChannel = "library.channel"
 	auditLibraryReorder = "library.reorder"
 
-	auditImportExcel       = "import.excel"
-	auditImportExcelCancel = "import.excel_cancel"
-	auditImportBookmarks   = "import.bookmarks"
-	auditImportOPML        = "import.opml"
-	auditImportPackage     = "import.package"
-	auditImportLinks       = "import.links"
-	auditImportReplace     = "import.replace_hidden"
+	auditImportExcel         = "import.excel"
+	auditImportExcelCancel   = "import.excel_cancel"
+	auditImportBookmarks     = "import.bookmarks"
+	auditImportOPML          = "import.opml"
+	auditImportPackage       = "import.package"
+	auditImportPackageFailed = "import.package_failed"
+	auditImportLinks         = "import.links"
+	auditImportReplace       = "import.replace_hidden"
 
-	auditExportExcel   = "export.excel"
-	auditExportOPML    = "export.opml"
-	auditExportPackage = "export.package"
-	auditExportAudit   = "export.audit_log"
+	auditExportExcel         = "export.excel"
+	auditExportOPML          = "export.opml"
+	auditExportPackage       = "export.package"
+	auditExportPackageFailed = "export.package_failed"
+	auditExportAudit         = "export.audit_log"
 
 	auditSubmissionApprove   = "submission.approve"
 	auditSubmissionRecognize = "submission.recognize"
@@ -695,12 +697,28 @@ func csvSafeCell(v string) string {
 // streams the filtered audit trail as CSV (super-admin only, same gate as
 // the list). The export itself is audited. Over the row cap the request is
 // rejected up front (count first) instead of silently truncating.
+//
+// Snapshot rule: the current max Id is taken before counting, and both
+// the count and the export query are bounded by Id <= snapshot. The
+// export's own audit row (written after the snapshot, before streaming)
+// therefore never lands in the file it describes, and a result sitting
+// exactly at the cap keeps its oldest row instead of the export row
+// pushing it past the LIMIT. Rows written concurrently after the
+// snapshot are likewise excluded — the file is the trail as of the
+// snapshot, and the audit detail records that bound.
 func (a *App) handleExportAuditLogs(w http.ResponseWriter, r *http.Request) {
 	whereSQL, args, err := auditWhere(r)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	var snapshot int64
+	if err := a.db.sql.QueryRow(`SELECT COALESCE(MAX("Id"), 0) FROM "AuditLog"`).Scan(&snapshot); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	whereSQL += ` AND "Id" <= ?`
+	args = append(args, snapshot)
 	var total int
 	if err := a.db.sql.QueryRow(a.db.Rebind(`SELECT COUNT(*) FROM "AuditLog" WHERE `+whereSQL), args...).Scan(&total); err != nil {
 		writeInternalErr(w, err)
@@ -711,9 +729,10 @@ func (a *App) handleExportAuditLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Audit before opening the row stream: the INSERT would contend
-	// with the open SELECT on SQLite.
-	a.auditLog(r, auditExportAudit, "audit_log", "", auditDetailf("导出审计日志 %d 条（筛选 actor=%s action=%s from=%s to=%s）",
-		total, r.URL.Query().Get("actor"), r.URL.Query().Get("action"), r.URL.Query().Get("from"), r.URL.Query().Get("to")))
+	// with the open SELECT on SQLite. Its Id exceeds the snapshot, so
+	// it cannot appear in this export.
+	a.auditLog(r, auditExportAudit, "audit_log", "", auditDetailf("导出审计日志 %d 条（快照 Id<=%d，筛选 actor=%s action=%s from=%s to=%s）",
+		total, snapshot, r.URL.Query().Get("actor"), r.URL.Query().Get("action"), r.URL.Query().Get("from"), r.URL.Query().Get("to")))
 	rows, err := a.db.sql.Query(a.db.Rebind(
 		`SELECT "Actor","Action","TargetType","TargetId","Detail","Ip","CreatedAt" FROM "AuditLog" WHERE `+whereSQL+
 			` ORDER BY "CreatedAt" DESC, "Id" DESC LIMIT ?`),
@@ -728,13 +747,25 @@ func (a *App) handleExportAuditLogs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="`+fname+`"`)
 	w.Header().Set("Cache-Control", "no-store")
 	// UTF-8 BOM so Excel renders the Chinese header correctly.
-	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
+	if _, err := w.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
+		a.logf("导出审计日志写入失败（快照 Id<=%d，应导出 %d 条）：%v", snapshot, total, err)
+		return
+	}
 	cw := csv.NewWriter(w)
-	_ = cw.Write([]string{"时间", "操作者", "动作", "对象", "详情", "IP"})
+	// Streaming failures (row scan, iteration, CSV flush — e.g. the
+	// client disconnecting mid-download) can no longer change the
+	// status code once bytes are out, but they must leave a trace:
+	// log them instead of silently delivering a truncated file that
+	// looks complete.
+	if err := cw.Write([]string{"时间", "操作者", "动作", "对象", "详情", "IP"}); err != nil {
+		a.logf("导出审计日志写入表头失败（快照 Id<=%d，应导出 %d 条）：%v", snapshot, total, err)
+	}
+	exported := 0
 	for rows.Next() {
 		var actor, action, targetType, targetID, detail, ip sql.NullString
 		var createdAt any
 		if err := rows.Scan(&actor, &action, &targetType, &targetID, &detail, &ip, &createdAt); err != nil {
+			a.logf("导出审计日志扫描行失败（快照 Id<=%d，已写 %d/%d 条）：%v", snapshot, exported, total, err)
 			break
 		}
 		target := targetType.String
@@ -745,10 +776,22 @@ func (a *App) handleExportAuditLogs(w http.ResponseWriter, r *http.Request) {
 		if t := scanTime(createdAt); !t.IsZero() {
 			when = t.In(auditCST).Format("2006-01-02 15:04:05")
 		}
-		_ = cw.Write([]string{when, csvSafeCell(actor.String), csvSafeCell(action.String),
-			csvSafeCell(target), csvSafeCell(detail.String), csvSafeCell(ip.String)})
+		if err := cw.Write([]string{when, csvSafeCell(actor.String), csvSafeCell(action.String),
+			csvSafeCell(target), csvSafeCell(detail.String), csvSafeCell(ip.String)}); err != nil {
+			a.logf("导出审计日志写入行失败（快照 Id<=%d，已写 %d/%d 条）：%v", snapshot, exported, total, err)
+			break
+		}
+		exported++
+	}
+	if err := rows.Err(); err != nil {
+		a.logf("导出审计日志遍历失败（快照 Id<=%d，已写 %d/%d 条）：%v", snapshot, exported, total, err)
 	}
 	cw.Flush()
+	if err := cw.Error(); err != nil {
+		a.logf("导出审计日志刷新失败（快照 Id<=%d，已写 %d/%d 条）：%v", snapshot, exported, total, err)
+	} else if exported != total {
+		a.logf("导出审计日志条数不一致（快照 Id<=%d，实际写出 %d 条，应导出 %d 条）", snapshot, exported, total)
+	}
 }
 
 // handleAuditLogFilters GET /api/admin/audit-logs/filters — distinct

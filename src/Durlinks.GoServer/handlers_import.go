@@ -132,6 +132,16 @@ type ImportReport struct {
 	// would-import count and nothing was written. Total is the
 	// pipeline input size; ReplaceableCount mirrors len(Replaceable)
 	// for report UIs that only show numbers.
+	//
+	// Count semantics: Imported + Skipped + Failed accounts for
+	// every processed row (== Total unless cancelled). Replaceable
+	// is a SUBSET of Skipped — those duplicate rows were skipped
+	// like the rest and only become a replace after the admin
+	// confirms post-import — and SuspectedDuplicateCount is a
+	// subset of Imported. Report UIs must present both as
+	// subordinate 其中 items, never as parallel counts added on
+	// top of the main three (that sums past Total and reads as
+	// 更新/替换 happening during the import itself).
 	DryRun           bool              `json:"dryRun,omitempty"`
 	Total            int               `json:"total,omitempty"`
 	ReplaceableCount int               `json:"replaceableCount,omitempty"`
@@ -1868,8 +1878,8 @@ func (a *App) handleImportExcel(w http.ResponseWriter, r *http.Request) {
 	failed, failures := mergeImportFailures(parseFailures, report)
 	msg := fmt.Sprintf("已导入 %d 条，跳过重复 %d 条，失败 %d 条", report.Imported, report.Skipped, failed) + suspectedNote(report.SuspectedDuplicateCount)
 	if dryRun {
-		msg = fmt.Sprintf("预演：将新增 %d 条，重复跳过 %d 条，将更新/替换 %d 条，疑似变体 %d 条，失败 %d 条（尚未写入）",
-			report.Imported, report.Skipped, report.ReplaceableCount, report.SuspectedDuplicateCount, failed)
+		msg = fmt.Sprintf("预演：将新增 %d 条，重复跳过 %d 条，失败 %d 条（尚未写入）；其中可替换自动隐藏 %d 条（导入后另行确认），疑似变体 %d 条（包含在将新增中）",
+			report.Imported, report.Skipped, failed, report.ReplaceableCount, report.SuspectedDuplicateCount)
 	}
 	if len(failures) > 0 {
 		msg += "；失败原因：" + failures[0].Reason
@@ -1974,8 +1984,8 @@ func (a *App) handleStartExcelImport(w http.ResponseWriter, r *http.Request) {
 		}
 		report := a.planParsedLinksReport(parsed, *libID, ImportManual)
 		failed, failures := mergeImportFailures(parseFailures, report)
-		msg := fmt.Sprintf("预演：将新增 %d 条，重复跳过 %d 条，将更新/替换 %d 条，疑似变体 %d 条，失败 %d 条（尚未写入）",
-			report.Imported, report.Skipped, report.ReplaceableCount, report.SuspectedDuplicateCount, failed)
+		msg := fmt.Sprintf("预演：将新增 %d 条，重复跳过 %d 条，失败 %d 条（尚未写入）；其中可替换自动隐藏 %d 条（导入后另行确认），疑似变体 %d 条（包含在将新增中）",
+			report.Imported, report.Skipped, failed, report.ReplaceableCount, report.SuspectedDuplicateCount)
 		writeOK(w, map[string]any{"dryRun": true, "total": len(parsed) + len(parseFailures), "imported": report.Imported, "skipped": report.Skipped, "failed": failed, "message": msg, "replaceable": report.Replaceable, "replaceableCount": report.ReplaceableCount, "failures": failures,
 			"suspectedDuplicates": report.SuspectedDuplicates, "suspectedDuplicateCount": report.SuspectedDuplicateCount})
 		return

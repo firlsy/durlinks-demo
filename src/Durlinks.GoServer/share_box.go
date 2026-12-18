@@ -48,11 +48,13 @@ const (
 // day (Asia/Shanghai, same bucket as ClickDaily). In-memory only:
 // a restart resets today's counts, which is acceptable for an abuse
 // bound (the burst guard and code entropy still apply) and avoids
-// storing visitor IPs in the database. The map is swept of stale
-// days on each record so it cannot grow without bound.
+// storing visitor IPs in the database. Stale days are swept once
+// when the calendar day rolls over, so the map cannot grow without
+// bound.
 type shareBoxDailyLimiter struct {
-	mu     sync.Mutex
-	counts map[string]int // "2006-01-02|ip" -> successful mints
+	mu       sync.Mutex
+	counts   map[string]int // "2006-01-02|ip" -> reserved/successful mints
+	sweptDay string         // last day stale entries were swept for
 }
 
 func newShareBoxDailyLimiter() *shareBoxDailyLimiter {
@@ -137,30 +139,50 @@ func (l *shareBoxDailyLimiter) key(ip string, now time.Time) string {
 	return clickDay(now) + "|" + ip
 }
 
-// allowed peeks without consuming: validation failures must not burn
-// the daily quota, only a minted box counts (see record).
-// allowed peeks against the current configured limit (read fresh
-// per mint, so a settings change takes effect immediately);
-// limit <= 0 means unlimited.
-func (l *shareBoxDailyLimiter) allowed(ip string, now time.Time, limit int) bool {
-	if limit <= 0 {
-		return true
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.counts[l.key(ip, now)] < limit
-}
-
-func (l *shareBoxDailyLimiter) record(ip string, now time.Time) {
+// tryAcquire atomically checks the daily cap and reserves one slot
+// under the lock, so concurrent mints from one IP cannot all peek
+// under the cap and then all record past it. The caller must invoke
+// the returned release if the mint fails at any later step
+// (validation, storage) so only a minted box keeps the slot;
+// release is idempotent. limit <= 0 means unlimited: nothing is
+// reserved and release is a no-op (it must not decrement a count
+// some earlier limited mint made).
+func (l *shareBoxDailyLimiter) tryAcquire(ip string, now time.Time, limit int) (release func(), ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	today := clickDay(now)
-	for k := range l.counts {
-		if !strings.HasPrefix(k, today+"|") {
-			delete(l.counts, k)
+	if l.sweptDay != today {
+		for k := range l.counts {
+			if !strings.HasPrefix(k, today+"|") {
+				delete(l.counts, k)
+			}
 		}
+		l.sweptDay = today
 	}
-	l.counts[l.key(ip, now)]++
+	if limit <= 0 {
+		return func() {}, true
+	}
+	key := l.key(ip, now)
+	if l.counts[key] >= limit {
+		return func() {}, false
+	}
+	l.counts[key]++
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			// The entry may already be gone if the day rolled
+			// over and a later acquire swept it; deleting an
+			// absent key is a no-op, never a negative count.
+			if l.counts[key] <= 1 {
+				delete(l.counts, key)
+			} else {
+				l.counts[key]--
+			}
+		})
+	}
+	return release, true
 }
 
 const shareBoxAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -230,17 +252,37 @@ func (a *App) handleCreateShareBox(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "收纳箱分享功能已关闭")
 		return
 	}
+	// Accept JSON only (same as handleSubmitLink): cross-site forms
+	// can't send this Content-Type (it triggers a preflight), so a
+	// third-party page cannot burn a visitor's daily quota. Checked
+	// before the guards so rejected junk consumes no quota at all.
+	if ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))); !strings.HasPrefix(ct, "application/json") {
+		writeErr(w, http.StatusUnsupportedMediaType, "请求格式不正确")
+		return
+	}
 	ip := a.realClientIP(r)
 	if a.shareBoxGuard != nil && !a.shareBoxGuard.allow(ip) {
 		writeErr(w, http.StatusTooManyRequests, "分享链接生成过于频繁，请稍后再试")
 		return
 	}
+	// Reserve the daily slot atomically up front; every failure
+	// below releases it via the defer, only a minted box keeps it.
+	// (Peeking here and recording after the insert let concurrent
+	// mints all pass the peek and overshoot the cap.)
+	committed := false
 	if a.shareBoxDaily != nil {
-		if limit := a.loadShareDailyLimit(); !a.shareBoxDaily.allowed(ip, time.Now(), limit) {
+		limit := a.loadShareDailyLimit()
+		release, ok := a.shareBoxDaily.tryAcquire(ip, time.Now(), limit)
+		if !ok {
 			writeErr(w, http.StatusTooManyRequests,
 				fmt.Sprintf("今天生成分享链接已达上限（每天 %d 次），明天再试", limit))
 			return
 		}
+		defer func() {
+			if !committed {
+				release()
+			}
+		}()
 	}
 	var req shareBoxCreateRequest
 	if err := decodeJSON(r, &req, 64<<10); err != nil {
@@ -311,9 +353,7 @@ func (a *App) handleCreateShareBox(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, errors.New("分享短码生成失败"))
 		return
 	}
-	if a.shareBoxDaily != nil {
-		a.shareBoxDaily.record(ip, time.Now())
-	}
+	committed = true // minted: keep the reserved daily slot
 	writeOK(w, shareBoxCreateResponse{
 		Code:      code,
 		URL:       "/s/" + code,
@@ -330,6 +370,9 @@ type sharePageData struct {
 	AssetCSS string
 	Items    []linkView
 	Count    int
+	// ShareExpireDays is the configured share-link lifetime
+	// （分享有效期天数， default 90) named in the expired copy.
+	ShareExpireDays int
 	// Missing renders the friendly not-found/expired page (still 404).
 	Missing bool
 	Expired bool
@@ -351,14 +394,16 @@ func (a *App) handleSharePage(w http.ResponseWriter, r *http.Request) {
 	}
 	// Maintenance covers share pages too (the whole public site is
 	// down); the box itself is untouched and works again afterwards.
-	if a.renderMaintenance(w, r, a.loadFrontControls()) {
+	controls := a.loadFrontControls()
+	if a.renderMaintenance(w, r, controls) {
 		return
 	}
 	code := strings.TrimPrefix(r.URL.Path, "/s/")
 	data := sharePageData{
-		Site:     a.loadSiteInfo().withDefaults(),
-		Theme:    a.loadThemes().PublicTheme,
-		AssetCSS: webAssetVersion(),
+		Site:            a.loadSiteInfo().withDefaults(),
+		Theme:           a.loadThemes().PublicTheme,
+		AssetCSS:        webAssetVersion(),
+		ShareExpireDays: controls.ShareExpireDays,
 	}
 	status := http.StatusOK
 	var idsJSON string
