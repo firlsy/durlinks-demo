@@ -3297,6 +3297,18 @@
       flash('请把这个按钮拖到浏览器书签栏，在任意网页点它收藏当前页');
     });
   }
+  // Bookmarklet "?" help: hover/focus shows the popover via CSS; click
+  // pins it open (touch devices), click again or anywhere else closes.
+  window.toggleBookmarkletHelp = function (e) {
+    if (e && e.stopPropagation) e.stopPropagation();
+    var btn = document.getElementById('bookmarkletHelp');
+    if (!btn) return;
+    btn.setAttribute('aria-expanded', btn.getAttribute('aria-expanded') === 'true' ? 'false' : 'true');
+  };
+  document.addEventListener('click', function (e) {
+    var btn = document.getElementById('bookmarkletHelp');
+    if (btn && !btn.contains(e.target)) btn.setAttribute('aria-expanded', 'false');
+  });
   window.copyBookmarklet = function () {
     var code = bookmarkletCode();
     function done() { flash('bookmarklet 代码已复制，可粘贴为书签的网址'); }
