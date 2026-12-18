@@ -72,7 +72,7 @@ type App struct {
 	// the endpoint is unauthenticated and writes a row per call.
 	shareBoxGuard *queryLimiter
 	// shareBoxDaily caps successful share mints per real IP per
-	// Asia/Shanghai calendar day (shareBoxDailyMax).
+	// Asia/Shanghai calendar day (limit configurable in 系统设置).
 	shareBoxDaily *shareBoxDailyLimiter
 	cfg           *Config
 	baseDir       string
@@ -228,7 +228,7 @@ func main() {
 		llmProbeGuard:   newQueryLimiter(time.Minute, 10),
 		submitGuard:     newQueryLimiter(10*time.Minute, 5),
 		shareBoxGuard:   newQueryLimiter(10*time.Minute, 20),
-		shareBoxDaily:   newShareBoxDailyLimiter(shareBoxDailyMax),
+		shareBoxDaily:   newShareBoxDailyLimiter(),
 		cfg:             cfg,
 		webMode:         cfg.Web.Mode,
 		adminWebMode:    cfg.Web.AdminMode,

@@ -128,7 +128,7 @@
           </div>
           {{ end }}
           </div>
-          <button type="button" class="box-btn" data-box-id="{{ .ID }}" data-box-title="{{ .Title }}" data-box-url="{{ .PrimaryURL }}" aria-pressed="false" title="加入收纳箱，可导出或分享给好友">＋ 收纳</button>
+          {{ if $.ShareBoxEnabled }}<button type="button" class="box-btn" data-box-id="{{ .ID }}" data-box-title="{{ .Title }}" data-box-url="{{ .PrimaryURL }}" aria-pressed="false" title="加入收纳箱，可导出或分享给好友">＋ 收纳</button>{{ end }}
         </div>
       </article>
       {{ end }}
@@ -163,8 +163,9 @@
 {{ end }}
 
 {{/* 收纳箱: localStorage collection + export + share-code minting.
-     Rendered unconditionally (not tied to .Libraries) so the box stays
-     reachable even when every library is hidden. */}}
+     Not tied to .Libraries (box stays reachable even when every
+     library is hidden), but gated by the super-admin master switch. */}}
+{{ if .ShareBoxEnabled }}
 <button type="button" class="box-fab" id="boxFab" aria-haspopup="dialog" title="打开收纳箱">
   <span aria-hidden="true">📦</span> 收纳箱<span class="box-fab-num" id="boxFabNum" hidden>0</span>
 </button>
@@ -174,7 +175,7 @@
     <div class="dlg-head">
       <div>
         <h2 class="dlg-title" id="boxTitle">📦 我的收纳箱</h2>
-        <p class="dlg-sub" id="boxSub">收纳的链接保存在本机浏览器，可导出或生成分享链接发给好友。</p>
+        <p class="dlg-sub" id="boxSub">收纳上限 200 条；分享链接{{ if gt .ShareDailyLimit 0 }}每 IP 每天可生成 {{ .ShareDailyLimit }} 次{{ else }}每天生成次数不限{{ end }}，90 天后过期。</p>
       </div>
       <div class="dlg-head-right">
         <button type="button" class="dlg-x" data-box-close aria-label="关闭收纳箱">
@@ -208,6 +209,7 @@
     </div>
   </div>
 </dialog>
+{{ end }}
 
 {{ if .Libraries }}
 <dialog class="dlg dlg-submit" id="submitDialog" aria-labelledby="submitTitle">

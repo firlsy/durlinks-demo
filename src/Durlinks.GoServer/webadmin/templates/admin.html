@@ -1127,6 +1127,16 @@
             <input id="siteCopyright" placeholder="如：© 2026 某某科技有限公司" maxlength="120" autocomplete="off">
             <p class="set-hint">显示在前台页脚；留空不显示。</p>
           </div>
+          <div class="set-field">
+            <label>收纳箱</label>
+            <label class="chk" style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="siteShareBoxEnabled" checked style="width:auto;margin:0"> 开启收纳箱</label>
+            <p class="set-hint">关闭后前台不显示收纳按钮与悬浮箱，也不能生成新的分享链接；已生成的分享链接仍可打开，至 90 天过期为止。保存后立即生效。</p>
+          </div>
+          <div class="set-field">
+            <label>分享链接每日上限（每 IP）</label>
+            <input id="siteShareDailyLimit" type="number" min="0" max="1000" step="1" placeholder="10" autocomplete="off">
+            <p class="set-hint">收纳箱生成分享链接的次数上限，按公网 IP、每天（北京时间）计数；默认 10，填 0 表示不限，最大 1000。保存后立即生效。</p>
+          </div>
         </div>
         <div class="set-preview">
           <span class="set-preview-label">预览：</span>

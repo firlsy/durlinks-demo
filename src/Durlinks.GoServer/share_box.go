@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"math/big"
 	"net/http"
@@ -23,7 +24,7 @@ import (
 //
 // Abuse bounds (this is an unauthenticated write endpoint):
 //   - per-real-IP rate limit (shareBoxGuard: 20 mints / 10 minutes)
-//     plus a daily cap (shareBoxDailyMax successful mints per IP per
+//     plus a daily cap (successful mints per IP per
 //     Asia/Shanghai calendar day, in-memory — a restart resets it),
 //   - at most shareBoxMaxLinks ids per box, request body capped,
 //   - only publicly visible ids are stored (hidden / pending /
@@ -36,9 +37,12 @@ const (
 	shareBoxMaxLinks = 200
 	shareBoxTTL      = 90 * 24 * time.Hour
 	shareBoxCodeLen  = 12
-	// shareBoxDailyMax caps successful mints per real IP per
-	// Asia/Shanghai calendar day (user requirement 2026-12-17).
-	shareBoxDailyMax = 20
+	// shareBoxDailyDefault is the default daily cap on successful
+	// mints per real IP per Asia/Shanghai calendar day; the super
+	// admin can change it in 系统设置 → 站点信息 (SiteSettings.
+	// ShareDailyLimit, 0 = unlimited, max shareBoxDailyLimitMax).
+	shareBoxDailyDefault  = 10
+	shareBoxDailyLimitMax = 1000
 )
 
 // shareBoxDailyLimiter counts successful mints per IP per calendar
@@ -50,11 +54,84 @@ const (
 type shareBoxDailyLimiter struct {
 	mu     sync.Mutex
 	counts map[string]int // "2006-01-02|ip" -> successful mints
-	max    int
 }
 
-func newShareBoxDailyLimiter(max int) *shareBoxDailyLimiter {
-	return &shareBoxDailyLimiter{counts: map[string]int{}, max: max}
+func newShareBoxDailyLimiter() *shareBoxDailyLimiter {
+	return &shareBoxDailyLimiter{counts: map[string]int{}}
+}
+
+// loadShareDailyLimit reads the configured daily cap (SiteSettings
+// single row). A missing table/row/column (pre-migration database)
+// or an out-of-range stored value degrades to the default; 0 means
+// unlimited (only reachable when the super admin set it explicitly,
+// the column default is shareBoxDailyDefault).
+func (a *App) loadShareDailyLimit() int {
+	if a == nil || a.db == nil || a.db.sql == nil {
+		return shareBoxDailyDefault
+	}
+	var n sql.NullInt64
+	err := a.db.sql.QueryRow(`SELECT "ShareDailyLimit" FROM "SiteSettings" WHERE "Id" = 1`).Scan(&n)
+	if err != nil || !n.Valid || n.Int64 < 0 {
+		return shareBoxDailyDefault
+	}
+	if n.Int64 > shareBoxDailyLimitMax {
+		return shareBoxDailyLimitMax
+	}
+	return int(n.Int64)
+}
+
+// loadShareBoxEnabled reads the 收纳箱 master switch (SiteSettings
+// single row, super-admin configurable, default on). A missing
+// table/row/column degrades to enabled. When off, the front page
+// hides the box UI and minting is refused; already-minted share
+// links keep working until they expire (turning the feature off
+// must not break links visitors already sent to friends).
+func (a *App) loadShareBoxEnabled() bool {
+	if a == nil || a.db == nil || a.db.sql == nil {
+		return true
+	}
+	var n sql.NullInt64
+	err := a.db.sql.QueryRow(`SELECT "ShareBoxEnabled" FROM "SiteSettings" WHERE "Id" = 1`).Scan(&n)
+	if err != nil || !n.Valid {
+		return true
+	}
+	return n.Int64 != 0
+}
+
+func (a *App) saveShareBoxEnabled(enabled bool) error {
+	v := 0
+	if enabled {
+		v = 1
+	}
+	res, err := a.db.sql.Exec(a.db.Rebind(
+		`UPDATE "SiteSettings" SET "ShareBoxEnabled" = ?, "UpdatedAt" = ? WHERE "Id" = 1`),
+		v, a.db.now())
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
+	}
+	_, err = a.db.sql.Exec(a.db.Rebind(
+		`INSERT INTO "SiteSettings" ("Id","ShareBoxEnabled","UpdatedAt") VALUES (1, ?, ?)`),
+		v, a.db.now())
+	return err
+}
+
+func (a *App) saveShareDailyLimit(limit int) error {
+	res, err := a.db.sql.Exec(a.db.Rebind(
+		`UPDATE "SiteSettings" SET "ShareDailyLimit" = ?, "UpdatedAt" = ? WHERE "Id" = 1`),
+		limit, a.db.now())
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
+	}
+	_, err = a.db.sql.Exec(a.db.Rebind(
+		`INSERT INTO "SiteSettings" ("Id","ShareDailyLimit","UpdatedAt") VALUES (1, ?, ?)`),
+		limit, a.db.now())
+	return err
 }
 
 func (l *shareBoxDailyLimiter) key(ip string, now time.Time) string {
@@ -63,10 +140,16 @@ func (l *shareBoxDailyLimiter) key(ip string, now time.Time) string {
 
 // allowed peeks without consuming: validation failures must not burn
 // the daily quota, only a minted box counts (see record).
-func (l *shareBoxDailyLimiter) allowed(ip string, now time.Time) bool {
+// allowed peeks against the current configured limit (read fresh
+// per mint, so a settings change takes effect immediately);
+// limit <= 0 means unlimited.
+func (l *shareBoxDailyLimiter) allowed(ip string, now time.Time, limit int) bool {
+	if limit <= 0 {
+		return true
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.counts[l.key(ip, now)] < l.max
+	return l.counts[l.key(ip, now)] < limit
 }
 
 func (l *shareBoxDailyLimiter) record(ip string, now time.Time) {
@@ -139,14 +222,21 @@ func (a *App) publicVisibleLinkIDs(ids []int) ([]int, error) {
 
 // handleCreateShareBox POST /api/share-box (public port only).
 func (a *App) handleCreateShareBox(w http.ResponseWriter, r *http.Request) {
+	if !a.loadShareBoxEnabled() {
+		writeErr(w, http.StatusForbidden, "收纳箱分享功能已关闭")
+		return
+	}
 	ip := a.realClientIP(r)
 	if a.shareBoxGuard != nil && !a.shareBoxGuard.allow(ip) {
 		writeErr(w, http.StatusTooManyRequests, "分享链接生成过于频繁，请稍后再试")
 		return
 	}
-	if a.shareBoxDaily != nil && !a.shareBoxDaily.allowed(ip, time.Now()) {
-		writeErr(w, http.StatusTooManyRequests, "今天生成分享链接已达上限（每天 20 次），明天再试")
-		return
+	if a.shareBoxDaily != nil {
+		if limit := a.loadShareDailyLimit(); !a.shareBoxDaily.allowed(ip, time.Now(), limit) {
+			writeErr(w, http.StatusTooManyRequests,
+				fmt.Sprintf("今天生成分享链接已达上限（每天 %d 次），明天再试", limit))
+			return
+		}
 	}
 	var req shareBoxCreateRequest
 	if err := decodeJSON(r, &req, 64<<10); err != nil {

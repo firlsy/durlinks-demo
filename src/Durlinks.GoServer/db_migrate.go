@@ -7,6 +7,7 @@ package main
 import (
 	"database/sql"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -486,6 +487,19 @@ func (d *DB) migrate() error {
 		if !d.columnExists("SiteSettings", col) {
 			d.execIgnore(`ALTER TABLE "SiteSettings" ADD COLUMN "` + col + `" INTEGER NOT NULL DEFAULT 0`)
 		}
+	}
+	// ShareDailyLimit: per-IP daily cap on minting 收纳箱 share links,
+	// super-admin configurable (0 = unlimited). Column default is the
+	// product default so existing rows/installs land on it.
+	if !d.columnExists("SiteSettings", "ShareDailyLimit") {
+		d.execIgnore(`ALTER TABLE "SiteSettings" ADD COLUMN "ShareDailyLimit" INTEGER NOT NULL DEFAULT ` +
+			strconv.Itoa(shareBoxDailyDefault))
+	}
+	// ShareBoxEnabled: 收纳箱 master switch (super-admin configurable,
+	// default on). Off hides the front box UI and refuses minting;
+	// already-minted share links keep working until expiry.
+	if !d.columnExists("SiteSettings", "ShareBoxEnabled") {
+		d.execIgnore(`ALTER TABLE "SiteSettings" ADD COLUMN "ShareBoxEnabled" INTEGER NOT NULL DEFAULT 1`)
 	}
 
 	// ShareBoxes: 收纳箱分享短码 (public share box). New table only,

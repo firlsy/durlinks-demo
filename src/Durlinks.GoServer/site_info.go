@@ -115,35 +115,71 @@ func normalizeSiteInfo(s *siteInfo) string {
 
 // handleGetSiteInfo GET /api/admin/site-info — any admin may read (the
 // values are shown publicly on the front page anyway).
-func (a *App) handleGetSiteInfo(w http.ResponseWriter, r *http.Request) {
+func (a *App) siteInfoResponse() map[string]any {
 	info := a.loadSiteInfo()
 	icons := a.brandIconState()
-	writeOK(w, map[string]any{
+	return map[string]any{
 		"name": info.Name, "shortName": info.ShortName, "subtitle": info.Subtitle,
 		"contact": info.Contact, "icp": info.Icp, "copyright": info.Copyright,
 		"logoUrl": icons["logoUrl"], "faviconUrl": icons["faviconUrl"],
-	})
+		"shareDailyLimit": a.loadShareDailyLimit(),
+		"shareBoxEnabled": a.loadShareBoxEnabled(),
+	}
+}
+
+func (a *App) handleGetSiteInfo(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, a.siteInfoResponse())
 }
 
 // handleSaveSiteInfo PUT /api/admin/site-info — SITE branding,
 // super-admin only (route gate).
 func (a *App) handleSaveSiteInfo(w http.ResponseWriter, r *http.Request) {
-	var req siteInfo
+	// ShareDailyLimit is a pointer: omitted (older client) keeps the
+	// current value instead of silently resetting it to unlimited.
+	var req struct {
+		siteInfo
+		ShareDailyLimit *int  `json:"shareDailyLimit"`
+		ShareBoxEnabled *bool `json:"shareBoxEnabled"`
+	}
 	if err := decodeJSON(r, &req, 1<<20); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if msg := normalizeSiteInfo(&req); msg != "" {
+	if msg := normalizeSiteInfo(&req.siteInfo); msg != "" {
 		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
-	if err := a.saveSiteInfo(req); err != nil {
+	if req.ShareDailyLimit != nil &&
+		(*req.ShareDailyLimit < 0 || *req.ShareDailyLimit > shareBoxDailyLimitMax) {
+		writeErr(w, http.StatusBadRequest,
+			"分享链接每日上限须在 0–"+strconv.Itoa(shareBoxDailyLimitMax)+" 之间（0 表示不限）")
+		return
+	}
+	if err := a.saveSiteInfo(req.siteInfo); err != nil {
 		writeInternalErr(w, err)
 		return
 	}
-	a.auditLog(r, auditSettingsUpdate, "settings", "site_info",
-		auditDetailf("站点信息变更：名称=%s", req.withDefaults().Name))
-	writeOK(w, a.loadSiteInfo())
+	detail := "站点信息变更：名称=" + req.withDefaults().Name
+	if req.ShareBoxEnabled != nil {
+		if err := a.saveShareBoxEnabled(*req.ShareBoxEnabled); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		if *req.ShareBoxEnabled {
+			detail += " 收纳箱=开启"
+		} else {
+			detail += " 收纳箱=关闭"
+		}
+	}
+	if req.ShareDailyLimit != nil {
+		if err := a.saveShareDailyLimit(*req.ShareDailyLimit); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		detail += " 分享每日上限=" + strconv.Itoa(*req.ShareDailyLimit)
+	}
+	a.auditLog(r, auditSettingsUpdate, "settings", "site_info", auditDetailf("%s", detail))
+	writeOK(w, a.siteInfoResponse())
 }
 
 // stampSiteName swaps the built-in brand name in a static template

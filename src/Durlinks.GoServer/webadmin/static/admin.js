@@ -7576,10 +7576,12 @@
   };
   window.restoreSettingsDefaults = function () {
     if (settingsTab === 'site') {
-      ask('恢复默认', '只恢复「站点信息」标签：清空名称/简称/副标题/联系方式/备案号/版权（回到内置 DurLinks-demo 品牌）。表单填好后还需点「保存设置」才生效。继续？', 'confirm', '', function () {
+      ask('恢复默认', '只恢复「站点信息」标签：清空名称/简称/副标题/联系方式/备案号/版权（回到内置 DurLinks-demo 品牌），收纳箱恢复开启、分享链接每日上限回到 10。表单填好后还需点「保存设置」才生效。继续？', 'confirm', '', function () {
         ['siteName', 'siteShortName', 'siteSubtitle', 'siteContact', 'siteIcp', 'siteCopyright'].forEach(function (id) {
           var e = settingsEl(id); if (e) e.value = '';
         });
+        var sdl = settingsEl('siteShareDailyLimit'); if (sdl) sdl.value = '10';
+        var sbe = settingsEl('siteShareBoxEnabled'); if (sbe) sbe.checked = true;
         updateSitePreview(); markSettingsDirty();
       });
     } else if (settingsTab === 'theme') {
@@ -7616,6 +7618,10 @@
       settingsEl('siteContact').value = d.contact || '';
       settingsEl('siteIcp').value = d.icp || '';
       settingsEl('siteCopyright').value = d.copyright || '';
+      var sdl = settingsEl('siteShareDailyLimit');
+      if (sdl) sdl.value = (d.shareDailyLimit == null ? 10 : d.shareDailyLimit);
+      var sbe = settingsEl('siteShareBoxEnabled');
+      if (sbe) sbe.checked = d.shareBoxEnabled !== false;
       applyBrandIconState(d);
       updateSitePreview();
     }).catch(function () {});
@@ -7668,6 +7674,14 @@
       icp: settingsEl('siteIcp').value.trim(),
       copyright: settingsEl('siteCopyright').value.trim()
     };
+    var sbeEl = settingsEl('siteShareBoxEnabled');
+    if (sbeEl) payload.shareBoxEnabled = !!sbeEl.checked;
+    var sdlEl = settingsEl('siteShareDailyLimit');
+    if (sdlEl) {
+      var sdl = parseInt(sdlEl.value, 10);
+      if (isNaN(sdl) || sdl < 0 || sdl > 1000) { flash('分享链接每日上限须在 0–1000 之间（0 表示不限）', true); return; }
+      payload.shareDailyLimit = sdl;
+    }
     api('/api/admin/site-info', 'PUT', payload).then(function (r) {
       if (r.ok) { flash('站点信息已保存，前台与管理端刷新后生效'); clearSettingsDirty(); }
       else flash(r.data.message || '站点信息保存失败', true);

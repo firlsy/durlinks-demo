@@ -170,6 +170,12 @@ type webData struct {
 	// Site is the configured site information (name/subtitle/contact/
 	// ICP/copyright) with built-in defaults filled in.
 	Site siteInfo
+	// ShareDailyLimit is the per-IP daily cap on minting 收纳箱 share
+	// links (0 = unlimited), shown in the box dialog subtitle.
+	ShareDailyLimit int
+	// ShareBoxEnabled is the 收纳箱 master switch; off hides the card
+	// buttons, floating box and dialog entirely.
+	ShareBoxEnabled bool
 
 	base url.Values
 }
@@ -363,13 +369,15 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 		PrevPage: page - 1, NextPage: page + 1,
 		PageSize: size, PageSizes: webPageSizes,
 		Filters: filters, Libraries: libs, Cats: cats,
-		AssetCSS: webAssetVersion(),
-		Theme:    a.loadThemes().PublicTheme,
-		Site:     a.loadSiteInfo().withDefaults(),
-		Featured: lq.StarredOnly,
-		Hot:      lq.HotOnly || lq.HotWeek,
-		HotMode:  hotModeOf(lq),
-		base:     qs,
+		AssetCSS:        webAssetVersion(),
+		Theme:           a.loadThemes().PublicTheme,
+		Site:            a.loadSiteInfo().withDefaults(),
+		ShareDailyLimit: a.loadShareDailyLimit(),
+		ShareBoxEnabled: a.loadShareBoxEnabled(),
+		Featured:        lq.StarredOnly,
+		Hot:             lq.HotOnly || lq.HotWeek,
+		HotMode:         hotModeOf(lq),
+		base:            qs,
 	}
 	if len(libs) > 0 {
 		data.DefaultLibrary = libs[0].ID
