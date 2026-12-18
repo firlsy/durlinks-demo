@@ -38,6 +38,9 @@ services:
       DURLINKS_HOST: "0.0.0.0"
       DURLINKS_JWT_SECRET: "${JWT_SECRET:?set JWT_SECRET in .env}"
       # Listens on 127.0.0.1 only; a reverse proxy is mandatory in front: trust X-Forwarded-Proto and mark the login cookie Secure
+      # Optional: preset the initial admin password (first boot only). Without it a
+      # random one is written to ./data/admin-initial-password.txt on the host.
+      DURLINKS_ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
       DURLINKS_BEHIND_PROXY: "true"
       DURLINKS_COOKIE_SECURE: "true"
       TZ: Asia/Shanghai

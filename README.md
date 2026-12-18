@@ -1,8 +1,8 @@
-# Durlinks · Link Repository
+# DurLinks-demo · Link Repository
 
 [README_zh.md](README_zh.md)
 
-Durlinks collects links scattered across browser bookmarks, chat history, and Excel files into one self-hosted repository. The public site is read-only and needs no login; the admin console centralizes curation. Data stays in your own database. A single Go binary serves both the public port (`8789`) and the admin port (`8788`), backed by SQLite or PostgreSQL.
+DurLinks-demo collects links scattered across browser bookmarks, chat history, and Excel files into one self-hosted repository. The public site is read-only and needs no login; the admin console centralizes curation. Data stays in your own database. A single Go binary serves both the public port (`8789`) and the admin port (`8788`), backed by SQLite or PostgreSQL.
 
 - Public: keyword, group, platform, tag, and source filters; card layout; mobile-friendly
 - Admin: link CRUD, publishing libraries, category dictionaries, Excel / browser-bookmark / OPML import, OPML export (title/link/group only — use the data package for a full backup), AI enrichment, users, and MFA
@@ -13,10 +13,20 @@ Durlinks collects links scattered across browser bookmarks, chat history, and Ex
 - One-click collect (bookmarklet): drag "⭐ 收藏到 DurLinks" from the task center to the bookmarks bar; clicking it on any page opens a collect popup (prefilled title/URL, library picker, duplicate warning) that creates a recognition task — AI fills the fields and you confirm the import in the task center. Logged-out visits detour through login (incl. MFA) and return to the collect page
 - Suspected-duplicate hints: imports (Excel/bookmarks/OPML/AI intake/recognition tasks/data package), link creation and submissions flag URL variants (http/https, www., trailing slash, utm/fbclid/gclid tracking params, default ports, fragment) of existing links as suspected duplicates in the report — hint only, never auto-skipped or blocked; exact duplicates keep the old skip/409 behavior
 - History & audit: per-link validity-check history kept for 90 days (editor section + check-list rows), an admin audit log covering admin write operations (plus login success/failure), visible to super admins only and kept for 180 days, filterable by actor / action / date range, and a hot list ranked by all-time clicks (`?hot=1`) or this week's (`?hot=week`, last 7 days; the admin list shows each link's 7-day clicks next to its total)
+- Themes & site branding: four themes (brand cream / classic blue-white / dark / mint fresh) — super admins set the site-wide theme and their own, ordinary admins only their own, personal wins over site-wide and empty personal follows the site; visitors only ever see the site theme. System settings are tabbed now, holding site info (name / short name / subtitle / contact / ICP filing / copyright, super-admin writable, built-in defaults until set) and personal settings as a sub-tab. Logo / favicon upload replaces the brand icon site-wide (public / admin / login / MFA) with one-click restore of the built-in icon; data export (Excel / OPML / whole-site package) is super-admin only — ordinary admins have no export entry
+- Content-change monitoring: server checks also record the page title and landing domain; a drastically changed title, a jump to a new domain, or a parked page flags the link "content changed" (reason + time) in the admin console only — never on the public site. After verifying, an admin confirms "no problem" to re-baseline; auto-clearing needs positive recovery evidence (title similar to baseline again / domain back / parked markers gone), so one round that fails to read a title never clears the flag
+- Undo: batch/single delete, hide, move, star, copy and group-rename offer a 30-second undo bar. Undo restores field-by-field (only what the operation changed); rows someone else edited meanwhile are skipped and counted, concurrent edits are never overwritten, and an approved submission can never be pushed back to pending
+- Import dry-run: Excel / bookmarks / OPML / whole-site package / recognition-task imports can be previewed first — added / duplicate-skipped / failed report ("of which N can replace auto-hidden links" is a sub-item of skipped, confirmed separately after import). Dry-run writes nothing and no audit entry, and shares the exact classification pipeline with the real import
+- Submission AI adoption: recognition results are adopted field-by-field with checkboxes (select all / none, long-field folding, overwrite / append modes); recognition can fill version / remarks / extraction code / expiry / sub-links (left empty unless the page states them — never invented); the recognition preview persists server-side across dialog closes; manual edits win over AI adoption. The LLM settings page has a one-click test that sends a real request to each provider's currently selected model
+- Public collect box: visitors collect links into a browser-local box (localStorage, 200 max), export as text / browser-bookmark file, or mint a server short-code share page (stores link ids only and re-checks public visibility on every view, so links hidden or deleted after sharing disappear). Share minting is rate-limited per IP per day (default 10, super-admin adjustable, 0 = unlimited), the box has a master switch, and share-link lifetime is configurable (default 90 days)
+- Public-site controls: super admins toggle submissions, the announcement bar, featured / hot tabs and RSS, and set page size, default sort and maintenance mode (maintenance returns the maintenance notice for public pages and APIs alike, click beacons stop counting, the admin console is unaffected). Hand-crafted parameters (`?sort=hot`, `/rss.xml?hot=1`) do not bypass a disabled switch
+- Audit & featured management: the audit log has its own page (super admins only), filterable by actor / action / date with CSV export (the export file never contains the export action itself); a featured-management dialog centralizes starring / unstarring / ordering. Admin dialogs follow one rule: ESC or the close button closes them, clicking the backdrop does not — no losing a form to a stray click
 - Deployment: no runtime dependency; build one binary and run it on Linux or Windows
 - Default admin account: `admin`; the initial password is generated on first start and written to `data/admin-initial-password.txt`
 
 > Version v1.9.1 · Both ports are rendered directly by the Go server (`Web.Mode=go`, `Web.AdminMode=go`); no separate static site is required.
+>
+> Since v1.9.1 (unreleased, version still 1.9.1): four themes (site-wide / personal, personal wins), tabbed system settings with site info, Logo / favicon upload, data export restricted to super admins, content-change monitoring (title overhaul / new domain / parked page), 30-second undo for batch and single operations, import dry-run, field-by-field AI adoption for submissions (overwrite / append) with persisted recognition previews, LLM one-click test, public collect box with short-code share pages, public-site controls (submissions / announcement / featured & hot tabs / RSS switches, page size, default sort, maintenance mode), audit-log page with CSV export, featured-management dialog, and the ESC-to-close dialog rule. See the feature list above.
 >
 > New in v1.9.0: a large consolidation release — featured channel and hot list with click statistics, whole-site show/hide for publishing libraries with full isolation, check-task target snapshots with duplicate-submission dedupe, grey-link bulk recheck, empty-category detection and cleanup for groups/tags/platforms/link types, submission-review editing, two-step MFA login, a new link-folder brand icon across public/admin/login/MFA, and admin list scroll preservation. Category usage counting now follows one rule (all undeleted links, including site-hidden libraries and pending submissions) shared by empty detection, deletion rechecks and case-duplicate merging.
 >
@@ -84,7 +94,7 @@ cd run
 Windows release package: unzip and double-click `start.bat`. The service starts in about one second and detaches from the console; closing the window does not stop it. Use `stop.bat` to stop it, or `start.bat fg` for foreground debugging.
 
 - Public site: <http://localhost:8789> (no login)
-- Admin console: <http://localhost:8788> — account `admin`, password from the startup log or `data/admin-initial-password.txt`
+- Admin console: <http://localhost:8788> — account `admin`, password in `data/admin-initial-password.txt`
 - Database: `data/durlinks.db` (SQLite, created on first start)
 - The generated `appsettings.json` contains the JWT secret; treat it as a key file.
 - Set `DURLINKS_ADMIN_PASSWORD` to provide the initial password yourself; otherwise a random one is generated and written to disk.
@@ -206,15 +216,68 @@ Build `run/durlinks-server.exe`, double-click `start.bat`, then open <http://loc
 
 ### 4.3 Docker Compose
 
+The repo ships a Go Dockerfile (`deploy/Dockerfile`, multi-stage; the final image is just the binary plus CA certificates). Run both Compose stacks **from the repository root** (that is the build context); the Go server renders both ports directly, so no nginx / static-site container is needed.
+
+**SQLite single-host** (`deploy/docker-compose.yml`, service `durlinks`, includes its own build):
+
 ```bash
+# JWT secret must be at least 32 chars; placeholders are rejected at startup
 JWT_SECRET="$(openssl rand -base64 48)" \
   docker compose -f deploy/docker-compose.yml up -d --build
+```
 
-# PostgreSQL production: copy deploy/.env.example to deploy/.env and set PG_PASSWORD / JWT_SECRET
+- Ports `8789` / `8788` bind all host interfaces — **never expose the admin port 8788 to the public internet**; for public deployment use the production stack plus a reverse proxy below, or change the mapping to `127.0.0.1:8788:8788` yourself.
+- Data lives in `data/` at the repository root on the host (volume `../data:/app/data`, relative to `deploy/`); the database and the initial-password file are both there.
+- Initial `admin` password: generated randomly on first start and written to `data/admin-initial-password.txt` on the host (**never to the container log**). To preset it, add `DURLINKS_ADMIN_PASSWORD: "<strong-password>"` to the compose `environment:` (first database creation only; exporting it in your shell does not pass it into the container).
+
+**PostgreSQL production** (`deploy/docker-compose.prod.yml`, services `db` + `api`): it uses a prebuilt `durlinks-demo:latest` image and has **no build section** — build the image first, then configure `.env`, in that order:
+
+```bash
+# 1) Build the image (from the repository root)
+docker build -f deploy/Dockerfile -t durlinks-demo:latest .
+
+# 2) Configure: set PG_PASSWORD and JWT_SECRET (>=32 chars);
+#    PG_DATABASE / PG_USER / API_IMAGE are optional
+cp deploy/.env.example deploy/.env
+# edit deploy/.env
+
+# 3) Start (.env is read from deploy/)
 docker compose -f deploy/docker-compose.prod.yml up -d
 ```
 
-Run Compose from the repository root; the build context is the repository root.
+- Ports bind `127.0.0.1:8789` / `127.0.0.1:8788` only, so a **reverse proxy in front is mandatory** (nginx / Caddy / Lucky, see 4.5); the compose file already sets `DURLINKS_BEHIND_PROXY=true` and `DURLINKS_COOKIE_SECURE=true`, and the proxy must overwrite `X-Real-IP` / `X-Forwarded-For`.
+- Data: PostgreSQL lives in the named volume `pgdata`; the app `data/` is `deploy/data/` on the host (volume `./data:/app/data`, relative to `deploy/`) — not the same directory as the SQLite stack's repo-root `data/`.
+- Initial `admin` password: generated randomly on first start and written to `deploy/data/admin-initial-password.txt` on the host (**never to the container log**). To preset it, set `ADMIN_PASSWORD` in `deploy/.env` (first database creation only; changing it later does not change the existing password — use the admin console).
+
+**Upgrade** (data stays in the volumes; swapping the image loses nothing):
+
+```bash
+git pull
+# SQLite stack: rebuild and restart (keep the same JWT_SECRET)
+JWT_SECRET="<the-same-secret-as-before>" docker compose -f deploy/docker-compose.yml up -d --build
+# Production stack: rebuild the image, then up (deploy/.env untouched)
+docker build -f deploy/Dockerfile -t durlinks-demo:latest .
+docker compose -f deploy/docker-compose.prod.yml up -d
+```
+
+Keep the JWT secret identical across upgrades; changing it invalidates all login tokens (users just log in again; data is unaffected).
+
+**Backup**:
+
+```bash
+# SQLite stack: stop, copy the database file (or the whole data/), start
+docker compose -f deploy/docker-compose.yml stop
+cp data/durlinks.db /backup/durlinks-$(date +%F).db
+docker compose -f deploy/docker-compose.yml start
+
+# Production stack: pg_dump (PG_USER / PG_DATABASE per deploy/.env, default durlinks_demo)
+docker compose -f deploy/docker-compose.prod.yml exec db \
+  pg_dump -U durlinks_demo -Fc durlinks_demo > durlinks-$(date +%F).dump
+# Restore: cat durlinks-YYYY-MM-DD.dump | docker compose -f deploy/docker-compose.prod.yml exec -T db \
+#   pg_restore -U durlinks_demo -d durlinks_demo --clean
+```
+
+Environment-variable configuration works as in 4.4.
 
 ### 4.4 Environment-only start
 

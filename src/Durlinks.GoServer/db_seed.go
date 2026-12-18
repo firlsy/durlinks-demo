@@ -169,10 +169,17 @@ func (d *DB) seed(logf func(string, ...any)) error {
 // Returns the file path; on write failure (read-only dir etc.) returns empty and the
 // caller falls back to logging only.
 func (d *DB) writeInitialPassword(pwd string) string {
-	if strings.TrimSpace(d.path) == "" {
+	dir := "data"
+	if strings.TrimSpace(d.path) != "" {
+		dir = filepath.Dir(d.path)
+	}
+	// PostgreSQL mode has no database file path; fall back to ./data next to the
+	// working directory (the Docker volume mount point), otherwise the random
+	// initial password would be unrecoverable and the fresh install locked out.
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return ""
 	}
-	p := filepath.Join(filepath.Dir(d.path), "admin-initial-password.txt")
+	p := filepath.Join(dir, "admin-initial-password.txt")
 	body := "Durlinks 管理员初始口令\n用户名：admin\n口令：" + pwd +
 		"\n\n首次登录后请立即修改密码，并删除本文件。\n"
 	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)

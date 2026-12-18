@@ -1,4 +1,4 @@
-# Durlinks · 链接仓库
+# DurLinks-demo · 链接仓库
 
 [README.md](README.md)
 
@@ -13,10 +13,20 @@
 - 一键收藏（bookmarklet）：任务中心把「⭐ 收藏到 DurLinks」拖到书签栏，在任意网页点击即弹出收藏页（预填标题/链接、可选发布库、重复提示），确认后生成识别任务，AI 补全后在任务中心导入；未登录先登录（含 MFA）再自动回跳收藏页
 - 疑似重复提示：导入（Excel/书签/OPML/AI 接入/识别任务/数据包）、新建链接与投稿时，URL 变体（http/https、www.、尾斜杠、utm/fbclid/gclid 等跟踪参数、默认端口、fragment）命中已有链接只提示疑似重复（报告含已有标题与链接），不自动跳过、不拦截；精确重复照旧跳过/409
 - 历史与审计：每条链接的检测历史保留 90 天（编辑弹窗内查看、检测列表行「历史」按钮）；管理端审计日志的审计范围为管理端写操作（及登录成功/失败），仅超级管理员可见、保留 180 天，可按操作者 / 动作 / 日期范围筛选；热门榜可按累计点击（`?hot=1`）或本周点击（`?hot=week`，近 7 天）排序，管理端链接列表点击列同时显示近 7 天点击
+- 主题与站点品牌：四套主题（品牌奶油 / 经典蓝白 / 深色 / 薄荷清新）——超级管理员可改全站主题也可改自己的，普通管理员只能改自己的，个人主题优先于全站、个人为空则跟随全站，前台访客只看全站主题；系统设置改为标签页式，站点信息（名称 / 简称 / 副标题 / 联系方式 / ICP 备案号 / 版权，超级管理员可写，未设置保持内置默认）与个人设置（并入子标签）都在里面；Logo / favicon 可上传替换全站（前台 / 管理端 / 登录 / MFA 一起换），可一键恢复内置图标；数据导出（Excel / OPML / 整站数据包）仅超级管理员可用，普通管理员无导出入口
+- 链接内容变更监测：服务端检测时顺带记录页面标题与落地域名，标题大改、跳转到新域名、变成停放页时在管理端标「内容已变」（含原因与时间），前台不暴露；管理员核对后可「确认无误」把当前内容更新为新基线，标记自动清除需有恢复证据（标题回到与基线相似 / 域名回基线 / 停放标记消失），不会因一轮没读到标题就误清
+- 操作撤销：批量 / 单条删除、隐藏、移动、加星、复制、分组改名后给出 30 秒撤销条；撤销按字段级恢复（只恢复该操作改动的字段），期间被他人改动过的行跳过并计数，不会覆盖并发编辑，也不会把已审核通过的投稿打回待审核
+- 导入预演（dry-run）：Excel / 书签 / OPML / 整站数据包 / 识别任务正式导入前可先预演，出新增 / 重复跳过 / 失败报告（「其中可替换自动隐藏 N 条」是重复跳过的子项，导入后另行确认替换）；预演零写入、不写审计，数字口径与正式导入共用同一条管线
+- 投稿 AI 采用：投稿审核时 AI 识别结果按字段勾选采用（全选 / 取消、长字段折叠、覆盖 / 追加两种模式），识别可补版本 / 备注 / 提取码 / 有效期 / 附属链接（页面未明示则留空，不编造）；识别预览服务端持久化，关掉弹窗再开还在；手工编辑优先于 AI 采用。LLM 设置页有「一键检测」，逐个服务商用其当前所选模型真实发一次请求验证可用性
+- 前台收纳箱：访客可把链接收进本地收纳箱（浏览器本地存储，单箱上限 200 条），导出文本 / 浏览器书签文件，或生成服务端短码分享页（只存链接 id，查看时按公开可见性复检，分享后被隐藏 / 删除的链接自动消失）；生成分享每 IP 每日限次（默认 10 次，超级管理员可改，0 为不限），收纳箱有总开关，分享链接有效期可设（默认 90 天）
+- 前台管控：超级管理员可开关投稿入口、公告栏、精选 / 热门 Tab、RSS，并设置每页条数、默认排序与维护模式（维护期前台页面与公开接口统一返回维护提示，点击信标不计数，管理端不受影响）；开关关掉后手拼参数（如 `?sort=hot`、`/rss.xml?hot=1`）同样不生效
+- 审计与精选管理：审计日志有独立页（仅超级管理员），可按操作者 / 动作 / 日期筛选并导出 CSV（导出文件不含本次导出动作本身）；管理端有精选管理弹窗集中加星 / 取消 / 排序。管理端弹窗统一规则：ESC 或关闭按钮关闭，点击空白处不关闭，防误触丢表单
 - 部署：**无运行时依赖**，编译出一个二进制丢到 Linux / Windows 机器上就能跑
-- 默认管理员：**`admin`**；初始口令首次启动时随机生成，见启动日志或 `data/admin-initial-password.txt`
+- 默认管理员：**`admin`**；初始口令首次启动时随机生成，写在 `data/admin-initial-password.txt`（不进日志）
 
 > 版本 v1.9.1 · 用户端与管理端均由 Go 服务端直接渲染（`Web.Mode=go`、`Web.AdminMode=go`），不依赖静态站产物。
+>
+> v1.9.1 之后更新（未发版，版本号仍为 1.9.1）：四套主题（全站 / 个人两级、个人优先）、系统设置标签页改版与站点信息、Logo / favicon 上传全站替换、数据导出收紧为仅超级管理员、链接内容变更监测（标题大改 / 跳新域名 / 停放页标记）、批量与单条操作 30 秒撤销、导入预演 dry-run、投稿 AI 按字段勾选采用（覆盖 / 追加）与识别预览持久化、LLM 一键检测、前台收纳箱与短码分享页、前台管控（投稿 / 公告 / 精选热门 Tab / RSS 开关、每页条数、默认排序、维护模式）、审计日志独立页与 CSV 导出、管理精选弹窗、弹窗 ESC 关闭规则。细节见上方功能清单。
 >
 > v1.9.0 更新：大版本整合——精选频道与点击统计热门榜、发布库全站显示/隐藏（全面隔离）、检测任务目标快照与重复提交去重、灰链批量重检、分组/标签/平台/链接形式空项检测与清理、投稿审核编辑、MFA 两步登录、全站新品牌图标（前台/管理端/登录/MFA）、管理端长列表滚动保持。分类引用计数统一为一条规则（全部未删除链接，含全站隐藏库与待审核投稿），空检测、删除复检与大小写合并共用。
 >
@@ -84,7 +94,7 @@ cd run
 Windows 发布包更省事：解压后**双击 `start.bat`**，服务启动约 1 秒后转入后台，**关闭窗口不影响运行**；停止服务双击 `stop.bat`。要盯着日志调试就用 `start.bat fg`（前台模式，关窗口即停）。
 
 - 用户端：<http://localhost:8789>（免登录）
-- 管理端：<http://localhost:8788> → 账号 `admin`，密码见首次启动日志（或 `data/admin-initial-password.txt`）
+- 管理端：<http://localhost:8788> → 账号 `admin`，密码见 `data/admin-initial-password.txt`
 - 数据库：`data/durlinks.db`（SQLite，首次启动自动建库并写入默认管理员）
 - 首次启动会打印「已生成随机 JWT 密钥并写入 …」，生成的 `appsettings.json` 相当于密钥文件，别外传
 - 想自定初始口令就设 `DURLINKS_ADMIN_PASSWORD`；不设则随机生成并落盘
@@ -207,25 +217,69 @@ deploy\windows\stop.bat              :: 停止
 工作方式：构建 `run/durlinks-server.exe` → 双击 `start.bat` → 访问 <http://localhost:8788>。
 脚本会检查 8788/8789 是否已被本项目占用；被别的程序占用会拒绝启动，`-force` 只结束本项目的进程。
 
-### 4.3 Docker Compose（PostgreSQL）
+### 4.3 Docker Compose
 
-仓库自带 Go 版 Dockerfile（`deploy/Dockerfile`，多阶段构建，最终镜像只有单个二进制 + CA 证书），开箱即用：
+仓库自带 Go 版 Dockerfile（`deploy/Dockerfile`，多阶段构建，最终镜像只有单个二进制 + CA 证书）。两套 Compose 都**在仓库根目录执行**（构建上下文是仓库根）；Go 服务端直接渲染两个端口，不需要 nginx / 静态站容器。
+
+**SQLite 单机版**（`deploy/docker-compose.yml`，服务名 `durlinks`，自带 build）：
 
 ```bash
-# SQLite 单机：JWT 密钥必须≥32 位，直接一条命令起
+# JWT 密钥必须 ≥32 位；占位符会被服务端拒绝启动
 JWT_SECRET="$(openssl rand -base64 48)" \
   docker compose -f deploy/docker-compose.yml up -d --build
-
-# PostgreSQL 生产：先 cp deploy/.env.example deploy/.env，改 PG_PASSWORD / JWT_SECRET，再起
-docker compose -f deploy/docker-compose.prod.yml up -d
-
-# 或单独构建镜像
-docker build -f deploy/Dockerfile -t durlinks-demo:latest .
 ```
 
-Compose 文件在 `deploy/` 下，**要在仓库根目录执行**（构建上下文是仓库根）。
+- 端口 `8789` / `8788` 直接绑定宿主机全部网卡——**管理端 8788 不要裸露公网**，公网部署请改走下面的生产版 + 反代，或自行把端口映射改成 `127.0.0.1:8788:8788`。
+- 数据在宿主机仓库根的 `data/`（卷 `../data:/app/data`，相对 `deploy/`），数据库与初始口令文件都在里面。
+- 初始管理员 `admin` 的口令：首次启动随机生成，写在宿主机 `data/admin-initial-password.txt`（**不进容器日志**）；想预设口令，在 compose 的 `environment:` 里加一行 `DURLINKS_ADMIN_PASSWORD: "你的强口令"`（只在首次建库时生效，宿主机 shell 里 export 不会透传进容器）。
 
-Go 服务端直接渲染两个端口，不需要 nginx / 静态站容器。环境变量方式与 4.4 相同。
+**PostgreSQL 生产版**（`deploy/docker-compose.prod.yml`，服务名 `db` + `api`）：注意它用现成镜像 `durlinks-demo:latest`、**不带 build**，必须先手动构建镜像，再配 `.env`，顺序不能反：
+
+```bash
+# 1) 先构建镜像（在仓库根目录）
+docker build -f deploy/Dockerfile -t durlinks-demo:latest .
+
+# 2) 配环境变量：改 PG_PASSWORD 与 JWT_SECRET（≥32 位），可选 PG_DATABASE / PG_USER / API_IMAGE
+cp deploy/.env.example deploy/.env
+# 编辑 deploy/.env
+
+# 3) 启动（.env 从 deploy/ 下读取）
+docker compose -f deploy/docker-compose.prod.yml up -d
+```
+
+- 端口只绑 `127.0.0.1:8789` / `127.0.0.1:8788`，**必须前置反向代理**（nginx / Caddy / Lucky，见 4.5）；compose 已预置 `DURLINKS_BEHIND_PROXY=true` 与 `DURLINKS_COOKIE_SECURE=true`，反代需覆盖 `X-Real-IP` / `X-Forwarded-For`。
+- 数据：PostgreSQL 在命名卷 `pgdata`；应用 `data/` 在宿主机 `deploy/data/`（卷 `./data:/app/data`，相对 `deploy/`），与 SQLite 版的仓库根 `data/` 不是同一个目录，别混。
+- 初始管理员 `admin` 的口令：首次启动随机生成，写在宿主机 `deploy/data/admin-initial-password.txt`（**不进容器日志**）；想预设口令就在 `deploy/.env` 里填 `ADMIN_PASSWORD`（只在首次建库时生效；建库后改它不会改已有口令，改密走管理端）。
+
+**升级**（数据都在卷里，换镜像不丢数据）：
+
+```bash
+git pull
+# SQLite 版：重新构建并起（JWT_SECRET 沿用原来的）
+JWT_SECRET="沿用原来的密钥" docker compose -f deploy/docker-compose.yml up -d --build
+# 生产版：重建镜像后 up（deploy/.env 不用动）
+docker build -f deploy/Dockerfile -t durlinks-demo:latest .
+docker compose -f deploy/docker-compose.prod.yml up -d
+```
+
+JWT 密钥升级前后必须保持一致，换了密钥所有登录令牌失效（需重新登录，数据不受影响）。
+
+**备份**：
+
+```bash
+# SQLite 版：停服后拷数据库文件（或直接拷整个 data/）
+docker compose -f deploy/docker-compose.yml stop
+cp data/durlinks.db /backup/durlinks-$(date +%F).db
+docker compose -f deploy/docker-compose.yml start
+
+# 生产版：pg_dump 导出（PG_USER / PG_DATABASE 以 deploy/.env 为准，默认 durlinks_demo）
+docker compose -f deploy/docker-compose.prod.yml exec db \
+  pg_dump -U durlinks_demo -Fc durlinks_demo > durlinks-$(date +%F).dump
+# 恢复：cat durlinks-YYYY-MM-DD.dump | docker compose -f deploy/docker-compose.prod.yml exec -T db \
+#   pg_restore -U durlinks_demo -d durlinks_demo --clean
+```
+
+环境变量方式与 4.4 相同。
 
 ### 4.4 纯环境变量启动（容器 / 无配置文件场景）
 
@@ -367,10 +421,6 @@ bash ../../deploy/go/build-local.sh   # 完整本地构建 + 部署到 run/
 ```
 
 版本记录见 `docs/VERSION.md`。提交前确认 `git status` 里没有 `secrets.env`、数据库、书签导出表、`.workbuddy/` 记忆目录。
-
-## 许可
-
-仓库暂未附带开源许可证文件；如需公开分发，请先补充 LICENSE（例如 MIT）。
 
 ## 许可证
 
