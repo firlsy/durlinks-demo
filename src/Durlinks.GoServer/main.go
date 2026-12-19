@@ -350,7 +350,9 @@ func (a *App) portGuard(next http.Handler) http.Handler {
 			// /api/links/* write slips through. 收纳箱 share minting
 			// (POST /api/share-box, exact path) is the third: it only
 			// stores ids of already-public links, rate-limited per IP.
-			if r.Method == http.MethodPost && (path == "/api/submit" || path == "/api/share-box" ||
+			// 问题反馈 (POST /api/feedback, exact path) is the fourth:
+			// switchable, per-IP hourly capped, JSON-only.
+			if r.Method == http.MethodPost && (path == "/api/submit" || path == "/api/share-box" || path == "/api/feedback" ||
 				(strings.HasPrefix(path, "/api/links/") && strings.HasSuffix(path, "/click"))) {
 				next.ServeHTTP(w, r)
 				return
@@ -522,6 +524,8 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 		mux.HandleFunc("POST /api/links/{id}/click", a.handleLinkClick)
 		// 收纳箱分享: mint a share code for publicly visible links.
 		mux.HandleFunc("POST /api/share-box", a.handleCreateShareBox)
+		// 问题反馈: visitor feedback, handled in 前端管理.
+		mux.HandleFunc("POST /api/feedback", a.handleCreateFeedback)
 		return mux
 	}
 
@@ -603,6 +607,10 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("GET /api/admin/submissions/ips", a.handleAdminIPStats)
 	mux.HandleFunc("POST /api/admin/submissions/ips", a.handleAdminSetIPRule)
 	mux.HandleFunc("DELETE /api/admin/submissions/ips/{ip}", a.handleAdminDeleteIPRule)
+	// 问题反馈 handling （前端管理 → 问题反馈）: same permission as submissions.
+	mux.HandleFunc("GET /api/admin/feedback", a.handleListFeedback)
+	mux.HandleFunc("POST /api/admin/feedback/{id}/handled", a.handleMarkFeedbackHandled)
+	mux.HandleFunc("DELETE /api/admin/feedback/{id}", a.handleDeleteFeedback)
 	// Notification channels (DingTalk / email)
 	mux.HandleFunc("GET /api/admin/notify", superAdminOnly(a.handleGetNotifyConfig))
 	mux.HandleFunc("PUT /api/admin/notify", superAdminOnly(a.handleSaveNotifyConfig))

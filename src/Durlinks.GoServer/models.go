@@ -906,6 +906,12 @@ type NotifyConfigDto struct {
 	DigestLastSentAt      string `json:"digestLastSentAt"`
 	DigestLastDeliveredAt string `json:"digestLastDeliveredAt"`
 	DigestNextRun         string `json:"digestNextRun"`
+	// Matrix is the event × channel cross switches; CheckTemplate /
+	// FeedbackTemplate are the per-event content templates (empty =
+	// built-in default). The submission template is Template above.
+	Matrix           notifyMatrix `json:"matrix"`
+	CheckTemplate    string       `json:"checkTemplate"`
+	FeedbackTemplate string       `json:"feedbackTemplate"`
 }
 
 // NotifyConfigRequest saves notification config; an empty password field means "keep unchanged".
@@ -924,4 +930,9 @@ type NotifyConfigRequest struct {
 	Template      string `json:"template"`
 	DigestEnabled bool   `json:"digestEnabled"`
 	DigestCron    string `json:"digestCron"`
+	// Matrix/templates are pointers: omitted (older client) keeps the
+	// current values instead of zeroing every cell off.
+	Matrix           *notifyMatrix `json:"matrix"`
+	CheckTemplate    *string       `json:"checkTemplate"`
+	FeedbackTemplate *string       `json:"feedbackTemplate"`
 }

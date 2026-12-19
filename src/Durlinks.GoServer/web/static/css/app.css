@@ -151,7 +151,7 @@ a { color: var(--link); }
 .search-go {
     flex: 0 0 auto;
     height: 36px;
-    padding: 0 18px;
+    padding: 0 12px;
     border: 0;
     border-radius: 8px;
     background: #333c48;
@@ -195,6 +195,38 @@ a { color: var(--link); }
 .contribute-btn:hover svg { color: var(--link); }
 
 .contribute-btn:active { background: #eef1f6; }
+
+/* Feedback: same family/size as the contribute button, one notch
+   quieter so 投稿 stays the primary action of the pair. */
+.feedback-btn {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 36px;
+    padding: 0 13px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
+    color: var(--ink-2);
+    font: 500 13.5px/1 var(--font);
+    cursor: pointer;
+    transition: border-color .15s ease, background .15s ease, color .15s ease;
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+.feedback-btn svg { color: #8a929e; transition: color .15s ease; }
+
+.feedback-btn:hover {
+    border-color: #c3cad6;
+    background: #f7f9fc;
+    color: var(--ink);
+}
+
+.feedback-btn:hover svg { color: var(--link); }
+
+.feedback-btn:active { background: #eef1f6; }
 
 .count {
     margin: 8px 0 8px;
@@ -1038,6 +1070,7 @@ body.dlg-open { overflow: hidden; }
     .filter-select { flex: 1 1 calc(50% - 4px); height: 34px; font-size: 13px; }
     .search-go { flex: 1 1 0; height: 34px; }
     .contribute-btn { flex: 0 0 auto; height: 34px; padding: 0 14px; }
+    .feedback-btn { flex: 0 0 auto; height: 34px; padding: 0 14px; }
 
     .body { flex-direction: column; align-items: stretch; padding: 0 12px; }
 
@@ -1334,6 +1367,14 @@ body {
 }
 .contribute-btn:hover { border-color: #eda97c; background: var(--brand-peach); color: var(--brand-peach-ink); }
 .contribute-btn svg { color: #d97e45; }
+.feedback-btn {
+    border-color: var(--brand-mint-line);
+    background: #f2faf6;
+    color: var(--brand-teal-dark);
+    border-radius: 11px;
+}
+.feedback-btn:hover { border-color: var(--brand-teal); background: var(--brand-mint); color: var(--brand-navy); }
+.feedback-btn svg { color: var(--brand-teal); }
 .count b { color: var(--brand-navy); }
 
 /* Library rail */

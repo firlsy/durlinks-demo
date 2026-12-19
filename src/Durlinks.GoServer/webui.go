@@ -176,6 +176,9 @@ type webData struct {
 	// ShareBoxEnabled is the 收纳箱 master switch; off hides the card
 	// buttons, floating box and dialog entirely.
 	ShareBoxEnabled bool
+	// FeedbackEnabled is the 问题反馈 master switch; off hides the
+	// feedback button and dialog entirely.
+	FeedbackEnabled bool
 	// Controls is the super-admin front-end control set （投稿/公告/
 	// Tab/RSS 开关、每页条数、默认排序、维护模式、分享有效期）.
 	Controls frontControls
@@ -424,6 +427,7 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 		Site:            a.loadSiteInfo().withDefaults(),
 		ShareDailyLimit: a.loadShareDailyLimit(),
 		ShareBoxEnabled: a.loadShareBoxEnabled(),
+		FeedbackEnabled: a.loadFeedbackEnabled(),
 		Featured:        lq.StarredOnly,
 		Hot:             lq.HotOnly || lq.HotWeek,
 		HotMode:         hotModeOf(lq),

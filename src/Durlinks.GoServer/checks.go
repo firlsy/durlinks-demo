@@ -1376,22 +1376,34 @@ func (a *App) notifyCheckFailures(scope, summary string, total int, failedIDs []
 			Scan(&s.title, &s.url, &s.status, &s.reason)
 		samples = append(samples, s)
 	}
+	var itemLines []string
+	for _, s := range samples {
+		line := "- " + s.title + " " + s.url + " → " + checkStatusLabel(s.status)
+		if s.reason != "" {
+			line += "（" + s.reason + "）"
+		}
+		itemLines = append(itemLines, line)
+	}
+	now := time.Now()
 	var b strings.Builder
 	b.WriteString("【链接检测】" + summary + "\n")
 	b.WriteString("检测范围：" + checkScopeLabel(scope) + "，共 " + itoa(total) + " 条\n")
-	if len(samples) > 0 {
-		b.WriteString("异常示例：\n")
-		for _, s := range samples {
-			line := "- " + s.title + " " + s.url + " → " + checkStatusLabel(s.status)
-			if s.reason != "" {
-				line += "（" + s.reason + "）"
-			}
-			b.WriteString(line + "\n")
-		}
+	if len(itemLines) > 0 {
+		b.WriteString("异常示例：\n" + strings.Join(itemLines, "\n") + "\n")
 	}
-	b.WriteString("时间：" + time.Now().Format("2006-01-02 15:04:05") + "\n")
+	b.WriteString("时间：" + notifyTimeVar(now) + "\n")
 	b.WriteString("进入管理端「任务中心 → 链接检测」可查看详情或交给 AI 分析。")
-	errs := a.dispatchNotify(b.String())
+	text := a.eventTemplateText(notifyEventCheck, map[string]string{
+		"summary": summary, "scope": checkScopeLabel(scope),
+		"total": itoa(total), "count": itoa(len(failedIDs)),
+		"items": strings.Join(itemLines, "\n"), "time": notifyTimeVar(now),
+	}, b.String())
+	cfg, err := a.loadNotifyConfig()
+	if err != nil {
+		a.logf("检测异常通知配置读取失败：%v", err)
+		return
+	}
+	errs := a.dispatchEventNotify(cfg, notifyEventCheck, text)
 	if len(errs) > 0 {
 		a.logf("检测异常通知发送失败：%s", strings.Join(errs, "；"))
 	}

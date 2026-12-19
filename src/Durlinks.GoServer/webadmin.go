@@ -93,7 +93,7 @@ var navTitles = map[string]string{
 	"publish":     "发布管理",
 	"featured":    "精选频道",
 	"tasks":       "任务中心",
-	"submissions": "投稿管理",
+	"submissions": "前端管理",
 	"categories":  "分组管理",
 	"users":       "用户管理",
 	"llm":         "LLM 设置",
@@ -235,10 +235,17 @@ type adminData struct {
 	Site siteInfo
 	// SettingsTab is the active 系统设置 tab (site/theme/notify/data/profile).
 	SettingsTab string
-	FoldNext    string
-	PageNums    []int
-	Users       []UserDto
-	MyMfa       bool
+	// FrontTab is the active 前端管理 sub-tab (submissions/feedback);
+	// view stays "submissions" so old bookmarks keep working.
+	FrontTab string
+	// FeedbackUnread drives the 前端管理 sidebar badge (combined with
+	// PendingCount) and the 问题反馈 sub-tab badge.
+	FeedbackUnread  int
+	FrontBadgeTotal int
+	FoldNext        string
+	PageNums        []int
+	Users           []UserDto
+	MyMfa           bool
 	// MyCreatedAt is the current account's creation date (yyyy-MM-dd), shown
 	// on the system-settings page next to the username/role.
 	MyCreatedAt  string
@@ -492,6 +499,10 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		data.FeaturedCount = n
 	}
 
+	// 问题反馈 unread count for the 前端管理 badges.
+	data.FeedbackUnread = a.feedbackUnreadCount()
+	data.FrontBadgeTotal = data.PendingCount + data.FeedbackUnread
+
 	// The shared link edit dialog (新建/编辑/编辑投稿链接, draft rows) is
 	// rendered on every view and its group/platform/tag/type pickers read
 	// the Cats datalists. Load them once for all views: per-view loading
@@ -538,6 +549,12 @@ func (a *App) handleConsole(w http.ResponseWriter, r *http.Request) {
 		}
 
 	case "submissions":
+		// 前端管理 sub-tabs: 投稿管理 (default, old links) / 问题反馈.
+		if qs.Get("ftab") == "feedback" {
+			data.FrontTab = "feedback"
+		} else {
+			data.FrontTab = "submissions"
+		}
 		data.SubState = submissionStateParam(qs.Get("state"))
 		data.SubPage = page
 		data.SubSize = size

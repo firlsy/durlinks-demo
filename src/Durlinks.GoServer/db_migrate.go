@@ -539,6 +539,56 @@ func (d *DB) migrate() error {
 	d.execIgnore(`CREATE UNIQUE INDEX IF NOT EXISTS "UX_ShareBoxes_Code" ON "ShareBoxes" ("Code")`)
 	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_ShareBoxes_ExpiresAt" ON "ShareBoxes" ("ExpiresAt")`)
 
+	// FeedbackEnabled / FeedbackHourlyLimit: 问题反馈 master switch
+	// (default on) and per-IP hourly cap (0 = unlimited), super-admin
+	// configurable next to the 收纳箱 switch/cap. Column defaults are
+	// the product defaults so existing rows land on them.
+	if !d.columnExists("SiteSettings", "FeedbackEnabled") {
+		d.execIgnore(`ALTER TABLE "SiteSettings" ADD COLUMN "FeedbackEnabled" INTEGER NOT NULL DEFAULT 1`)
+	}
+	if !d.columnExists("SiteSettings", "FeedbackHourlyLimit") {
+		d.execIgnore(`ALTER TABLE "SiteSettings" ADD COLUMN "FeedbackHourlyLimit" INTEGER NOT NULL DEFAULT ` +
+			strconv.Itoa(feedbackHourlyDefault))
+	}
+
+	// Feedbacks: visitor 问题反馈 rows, handled in 前端管理. New table
+	// only, created here in migrate() with its indexes — never in
+	// schemaStatements. Status 0 = unread, 1 = handled; timestamps
+	// are isoTime TEXT like ShareBoxes.
+	d.execIgnore(`CREATE TABLE IF NOT EXISTS "Feedbacks" (
+		"Id" ` + idPK("PK_Feedbacks") + `,
+		"Type" TEXT NOT NULL,
+		"Content" TEXT NOT NULL,
+		"Contact" TEXT NOT NULL DEFAULT '',
+		"IP" TEXT NOT NULL DEFAULT '',
+		"Status" INTEGER NOT NULL DEFAULT 0,
+		"CreatedAt" TEXT NOT NULL,
+		"HandledAt" TEXT NULL,
+		"HandledBy" TEXT NULL
+	)`)
+	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_Feedbacks_Status" ON "Feedbacks" ("Status", "Id")`)
+	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_Feedbacks_IP_CreatedAt" ON "Feedbacks" ("IP", "CreatedAt")`)
+
+	// Notification matrix （事件 × 渠道） + per-event templates for
+	// 链接监测/问题反馈 (the submission template stays in
+	// NotifyConfigs.Template). Cell defaults are 1 = the pre-matrix
+	// behaviour (every event to every enabled channel); empty
+	// template = built-in default text.
+	for _, col := range []string{
+		"NotifySubmissionDing", "NotifySubmissionMail",
+		"NotifyCheckDing", "NotifyCheckMail",
+		"NotifyFeedbackDing", "NotifyFeedbackMail",
+	} {
+		if !d.columnExists("SiteSettings", col) {
+			d.execIgnore(`ALTER TABLE "SiteSettings" ADD COLUMN "` + col + `" INTEGER NOT NULL DEFAULT 1`)
+		}
+	}
+	for _, col := range []string{"NotifyTemplateCheck", "NotifyTemplateFeedback"} {
+		if !d.columnExists("SiteSettings", col) {
+			d.execIgnore(`ALTER TABLE "SiteSettings" ADD COLUMN "` + col + `" TEXT NOT NULL DEFAULT ''`)
+		}
+	}
+
 	// A recognition task runs in a goroutine: a task still marked running after a
 	// restart has no worker behind it, so it must not sit in "识别中" forever.
 	d.execIgnore(`UPDATE "ImportTasks" SET "Status" = 'failed', "Message" = '服务重启，识别已中止，可点「重新识别」' WHERE "Status" = 'running'`)

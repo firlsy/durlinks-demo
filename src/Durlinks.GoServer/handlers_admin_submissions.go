@@ -943,7 +943,7 @@ func maskWebhookURL(raw string) string {
 	return head + strings.Join(parts, "&") + frag
 }
 
-func notifyToDto(cfg *NotifyConfig) NotifyConfigDto {
+func (a *App) notifyToDto(cfg *NotifyConfig) NotifyConfigDto {
 	// D1: the notify mask is the shared full mask (maskSecret); there is no
 	// separate per-field masking rule anymore.
 	dto := NotifyConfigDto{
@@ -971,6 +971,10 @@ func notifyToDto(cfg *NotifyConfig) NotifyConfigDto {
 			}
 		}
 	}
+	matrix, tpl := a.loadNotifyMatrix()
+	dto.Matrix = matrix
+	dto.CheckTemplate = tpl.Check
+	dto.FeedbackTemplate = tpl.Feedback
 	return dto
 }
 
@@ -981,7 +985,7 @@ func (a *App) handleGetNotifyConfig(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	}
-	writeOK(w, notifyToDto(cfg))
+	writeOK(w, a.notifyToDto(cfg))
 }
 
 // handleSaveNotifyConfig PUT /api/admin/notify
@@ -1087,7 +1091,28 @@ func (a *App) handleSaveNotifyConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "SMTP 端口需在 1–65535 之间")
 		return
 	}
+	// Matrix/templates: pointers, omitted keeps current values.
+	oldMatrix, oldTpl := a.loadNotifyMatrix()
+	matrix, tpl := oldMatrix, oldTpl
+	if req.Matrix != nil {
+		matrix = *req.Matrix
+	}
+	if req.CheckTemplate != nil {
+		tpl.Check = strings.TrimSpace(*req.CheckTemplate)
+	}
+	if req.FeedbackTemplate != nil {
+		tpl.Feedback = strings.TrimSpace(*req.FeedbackTemplate)
+	}
+	if !validNotifyTemplate(tpl.Check) || !validNotifyTemplate(tpl.Feedback) ||
+		!validNotifyTemplate(cfg.Template) {
+		writeErr(w, http.StatusBadRequest, "通知模板太长（最多 "+itoa(notifyTemplateMax)+" 字）")
+		return
+	}
 	if err := a.saveNotifyConfig(cfg); err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	if err := a.saveNotifyMatrix(matrix, tpl); err != nil {
 		writeInternalErr(w, err)
 		return
 	}
@@ -1141,10 +1166,16 @@ func (a *App) handleSaveNotifyConfig(w http.ResponseWriter, r *http.Request) {
 	if cronChanged {
 		notifyChanged = append(notifyChanged, "周报计划已变更")
 	}
+	if matrix != oldMatrix {
+		notifyChanged = append(notifyChanged, "通知矩阵已变更")
+	}
+	if tpl != oldTpl {
+		notifyChanged = append(notifyChanged, "事件模板已变更")
+	}
 	a.auditLog(r, auditSettingsUpdate, "settings", "notify",
 		auditDetailf("通知设置变更：钉钉=%v 邮件=%v 周报=%v；%s", cfg.DingEnabled, cfg.MailEnabled, cfg.DigestEnabled,
 			auditChangedDetail(notifyChanged)))
-	writeOK(w, notifyToDto(cfg))
+	writeOK(w, a.notifyToDto(cfg))
 }
 
 // handleTestNotify POST /api/admin/notify/test —— Send a test notification using the currently saved config.

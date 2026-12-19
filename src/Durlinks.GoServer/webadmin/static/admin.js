@@ -7811,6 +7811,141 @@
     else initSubmissions();
   }
 
+  // ---------- 前端管理：问题反馈子标签 ----------
+  var fbStatus = 'all';
+  var fbPage = 1;
+  var fbLoaded = false;
+
+  function fbSyncBadges(unread) {
+    var sub = document.getElementById('frontSubBadge');
+    var pending = sub ? (parseInt(sub.textContent, 10) || 0) : 0;
+    var fbBadge = document.getElementById('frontFbBadge');
+    if (fbBadge) {
+      fbBadge.textContent = unread;
+      fbBadge.style.display = unread > 0 ? '' : 'none';
+    }
+    var cnt = document.getElementById('fbUnreadCount');
+    if (cnt) cnt.textContent = unread;
+    var nav = document.getElementById('frontNavCount');
+    if (nav) {
+      nav.textContent = pending + unread;
+      nav.title = pending + ' 条待审核投稿 · ' + unread + ' 条未读反馈';
+      nav.style.display = (pending + unread) > 0 ? '' : 'none';
+    }
+  }
+
+  function fbTime(s) {
+    if (!s) return '';
+    // Stored as UTC ISO; show local time.
+    var d = new Date(s);
+    if (isNaN(d.getTime())) return s;
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+      ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
+  function loadFeedback() {
+    var list = document.getElementById('fbList');
+    if (!list) return;
+    api('/api/admin/feedback?status=' + fbStatus + '&page=' + fbPage + '&pageSize=20', 'GET').then(function (r) {
+      if (!r.ok) { flash((r.data && r.data.message) || '问题反馈加载失败', true); return; }
+      var d = r.data || {};
+      fbLoaded = true;
+      fbSyncBadges(d.unread || 0);
+      var totalLine = document.getElementById('fbTotalLine');
+      if (totalLine) totalLine.textContent = '共 ' + (d.total || 0) + ' 条';
+      var items = d.items || [];
+      if (!items.length) {
+        list.innerHTML = '<div class="sub-empty">暂无问题反馈</div>';
+      } else {
+        list.innerHTML = items.map(function (it) {
+          var unread = it.status === 0;
+          var meta = '<span class="fb-type">' + esc(it.typeLabel || it.type) + '</span>' +
+            '<span class="fb-state">' + (unread ? '未读' : '已处理') + '</span>' +
+            '<span>' + esc(fbTime(it.createdAt)) + '</span>' +
+            (it.ip ? '<span>IP ' + esc(it.ip) + '</span>' : '') +
+            (!unread && it.handledBy ? '<span>' + esc(it.handledBy) + ' 处理于 ' + esc(fbTime(it.handledAt)) + '</span>' : '');
+          return '<div class="fb-item' + (unread ? ' unread' : '') + '" data-fb-id="' + it.id + '">' +
+            '<div class="fb-meta">' + meta + '</div>' +
+            '<p class="fb-content">' + esc(it.content) + '</p>' +
+            (it.contact ? '<div class="fb-contact">联系方式：' + esc(it.contact) + '</div>' : '') +
+            '<div class="fb-actions">' +
+            (unread ? '<button type="button" class="primary" onclick="markFeedbackHandled(' + it.id + ')">标记已处理</button>' : '') +
+            '<button type="button" onclick="deleteFeedback(' + it.id + ')">删除</button>' +
+            '</div></div>';
+        }).join('');
+      }
+      var pager = document.getElementById('fbPager');
+      var maxPage = Math.max(1, Math.ceil((d.total || 0) / (d.pageSize || 20)));
+      if (pager) {
+        if (maxPage > 1) {
+          pager.style.display = '';
+          pager.innerHTML =
+            '<button type="button" ' + (fbPage <= 1 ? 'disabled' : '') + ' onclick="fbGoPage(' + (fbPage - 1) + ')">上一页</button>' +
+            '<span>第 ' + fbPage + ' / ' + maxPage + ' 页</span>' +
+            '<button type="button" ' + (fbPage >= maxPage ? 'disabled' : '') + ' onclick="fbGoPage(' + (fbPage + 1) + ')">下一页</button>';
+        } else {
+          pager.style.display = 'none';
+          pager.innerHTML = '';
+        }
+      }
+    });
+  }
+  window.fbGoPage = function (p) { fbPage = Math.max(1, p); loadFeedback(); };
+
+  window.markFeedbackHandled = function (id) {
+    api('/api/admin/feedback/' + id + '/handled', 'POST', {}).then(function (r) {
+      if (!r.ok) { flash((r.data && r.data.message) || '操作失败', true); return; }
+      flash('已标记为已处理');
+      loadFeedback();
+    });
+  };
+  window.deleteFeedback = function (id) {
+    ask('删除反馈', '删除这条问题反馈？删除后不可恢复。', 'confirm', '', function () {
+      api('/api/admin/feedback/' + id, 'DELETE').then(function (r) {
+        if (!r.ok) { flash((r.data && r.data.message) || '删除失败', true); return; }
+        flash('已删除');
+        loadFeedback();
+      });
+    });
+  };
+
+  window.switchFrontTab = function (tab) {
+    var btns = document.querySelectorAll('[data-ftab-btn]');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].classList.toggle('on', btns[i].getAttribute('data-ftab-btn') === tab);
+    }
+    var subPane = document.getElementById('frontSubPane');
+    var fbPane = document.getElementById('frontFbPane');
+    if (subPane) subPane.style.display = tab === 'feedback' ? 'none' : '';
+    if (fbPane) fbPane.style.display = tab === 'feedback' ? '' : 'none';
+    try {
+      var u = new URL(location.href);
+      if (tab === 'feedback') u.searchParams.set('ftab', 'feedback');
+      else u.searchParams.delete('ftab');
+      history.replaceState(null, '', u);
+    } catch (e) {}
+    if (tab === 'feedback') loadFeedback();
+  };
+
+  (function initFeedback() {
+    var tabs = document.getElementById('fbTabs');
+    if (!tabs) return;
+    tabs.addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('button[data-fb-status]') : null;
+      if (!b) return;
+      Array.prototype.forEach.call(tabs.querySelectorAll('button'), function (x) { x.classList.remove('on'); });
+      b.classList.add('on');
+      fbStatus = b.getAttribute('data-fb-status');
+      fbPage = 1;
+      loadFeedback();
+    });
+    // Deep link ?ftab=feedback lands on the feedback pane (SSR shows
+    // it); load its list right away.
+    var fbPane = document.getElementById('frontFbPane');
+    if (fbPane && fbPane.style.display !== 'none' && !fbLoaded) loadFeedback();
+  })();
+
   // ---------- Notification channels (DingTalk / email) ----------
   function notifyEl(id) { return document.getElementById(id); }
   function notifyVal(id) { var e = notifyEl(id); return e ? e.value.trim() : ''; }
@@ -7875,6 +8010,8 @@
         });
         var sdl = settingsEl('siteShareDailyLimit'); if (sdl) sdl.value = '10';
         var sbe = settingsEl('siteShareBoxEnabled'); if (sbe) sbe.checked = true;
+        var fbe = settingsEl('siteFeedbackEnabled'); if (fbe) fbe.checked = true;
+        var fhl = settingsEl('siteFeedbackHourlyLimit'); if (fhl) fhl.value = '5';
         var sed = settingsEl('siteShareExpireDays'); if (sed) sed.value = '90';
         [['fcSubmit', true], ['fcFeaturedTab', true], ['fcHotTab', true], ['fcRss', true], ['fcAnnounceOn', false], ['fcMaintenance', false]].forEach(function (pair) {
           var e = settingsEl(pair[0]); if (e) e.checked = pair[1];
@@ -7921,6 +8058,10 @@
       if (sdl) sdl.value = (d.shareDailyLimit == null ? 10 : d.shareDailyLimit);
       var sbe = settingsEl('siteShareBoxEnabled');
       if (sbe) sbe.checked = d.shareBoxEnabled !== false;
+      var fbe = settingsEl('siteFeedbackEnabled');
+      if (fbe) fbe.checked = d.feedbackEnabled !== false;
+      var fhl = settingsEl('siteFeedbackHourlyLimit');
+      if (fhl) fhl.value = (d.feedbackHourlyLimit == null ? 5 : d.feedbackHourlyLimit);
       var fc = d.frontControls || {};
       var sed = settingsEl('siteShareExpireDays');
       if (sed) sed.value = (fc.shareExpireDays == null ? 90 : fc.shareExpireDays);
@@ -7992,6 +8133,14 @@
       var sdl = parseInt(sdlEl.value, 10);
       if (isNaN(sdl) || sdl < 0 || sdl > 1000) { flash('分享链接每日上限须在 0–1000 之间（0 表示不限）', true); return; }
       payload.shareDailyLimit = sdl;
+    }
+    var fbeEl = settingsEl('siteFeedbackEnabled');
+    if (fbeEl) payload.feedbackEnabled = !!fbeEl.checked;
+    var fhlEl = settingsEl('siteFeedbackHourlyLimit');
+    if (fhlEl) {
+      var fhl = parseInt(fhlEl.value, 10);
+      if (isNaN(fhl) || fhl < 0 || fhl > 1000) { flash('问题反馈每小时上限须在 0–1000 之间（0 表示不限）', true); return; }
+      payload.feedbackHourlyLimit = fhl;
     }
     if (settingsEl('fcSubmit')) {
       var sed = parseInt((settingsEl('siteShareExpireDays') || {}).value, 10);
@@ -8114,6 +8263,14 @@
         notifyEl('mailTo').value = d.mailTo || '';
         notifyEl('smtpUseTls').checked = !!d.useTls;
         notifyEl('notifyTemplate').value = d.template || '';
+        var mx = d.matrix || {};
+        [['mxSubmissionDing', mx.submissionDing], ['mxSubmissionMail', mx.submissionMail],
+         ['mxCheckDing', mx.checkDing], ['mxCheckMail', mx.checkMail],
+         ['mxFeedbackDing', mx.feedbackDing], ['mxFeedbackMail', mx.feedbackMail]].forEach(function (pair) {
+          var e = notifyEl(pair[0]); if (e) e.checked = pair[1] !== false;
+        });
+        var nct = notifyEl('notifyCheckTemplate'); if (nct) nct.value = d.checkTemplate || '';
+        var nft = notifyEl('notifyFeedbackTemplate'); if (nft) nft.value = d.feedbackTemplate || '';
         notifyEl('digestEnabled').checked = !!d.digestEnabled;
         notifyEl('digestCron').value = d.digestCron || '0 9 * * 1';
         // "上次推送" shows the last SUCCESSFUL delivery, not the last attempt:
@@ -8138,6 +8295,16 @@
       mailTo: notifyVal('mailTo'),
       useTls: notifyOn('smtpUseTls'),
       template: notifyVal('notifyTemplate'),
+      matrix: {
+        submissionDing: notifyOn('mxSubmissionDing'),
+        submissionMail: notifyOn('mxSubmissionMail'),
+        checkDing: notifyOn('mxCheckDing'),
+        checkMail: notifyOn('mxCheckMail'),
+        feedbackDing: notifyOn('mxFeedbackDing'),
+        feedbackMail: notifyOn('mxFeedbackMail')
+      },
+      checkTemplate: notifyVal('notifyCheckTemplate'),
+      feedbackTemplate: notifyVal('notifyFeedbackTemplate'),
       digestEnabled: notifyOn('digestEnabled'),
       digestCron: notifyVal('digestCron')
     };

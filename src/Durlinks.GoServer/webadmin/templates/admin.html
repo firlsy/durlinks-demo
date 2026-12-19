@@ -128,7 +128,7 @@
       <button class="{{ if eq .View "publish" }}active{{ end }}" onclick="go('{{ .Link "view" "publish" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.8l2 2.6h7.2A2.5 2.5 0 0 1 21 10.1v7.4A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></svg></span>发布管理</button>
       <button class="{{ if eq .View "featured" }}active{{ end }}" onclick="go('{{ .Link "view" "featured" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.6l2.5 5.2 5.7.7-4.2 3.9 1.1 5.6L12 16.2 6.9 19l1.1-5.6L3.8 9.5l5.7-.7z"/></svg></span>精选频道{{ if gt .FeaturedCount 0 }}<span class="nav-count" title="精选链接 {{ .FeaturedCount }} 条">{{ .FeaturedCount }}</span>{{ end }}</button>
       <button id="navTasks" class="{{ if eq .View "tasks" }}active{{ end }}" onclick="go('{{ .Link "view" "tasks" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4.8h9.2A1.8 1.8 0 0 1 20 6.6v12.6a1.8 1.8 0 0 1-1.8 1.8H9"/><path d="M9 4.8A1.8 1.8 0 0 0 7.2 3H5.4A1.8 1.8 0 0 0 3.6 4.8v14.4A1.8 1.8 0 0 0 5.4 21h1.8A1.8 1.8 0 0 0 9 19.2z"/><path d="M12.2 9.2h4.4M12.2 13h4.4M12.2 16.8h2.6"/><path d="M5 8.4h2.4M5 12.2h2.4M5 16h2.4"/></svg></span>任务中心{{ if gt .TaskOpen 0 }}<span class="nav-count" id="navTaskCount" title="{{ .TaskOpen }} 个识别任务待处理">{{ .TaskOpen }}</span>{{ end }}</button>
-      <button class="{{ if eq .View "submissions" }}active{{ end }}" onclick="go('{{ .Link "view" "submissions" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5V6.2A2.2 2.2 0 0 1 6.2 4h11.6A2.2 2.2 0 0 1 20 6.2v7.3"/><path d="M4 13.5h4l1.2 2h5.6l1.2-2h4v4.3A2.2 2.2 0 0 1 17.8 20H6.2A2.2 2.2 0 0 1 4 17.8z"/></svg></span>投稿管理{{ if gt .PendingCount 0 }}<span class="nav-count" title="{{ .PendingCount }} 条待审核">{{ .PendingCount }}</span>{{ end }}</button>
+      <button class="{{ if eq .View "submissions" }}active{{ end }}" onclick="go('{{ .Link "view" "submissions" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5V6.2A2.2 2.2 0 0 1 6.2 4h11.6A2.2 2.2 0 0 1 20 6.2v7.3"/><path d="M4 13.5h4l1.2 2h5.6l1.2-2h4v4.3A2.2 2.2 0 0 1 17.8 20H6.2A2.2 2.2 0 0 1 4 17.8z"/></svg></span>前端管理{{ if or (gt .PendingCount 0) (gt .FeedbackUnread 0) }}<span class="nav-count" id="frontNavCount" title="{{ .PendingCount }} 条待审核投稿 · {{ .FeedbackUnread }} 条未读反馈">{{ .FrontBadgeTotal }}</span>{{ end }}</button>
       <button class="{{ if eq .View "categories" }}active{{ end }}" onclick="go('{{ .Link "view" "categories" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.2"/><path d="M7 9.5h10M7 14.5h6"/></svg></span>分组管理</button>
       <button class="{{ if eq .View "users" }}active{{ end }}" onclick="go('{{ .Link "view" "users" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9.2" cy="8" r="3.2"/><path d="M3.6 19c0-2.9 2.5-4.7 5.6-4.7s5.6 1.8 5.6 4.7"/><path d="M16.2 5.6a3 3 0 0 1 0 5.6M17.8 14.8c2 .5 3.4 1.9 3.4 4.2"/></svg></span>用户管理</button>
       {{ if .IsSuperAdmin }}<button class="{{ if eq .View "llm" }}active{{ end }}" onclick="go('{{ .Link "view" "llm" }}')"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 3.5l1.7 4.8 4.8 1.7-4.8 1.7L11 16.5 9.3 11.7 4.5 10l4.8-1.7z"/><path d="M18 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg></span>LLM 设置</button>{{ end }}
@@ -155,7 +155,7 @@
     <header class="topbar">
       <div>
         <h1>{{ .Title }}</h1>
-        <div class="top-sub">{{ if eq .View "dashboard" }}链接仓库运行概览 · 数据实时统计{{ else if eq .View "publish" }}按发布库维护链接，支持批量补料、导入与去重{{ else if eq .View "featured" }}管理前台精选频道 · 加星的链接集中展示{{ else if eq .View "tasks" }}AI 识别任务队列 · 后台执行，完成后入库{{ else if eq .View "submissions" }}审核用户提交的链接 · 支持整批处理与 IP 风控{{ else if eq .View "categories" }}维护分组、标签、平台与链接形式{{ else if eq .View "users" }}管理员账号、角色与登录安全策略{{ else if eq .View "llm" }}配置识别与补料使用的模型服务{{ else if eq .View "account" }}站点信息、外观主题、通知、数据备份与个人设置{{ else if eq .View "audit" }}管理端写操作审计 · 仅超级管理员可见，保留 180 天{{ end }}</div>
+        <div class="top-sub">{{ if eq .View "dashboard" }}链接仓库运行概览 · 数据实时统计{{ else if eq .View "publish" }}按发布库维护链接，支持批量补料、导入与去重{{ else if eq .View "featured" }}管理前台精选频道 · 加星的链接集中展示{{ else if eq .View "tasks" }}AI 识别任务队列 · 后台执行，完成后入库{{ else if eq .View "submissions" }}审核用户投稿与处理问题反馈 · 支持整批处理与 IP 风控{{ else if eq .View "categories" }}维护分组、标签、平台与链接形式{{ else if eq .View "users" }}管理员账号、角色与登录安全策略{{ else if eq .View "llm" }}配置识别与补料使用的模型服务{{ else if eq .View "account" }}站点信息、外观主题、通知、数据备份与个人设置{{ else if eq .View "audit" }}管理端写操作审计 · 仅超级管理员可见，保留 180 天{{ end }}</div>
       </div>
       <div class="top-actions">
         <button class="ghost" onclick="location.reload()">⟳ 刷新</button>
@@ -741,6 +741,11 @@
       </div>
 
     {{ else if eq .View "submissions" }}
+      <div class="front-tabs" role="tablist" id="frontTabs">
+        <button type="button" role="tab" data-ftab-btn="submissions" class="{{ if ne .FrontTab "feedback" }}on{{ end }}" onclick="switchFrontTab('submissions')">投稿管理{{ if gt .PendingCount 0 }}<span class="nav-count" id="frontSubBadge">{{ .PendingCount }}</span>{{ end }}</button>
+        <button type="button" role="tab" data-ftab-btn="feedback" class="{{ if eq .FrontTab "feedback" }}on{{ end }}" onclick="switchFrontTab('feedback')">问题反馈{{ if gt .FeedbackUnread 0 }}<span class="nav-count" id="frontFbBadge">{{ .FeedbackUnread }}</span>{{ end }}</button>
+      </div>
+      <div id="frontSubPane"{{ if eq .FrontTab "feedback" }} style="display:none"{{ end }}>
       <div class="panel sub-main">
       <div class="sub-head">
         <div class="sub-tabs" id="subTabs">
@@ -800,6 +805,22 @@
           <label class="ip-only-white"><input type="checkbox" id="ipOnlyWhite" onchange="loadIpStats(this.checked)"> 仅看白名单 IP</label>
         </div>
         <div id="ipStatList" class="sub-batch-list"></div>
+      </div>
+      </div>
+
+      <div id="frontFbPane"{{ if ne .FrontTab "feedback" }} style="display:none"{{ end }}>
+        <div class="panel sub-main">
+          <div class="sub-head">
+            <div class="sub-tabs" id="fbTabs">
+              <button data-fb-status="all" class="on">全部</button>
+              <button data-fb-status="unread">未读<b id="fbUnreadCount">{{ .FeedbackUnread }}</b></button>
+              <button data-fb-status="handled">已处理</button>
+            </div>
+            <span class="total-line" id="fbTotalLine" style="margin:0"></span>
+          </div>
+          <div id="fbList" class="fb-list"><div class="sub-empty">正在加载问题反馈…</div></div>
+          <div id="fbPager" class="pager" style="display:none"></div>
+        </div>
       </div>
 
       <div class="modal-mask" id="subBatchModal" style="display:none">
@@ -1149,6 +1170,16 @@
             <input id="siteShareExpireDays" type="number" min="1" max="3650" step="1" placeholder="90" autocomplete="off">
             <p class="set-hint">新生成的分享链接按此天数过期（默认 90，1–3650）；已生成的按生成时天数不变。</p>
           </div>
+          <div class="set-field">
+            <label>问题反馈</label>
+            <label class="chk" style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="siteFeedbackEnabled" checked style="width:auto;margin:0"> 开启问题反馈</label>
+            <p class="set-hint">关闭后前台不显示「问题反馈」按钮，也不能提交新的反馈；已收到的反馈仍可在「前端管理」处理。保存后立即生效。</p>
+          </div>
+          <div class="set-field">
+            <label>问题反馈每小时上限（每 IP）</label>
+            <input id="siteFeedbackHourlyLimit" type="number" min="0" max="1000" step="1" placeholder="5" autocomplete="off">
+            <p class="set-hint">同一公网 IP 每小时可提交的反馈次数；默认 5，填 0 表示不限，最大 1000。保存后立即生效。</p>
+          </div>
         </div>
         <div class="front-ctl">
           <div class="front-ctl-title">前台管控</div>
@@ -1258,8 +1289,8 @@
       <div class="notify-compact" id="notifyPanel">
         <div class="notify-head">
           <div>
-            <span class="notify-head-title">通知渠道（投稿提醒）</span>
-            <span class="notify-head-hint">投稿后按启用渠道推送（投稿ID / IP / 链接），内容可用下方模板自定义；测试发送使用已保存配置，改后先保存。</span>
+            <span class="notify-head-title">通知渠道</span>
+            <span class="notify-head-hint">新投稿、链接监测、问题反馈按下方矩阵推送到启用渠道，内容可用模板自定义；测试发送使用已保存配置，改后先保存。</span>
           </div>
           <div class="notify-head-btns">
             <button onclick="testNotify()">发送测试通知</button>
@@ -1294,6 +1325,24 @@
             <label class="notify-switch notify-tls"><input type="checkbox" id="smtpUseTls"> SSL/TLS 直连 <span class="notify-tip">465 端口勾选，587 通常不勾</span></label>
           </div>
         </div>
+        <div class="notify-card notify-matrix">
+          <div class="notify-matrix-title">通知矩阵（事件 × 渠道）</div>
+          <p class="notify-digest-hint">交叉开关决定每个事件推到哪个渠道；渠道总开关（上方钉钉/邮件）关闭时该列全部不发。「链接监测」是检测任务完成后的即时异常通知，与下方「失效周汇总」是两回事，周报不受矩阵影响。</p>
+          <table class="notify-matrix-table">
+            <thead><tr><th>事件</th><th>钉钉</th><th>邮件</th></tr></thead>
+            <tbody>
+              <tr><td>新投稿</td>
+                <td><input type="checkbox" id="mxSubmissionDing" checked aria-label="新投稿推钉钉"></td>
+                <td><input type="checkbox" id="mxSubmissionMail" checked aria-label="新投稿推邮件"></td></tr>
+              <tr><td>链接监测（即时）</td>
+                <td><input type="checkbox" id="mxCheckDing" checked aria-label="链接监测推钉钉"></td>
+                <td><input type="checkbox" id="mxCheckMail" checked aria-label="链接监测推邮件"></td></tr>
+              <tr><td>问题反馈</td>
+                <td><input type="checkbox" id="mxFeedbackDing" checked aria-label="问题反馈推钉钉"></td>
+                <td><input type="checkbox" id="mxFeedbackMail" checked aria-label="问题反馈推邮件"></td></tr>
+            </tbody>
+          </table>
+        </div>
         <div class="notify-card notify-digest">
           <div class="notify-digest-row">
             <label class="notify-switch"><input type="checkbox" id="digestEnabled"> 失效周汇总</label>
@@ -1307,8 +1356,16 @@
           <textarea id="digestPreview" rows="5" readonly spellcheck="false" style="display:none" placeholder="测试汇总内容"></textarea>
         </div>
         <details class="notify-template">
-          <summary>推送内容模板 <span class="notify-tip">占位符：{code} {ip} {count} {library} {items} {time}</span></summary>
-          <textarea id="notifyTemplate" rows="4" spellcheck="false" placeholder="【新投稿】{code}&#10;IP：{ip}&#10;{items}"></textarea>
+          <summary>新投稿模板 <span class="notify-tip">占位符：{code} {ip} {count} {library} {items} {time}；留空用默认</span></summary>
+          <textarea id="notifyTemplate" rows="4" maxlength="1000" spellcheck="false" placeholder="【新投稿】{code}&#10;IP：{ip}&#10;{items}"></textarea>
+        </details>
+        <details class="notify-template">
+          <summary>链接监测模板（即时） <span class="notify-tip">占位符：{summary} {scope} {total} {count} {items} {time}；留空用默认，未知占位符原样保留</span></summary>
+          <textarea id="notifyCheckTemplate" rows="4" maxlength="1000" spellcheck="false" placeholder="【链接检测】{summary}&#10;异常 {count} 条&#10;{items}"></textarea>
+        </details>
+        <details class="notify-template">
+          <summary>问题反馈模板 <span class="notify-tip">占位符：{type} {content} {contact} {ip} {time}；留空用默认，未知占位符原样保留</span></summary>
+          <textarea id="notifyFeedbackTemplate" rows="4" maxlength="1000" spellcheck="false" placeholder="【问题反馈】{type}&#10;{content}&#10;联系方式：{contact}"></textarea>
         </details>
         <p class="msg" id="notifyMsg" style="display:none"></p>
       </div>

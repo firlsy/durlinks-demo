@@ -122,9 +122,11 @@ func (a *App) siteInfoResponse() map[string]any {
 		"name": info.Name, "shortName": info.ShortName, "subtitle": info.Subtitle,
 		"contact": info.Contact, "icp": info.Icp, "copyright": info.Copyright,
 		"logoUrl": icons["logoUrl"], "faviconUrl": icons["faviconUrl"],
-		"shareDailyLimit": a.loadShareDailyLimit(),
-		"shareBoxEnabled": a.loadShareBoxEnabled(),
-		"frontControls":   a.loadFrontControls(),
+		"shareDailyLimit":     a.loadShareDailyLimit(),
+		"shareBoxEnabled":     a.loadShareBoxEnabled(),
+		"feedbackEnabled":     a.loadFeedbackEnabled(),
+		"feedbackHourlyLimit": a.loadFeedbackHourlyLimit(),
+		"frontControls":       a.loadFrontControls(),
 	}
 }
 
@@ -141,6 +143,10 @@ func (a *App) handleSaveSiteInfo(w http.ResponseWriter, r *http.Request) {
 		siteInfo
 		ShareDailyLimit *int  `json:"shareDailyLimit"`
 		ShareBoxEnabled *bool `json:"shareBoxEnabled"`
+		// Feedback switch/cap: pointers like the share-box pair,
+		// omitted (older client) keeps the current values.
+		FeedbackEnabled     *bool `json:"feedbackEnabled"`
+		FeedbackHourlyLimit *int  `json:"feedbackHourlyLimit"`
 		// FrontControls fields are pointers merged onto the current
 		// values: omitted (older client) keeps, present replaces.
 		FrontControls *struct {
@@ -169,6 +175,12 @@ func (a *App) handleSaveSiteInfo(w http.ResponseWriter, r *http.Request) {
 		(*req.ShareDailyLimit < 0 || *req.ShareDailyLimit > shareBoxDailyLimitMax) {
 		writeErr(w, http.StatusBadRequest,
 			"分享链接每日上限须在 0–"+strconv.Itoa(shareBoxDailyLimitMax)+" 之间（0 表示不限）")
+		return
+	}
+	if req.FeedbackHourlyLimit != nil &&
+		(*req.FeedbackHourlyLimit < 0 || *req.FeedbackHourlyLimit > feedbackHourlyLimitMax) {
+		writeErr(w, http.StatusBadRequest,
+			"问题反馈每小时上限须在 0–"+strconv.Itoa(feedbackHourlyLimitMax)+" 之间（0 表示不限）")
 		return
 	}
 	var fc *frontControls
@@ -236,6 +248,24 @@ func (a *App) handleSaveSiteInfo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		detail += " 分享每日上限=" + strconv.Itoa(*req.ShareDailyLimit)
+	}
+	if req.FeedbackEnabled != nil {
+		if err := a.saveFeedbackEnabled(*req.FeedbackEnabled); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		if *req.FeedbackEnabled {
+			detail += " 问题反馈=开启"
+		} else {
+			detail += " 问题反馈=关闭"
+		}
+	}
+	if req.FeedbackHourlyLimit != nil {
+		if err := a.saveFeedbackHourlyLimit(*req.FeedbackHourlyLimit); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		detail += " 反馈每小时上限=" + strconv.Itoa(*req.FeedbackHourlyLimit)
 	}
 	if fc != nil {
 		if err := a.saveFrontControls(*fc); err != nil {

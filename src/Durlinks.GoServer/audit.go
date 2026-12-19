@@ -97,6 +97,9 @@ const (
 	auditSubmissionReject    = "submission.reject"
 	auditSubmissionIPRule    = "submission.ip_rule"
 
+	auditFeedbackHandle = "feedback.handle"
+	auditFeedbackDelete = "feedback.delete"
+
 	auditSettingsUpdate     = "settings.update"
 	auditNotifyTest         = "notify.test"
 	auditNotifyDigestTest   = "notify.digest_test"

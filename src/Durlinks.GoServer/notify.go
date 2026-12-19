@@ -249,15 +249,8 @@ func (a *App) notifySubmission(p notifyPayload) {
 			return
 		}
 		text := renderNotify(cfg.Template, p)
-		if cfg.DingEnabled {
-			if err := sendDing(cfg, text); err != nil {
-				a.logf("投稿通知（钉钉）发送失败：%v", err)
-			}
-		}
-		if cfg.MailEnabled {
-			if err := sendMail(cfg, notifyTitle(text, "新投稿"), text); err != nil {
-				a.logf("投稿通知（邮件）发送失败：%v", err)
-			}
+		for _, e := range a.dispatchEventNotify(cfg, notifyEventSubmission, text) {
+			a.logf("投稿通知发送失败：%s", e)
 		}
 	}()
 }
