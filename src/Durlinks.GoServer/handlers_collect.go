@@ -37,13 +37,13 @@ func safeNextPath(next string) string {
 // loopback hosts — collecting an intranet page is a legitimate
 // admin act; the recognition fetch itself stays SSRF-hardened and
 // simply falls back to the page title when it cannot fetch.
-func validateCollectURL(raw string) (string, error) {
+func validateCollectURL(raw, lang string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", errors.New("请填写链接地址")
+		return "", errors.New(tr(lang, "collectErrUrl"))
 	}
 	if len(s) > linkCapURLBytes {
-		return "", errors.New("链接过长")
+		return "", errors.New(tr(lang, "collectErrTooLong"))
 	}
 	cleaned, err := sanitizeLinkURL(s)
 	if err != nil {
@@ -51,15 +51,15 @@ func validateCollectURL(raw string) (string, error) {
 	}
 	u, err := url.Parse(cleaned)
 	if err != nil || u.Host == "" {
-		return "", errors.New("链接格式不正确，请检查一下")
+		return "", errors.New(tr(lang, "collectErrBadFormat"))
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "http", "https", "ftp":
 	default:
-		return "", errors.New("只支持 http / https / ftp 链接")
+		return "", errors.New(tr(lang, "collectErrScheme"))
 	}
 	if u.User != nil {
-		return "", errors.New("链接不能包含用户名或密码")
+		return "", errors.New(tr(lang, "collectErrCred"))
 	}
 	return u.String(), nil
 }
@@ -73,7 +73,12 @@ type collectData struct {
 	User       string
 	Theme      string
 	SiteName   string
+	Lang       string
+	I18N       template.JS
 }
+
+// T looks up a front-site message in the page language.
+func (d collectData) T(key string) string { return tr(d.Lang, key) }
 
 // handleCollectPage GET /collect?url=&title= — bookmarklet landing.
 // Unauthenticated visits bounce to the login page with ?next=
@@ -102,14 +107,15 @@ func (a *App) handleCollectPage(w http.ResponseWriter, r *http.Request) {
 	if runes := []rune(title); len(runes) > linkCapTitle {
 		title = string(runes[:linkCapTitle])
 	}
-	data := collectData{URL: rawURL, Title: title, User: claims.UniqueName, Theme: a.effectiveAdminTheme(user.ID), SiteName: a.loadSiteInfo().withDefaults().Name}
+	lang := a.pageLang(r)
+	data := collectData{URL: rawURL, Title: title, User: claims.UniqueName, Theme: a.effectiveAdminTheme(user.ID), SiteName: a.loadSiteInfo().withDefaults().Name, Lang: lang, I18N: i18nJSON(lang)}
 	if libs, err := a.queryLibraries(false); err == nil {
 		data.Libs = libs
 	}
 	if urlTooLong {
-		data.URLError = "链接过长"
+		data.URLError = tr(lang, "collectErrTooLong")
 	} else if rawURL != "" {
-		if cleaned, err := validateCollectURL(rawURL); err != nil {
+		if cleaned, err := validateCollectURL(rawURL, lang); err != nil {
 			data.URLError = err.Error()
 		} else {
 			data.URL = cleaned
@@ -122,7 +128,7 @@ func (a *App) handleCollectPage(w http.ResponseWriter, r *http.Request) {
 	var buf bytes.Buffer
 	if err := collectTemplate.ExecuteTemplate(&buf, "collect.html", data); err != nil {
 		a.logf("渲染收藏页失败：%v", err)
-		writeErr(w, http.StatusInternalServerError, "页面渲染失败")
+		writeErr(w, http.StatusInternalServerError, tr(lang, "pageRenderFail"))
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

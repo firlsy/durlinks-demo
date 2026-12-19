@@ -10,9 +10,10 @@ import (
 
 // handlePublicLinks GET /api/links
 func (a *App) handlePublicLinks(w http.ResponseWriter, r *http.Request) {
+	lang := a.apiLang(r)
 	controls := a.loadFrontControls()
 	if controls.MaintenanceEnabled {
-		writeErr(w, http.StatusServiceUnavailable, "站点维护中，请稍后再来")
+		writeErr(w, http.StatusServiceUnavailable, tr(lang, "apiMaintGeneric"))
 		return
 	}
 	q, err := parseLinkQuery(r)
@@ -70,6 +71,9 @@ func (a *App) handlePublicLinks(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeInternalErr(w, err)
 		return
+	}
+	for i := range items {
+		items[i].CheckStatusLabel = checkStatusLabelLang(lang, items[i].CheckStatus)
 	}
 	totalPages := 0
 	if size > 0 {
@@ -442,7 +446,7 @@ func (a *App) handleFilters(w http.ResponseWriter, r *http.Request) {
 	// Same maintenance refusal as /api/links: the filter vocabulary
 	// is public catalogue data and closes with the site.
 	if a.loadFrontControls().MaintenanceEnabled {
-		writeErr(w, http.StatusServiceUnavailable, "站点维护中，请稍后再来")
+		writeErr(w, http.StatusServiceUnavailable, tr(a.apiLang(r), "apiMaintGeneric"))
 		return
 	}
 	channel := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("channel")))

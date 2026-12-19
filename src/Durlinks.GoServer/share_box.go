@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"html/template"
 	"math/big"
 	"net/http"
@@ -243,13 +242,14 @@ func (a *App) publicVisibleLinkIDs(ids []int) ([]int, error) {
 
 // handleCreateShareBox POST /api/share-box (public port only).
 func (a *App) handleCreateShareBox(w http.ResponseWriter, r *http.Request) {
+	lang := a.apiLang(r)
 	controls := a.loadFrontControls()
 	if controls.MaintenanceEnabled {
-		writeErr(w, http.StatusServiceUnavailable, "站点维护中，暂停生成分享链接")
+		writeErr(w, http.StatusServiceUnavailable, tr(lang, "apiMaintShare"))
 		return
 	}
 	if !a.loadShareBoxEnabled() {
-		writeErr(w, http.StatusForbidden, "收纳箱分享功能已关闭")
+		writeErr(w, http.StatusForbidden, tr(lang, "apiShareOff"))
 		return
 	}
 	// Accept JSON only (same as handleSubmitLink): cross-site forms
@@ -257,12 +257,12 @@ func (a *App) handleCreateShareBox(w http.ResponseWriter, r *http.Request) {
 	// third-party page cannot burn a visitor's daily quota. Checked
 	// before the guards so rejected junk consumes no quota at all.
 	if ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))); !strings.HasPrefix(ct, "application/json") {
-		writeErr(w, http.StatusUnsupportedMediaType, "请求格式不正确")
+		writeErr(w, http.StatusUnsupportedMediaType, tr(lang, "apiBadFormat"))
 		return
 	}
 	ip := a.realClientIP(r)
 	if a.shareBoxGuard != nil && !a.shareBoxGuard.allow(ip) {
-		writeErr(w, http.StatusTooManyRequests, "分享链接生成过于频繁，请稍后再试")
+		writeErr(w, http.StatusTooManyRequests, tr(lang, "apiShareBurst"))
 		return
 	}
 	// Reserve the daily slot atomically up front; every failure
@@ -275,7 +275,7 @@ func (a *App) handleCreateShareBox(w http.ResponseWriter, r *http.Request) {
 		release, ok := a.shareBoxDaily.tryAcquire(ip, time.Now(), limit)
 		if !ok {
 			writeErr(w, http.StatusTooManyRequests,
-				fmt.Sprintf("今天生成分享链接已达上限（每天 %d 次），明天再试", limit))
+				trf(lang, "apiShareDailyFmt", limit))
 			return
 		}
 		defer func() {
@@ -286,7 +286,7 @@ func (a *App) handleCreateShareBox(w http.ResponseWriter, r *http.Request) {
 	}
 	var req shareBoxCreateRequest
 	if err := decodeJSON(r, &req, 64<<10); err != nil {
-		writeErr(w, http.StatusBadRequest, "请求格式不正确")
+		writeErr(w, http.StatusBadRequest, tr(lang, "apiBadFormat"))
 		return
 	}
 	// Dedupe preserving order; non-positive ids are junk, drop them.
@@ -300,11 +300,11 @@ func (a *App) handleCreateShareBox(w http.ResponseWriter, r *http.Request) {
 		ids = append(ids, id)
 	}
 	if len(ids) == 0 {
-		writeErr(w, http.StatusBadRequest, "收纳箱是空的，先收纳几条链接")
+		writeErr(w, http.StatusBadRequest, tr(lang, "apiShareEmpty"))
 		return
 	}
 	if len(ids) > shareBoxMaxLinks {
-		writeErr(w, http.StatusBadRequest, "一次最多分享 200 条链接")
+		writeErr(w, http.StatusBadRequest, tr(lang, "apiShareTooMany"))
 		return
 	}
 	visible, err := a.publicVisibleLinkIDs(ids)
@@ -313,7 +313,7 @@ func (a *App) handleCreateShareBox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(visible) == 0 {
-		writeErr(w, http.StatusBadRequest, "这些链接当前都不可见，无法生成分享链接")
+		writeErr(w, http.StatusBadRequest, tr(lang, "apiShareNoneVisible"))
 		return
 	}
 	idsJSON, err := json.Marshal(visible)
@@ -376,6 +376,18 @@ type sharePageData struct {
 	// Missing renders the friendly not-found/expired page (still 404).
 	Missing bool
 	Expired bool
+	// Lang/I18N: resolved page language + JS message table, same
+	// contract as webData.
+	Lang string
+	I18N template.JS
+}
+
+// T looks up a front-site message in the page language.
+func (d sharePageData) T(key string) string { return tr(d.Lang, key) }
+
+// Tf is T with fmt arguments (plain text; template escapes it).
+func (d sharePageData) Tf(key string, args ...any) string {
+	return trf(d.Lang, key, args...)
 }
 
 var shareTemplate = template.Must(template.New("share.html").Funcs(template.FuncMap{
@@ -398,12 +410,15 @@ func (a *App) handleSharePage(w http.ResponseWriter, r *http.Request) {
 	if a.renderMaintenance(w, r, controls) {
 		return
 	}
+	lang := a.pageLang(r)
 	code := strings.TrimPrefix(r.URL.Path, "/s/")
 	data := sharePageData{
-		Site:            a.loadSiteInfo().withDefaults(),
+		Site:            localizeSiteSubtitle(lang, a.loadSiteInfo().withDefaults()),
 		Theme:           a.loadThemes().PublicTheme,
 		AssetCSS:        webAssetVersion(),
 		ShareExpireDays: controls.ShareExpireDays,
+		Lang:            lang,
+		I18N:            i18nJSON(lang),
 	}
 	status := http.StatusOK
 	var idsJSON string
@@ -417,7 +432,7 @@ func (a *App) handleSharePage(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusNotFound
 	case err != nil:
 		a.logf("读取分享收纳箱失败：%v", err)
-		writeErr(w, http.StatusInternalServerError, "页面渲染失败")
+		writeErr(w, http.StatusInternalServerError, tr(lang, "pageRenderFail"))
 		return
 	default:
 		if expiresAt.Valid && expiresAt.String != "" {
@@ -439,7 +454,7 @@ func (a *App) handleSharePage(w http.ResponseWriter, r *http.Request) {
 			}, true)
 			if qerr != nil {
 				a.logf("查询分享链接失败：%v", qerr)
-				writeErr(w, http.StatusInternalServerError, "页面渲染失败")
+				writeErr(w, http.StatusInternalServerError, tr(lang, "pageRenderFail"))
 				return
 			}
 			// Restore the collector's order (queryLinks sorts by the
@@ -456,7 +471,7 @@ func (a *App) handleSharePage(w http.ResponseWriter, r *http.Request) {
 			}
 			a.fillCheckSources(ordered)
 			for _, it := range ordered {
-				data.Items = append(data.Items, toLinkView(it))
+				data.Items = append(data.Items, toLinkView(it, lang))
 			}
 			data.Count = len(data.Items)
 		}
@@ -464,7 +479,7 @@ func (a *App) handleSharePage(w http.ResponseWriter, r *http.Request) {
 	var buf bytes.Buffer
 	if terr := shareTemplate.Execute(&buf, data); terr != nil {
 		a.logf("渲染分享页失败：%v", terr)
-		writeErr(w, http.StatusInternalServerError, "页面渲染失败")
+		writeErr(w, http.StatusInternalServerError, tr(lang, "pageRenderFail"))
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

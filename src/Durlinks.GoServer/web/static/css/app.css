@@ -93,6 +93,35 @@ a { color: var(--link); }
     font-weight: 700;
 }
 
+/* Language switcher （简 / EN / 繁） right of the brand name */
+.lang-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: 8px;
+    padding: 2px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: #fff;
+    flex: 0 0 auto;
+}
+.lang-switch button {
+    border: 0;
+    background: transparent;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font: 600 12px/1.4 var(--font);
+    color: var(--muted);
+    cursor: pointer;
+    white-space: nowrap;
+}
+.lang-switch button:hover { color: var(--ink); }
+.lang-switch button.on { background: var(--brand-teal, #0e7c86); color: #fff; }
+@media (max-width: 860px) {
+    .lang-switch { margin-left: 4px; }
+    .lang-switch button { padding: 2px 6px; font-size: 11.5px; }
+}
+
 .tagline {
     margin: 3px 0 0;
     text-align: center;

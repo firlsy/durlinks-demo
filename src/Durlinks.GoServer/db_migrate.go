@@ -551,6 +551,14 @@ func (d *DB) migrate() error {
 			strconv.Itoa(feedbackHourlyDefault))
 	}
 
+	// DefaultLanguage: site-wide front language （全站默认语言）,
+	// super-admin configurable in 系统设置 → 站点信息； visitors can
+	// override it with the header switcher (cookie). Default zh-CN
+	// so existing installs render exactly as before.
+	if !d.columnExists("SiteSettings", "DefaultLanguage") {
+		d.execIgnore(`ALTER TABLE "SiteSettings" ADD COLUMN "DefaultLanguage" TEXT NOT NULL DEFAULT 'zh-CN'`)
+	}
+
 	// Feedbacks: visitor 问题反馈 rows, handled in 前端管理. New table
 	// only, created here in migrate() with its indexes — never in
 	// schemaStatements. Status 0 = unread, 1 = handled; timestamps

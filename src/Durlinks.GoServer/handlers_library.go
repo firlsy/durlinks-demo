@@ -75,7 +75,7 @@ func (a *App) handlePublicLibraries(w http.ResponseWriter, r *http.Request) {
 	// list closes with the site (admin library endpoints are
 	// unaffected — maintenance never locks the console).
 	if a.loadFrontControls().MaintenanceEnabled {
-		writeErr(w, http.StatusServiceUnavailable, "站点维护中，请稍后再来")
+		writeErr(w, http.StatusServiceUnavailable, tr(a.apiLang(r), "apiMaintGeneric"))
 		return
 	}
 	channel := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("channel")))

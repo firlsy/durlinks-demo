@@ -182,8 +182,23 @@ type webData struct {
 	// Controls is the super-admin front-end control set （投稿/公告/
 	// Tab/RSS 开关、每页条数、默认排序、维护模式、分享有效期）.
 	Controls frontControls
+	// Lang is the resolved page language (cookie > site default);
+	// I18N is the same message table as a JS object for inline
+	// scripts, so JS wording never drifts from the template's.
+	Lang string
+	I18N template.JS
 
 	base url.Values
+}
+
+// T looks up a front-site message in the page language.
+func (d webData) T(key string) string { return tr(d.Lang, key) }
+
+// Tf is T with fmt arguments, returned as HTML for the few lines
+// that embed markup (the result count's <b>). Arguments are
+// numbers or already-escaped values at every call site.
+func (d webData) Tf(key string, args ...any) template.HTML {
+	return template.HTML(trf(d.Lang, key, args...))
 }
 
 // Link builds a URL with the current query conditions; ("libraryId", 0) removes that
@@ -196,7 +211,7 @@ func (d webData) Link(kv ...any) string {
 	return "/?" + v.Encode()
 }
 
-func toLinkView(it LinkDto) linkView {
+func toLinkView(it LinkDto, lang string) linkView {
 	v := linkView{
 		ID:    it.ID,
 		Title: it.Title, LinkType: it.LinkType, GroupName: it.GroupName,
@@ -208,7 +223,7 @@ func toLinkView(it LinkDto) linkView {
 		// an internal field, and the card's top-right slot now shows the link's
 		// check status instead.
 		CheckStatus:      it.CheckStatus,
-		CheckStatusLabel: it.CheckStatusLabel,
+		CheckStatusLabel: checkStatusLabelLang(lang, it.CheckStatus),
 		IsDead:           checkFailed(it.CheckStatus) && it.CheckSource != "browser",
 		IsStarred:        it.IsStarred,
 	}
@@ -299,6 +314,7 @@ func hotModeOf(lq LinkQuery) string {
 // handleWebIndex GET / — server-renders the search page; interactions use plain forms and
 // links, with no frontend framework.
 func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
+	lang := a.pageLang(r)
 	controls := a.loadFrontControls()
 	if a.renderMaintenance(w, r, controls) {
 		return
@@ -424,7 +440,9 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 		Filters:  filters, Libraries: libs, Cats: cats,
 		AssetCSS:        webAssetVersion(),
 		Theme:           a.loadThemes().PublicTheme,
-		Site:            a.loadSiteInfo().withDefaults(),
+		Site:            localizeSiteSubtitle(lang, a.loadSiteInfo().withDefaults()),
+		Lang:            lang,
+		I18N:            i18nJSON(lang),
 		ShareDailyLimit: a.loadShareDailyLimit(),
 		ShareBoxEnabled: a.loadShareBoxEnabled(),
 		FeedbackEnabled: a.loadFeedbackEnabled(),
@@ -454,13 +472,13 @@ func (a *App) handleWebIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	a.fillCheckSources(items)
 	for _, it := range items {
-		data.Items = append(data.Items, toLinkView(it))
+		data.Items = append(data.Items, toLinkView(it, lang))
 	}
 
 	var buf bytes.Buffer
 	if err := indexTemplate.Execute(&buf, data); err != nil {
 		a.logf("渲染用户端首页失败：%v", err)
-		writeErr(w, http.StatusInternalServerError, "页面渲染失败")
+		writeErr(w, http.StatusInternalServerError, tr(lang, "pageRenderFail"))
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

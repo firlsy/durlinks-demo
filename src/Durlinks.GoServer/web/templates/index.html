@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="{{ .Theme }}">
+<html lang="{{ .Lang }}" data-theme="{{ .Theme }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>{{ .Site.Name }} {{ .Site.Subtitle }} · 搜索</title>
+<title>{{ .Site.Name }} {{ .Site.Subtitle }} · {{ .T "titleSearch" }}</title>
 <link rel="stylesheet" href="/assets/css/app.css?v={{ .AssetCSS }}">
 <link rel="icon" href="/assets/favicon.ico" type="image/x-icon" sizes="16x16 32x32 48x48 64x64">
 <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32x32.png">
@@ -11,10 +11,10 @@
 <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
 <link rel="manifest" href="/assets/site.webmanifest">
 <meta name="theme-color" content="#fdf5de">
-{{ if .Controls.RssEnabled }}<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} 最新收录" href="/rss.xml">
-{{ if .Controls.FeaturedTabEnabled }}<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} 精选" href="/rss.xml?featured=1">{{ end }}
-{{ if .Controls.HotTabEnabled }}<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} 热门" href="/rss.xml?hot=1">
-<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} 近7天热门" href="/rss.xml?hot=week">{{ end }}{{ end }}
+{{ if .Controls.RssEnabled }}<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} {{ .T "rssLatest" }}" href="/rss.xml">
+{{ if .Controls.FeaturedTabEnabled }}<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} {{ .T "rssFeatured" }}" href="/rss.xml?featured=1">{{ end }}
+{{ if .Controls.HotTabEnabled }}<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} {{ .T "rssHot" }}" href="/rss.xml?hot=1">
+<link rel="alternate" type="application/rss+xml" title="{{ .Site.Name }} {{ .T "rssHotWeek" }}" href="/rss.xml?hot=week">{{ end }}{{ end }}
 </head>
 <body>
 {{ if and .Controls.AnnouncementEnabled .Controls.Announcement }}<div class="announce" role="note">📢 {{ .Controls.Announcement }}</div>{{ end }}
@@ -24,60 +24,65 @@
     <div class="brand">
       <img class="brand-mark" src="/assets/logo.png" alt="" width="36" height="36">
       <h1 class="brand-name">{{ .Site.Name }}<span>{{ .Site.Subtitle }}</span></h1>
+      <nav class="lang-switch" aria-label="{{ .T "langSwitchAria" }}">
+        <button type="button" data-lang="zh-CN"{{ if eq .Lang "zh-CN" }} class="on" aria-current="true"{{ end }}>简</button>
+        <button type="button" data-lang="en"{{ if eq .Lang "en" }} class="on" aria-current="true"{{ end }}>EN</button>
+        <button type="button" data-lang="zh-TW"{{ if eq .Lang "zh-TW" }} class="on" aria-current="true"{{ end }}>繁</button>
+      </nav>
     </div>
-    <p class="tagline">搜索、筛选 —— 所有链接一目了然</p>
+    <p class="tagline">{{ .T "tagline" }}</p>
 
     <form class="search-row" method="get" action="/" role="search">
       {{ if .SelLibrary }}<input type="hidden" name="libraryId" value="{{ .SelLibrary }}">{{ end }}
       {{ if .Featured }}<input type="hidden" name="featured" value="1">{{ end }}
       {{ if .Hot }}<input type="hidden" name="hot" value="{{ .HotMode }}">{{ end }}
       <input class="search-input" type="search" name="q" value="{{ .Q }}"
-             placeholder="搜索名称、链接、摘要…（回车）" autocomplete="off" aria-label="搜索关键词">
-      <select class="filter-select" name="group" onchange="this.form.submit()" aria-label="分组">
-        <option value="">全部分组</option>
+             placeholder="{{ .T "searchPlaceholder" }}" autocomplete="off" aria-label="{{ .T "searchAria" }}">
+      <select class="filter-select" name="group" onchange="this.form.submit()" aria-label="{{ .T "group" }}">
+        <option value="">{{ .T "allGroups" }}</option>
         {{ range .Filters.Groups }}<option value="{{ . }}"{{ if eq $.Group . }} selected{{ end }}>{{ . }}</option>{{ end }}
       </select>
-      <select class="filter-select" name="tag" onchange="this.form.submit()" aria-label="标签">
-        <option value="">全部标签</option>
+      <select class="filter-select" name="tag" onchange="this.form.submit()" aria-label="{{ .T "tag" }}">
+        <option value="">{{ .T "allTags" }}</option>
         {{ range .Filters.Tags }}<option value="{{ . }}"{{ if eq $.Tag . }} selected{{ end }}>{{ . }}</option>{{ end }}
       </select>
-      <select class="filter-select" name="platform" onchange="this.form.submit()" aria-label="平台">
-        <option value="">全部平台</option>
+      <select class="filter-select" name="platform" onchange="this.form.submit()" aria-label="{{ .T "platform" }}">
+        <option value="">{{ .T "allPlatforms" }}</option>
         {{ range .Filters.Platforms }}<option value="{{ . }}"{{ if eq $.Platform . }} selected{{ end }}>{{ . }}</option>{{ end }}
       </select>
       {{/* The "source" query parameter is still accepted by the backend for
            compatibility (old bookmarks / shared links), but the filter is no
            longer shown: import source is an internal field, not a visitor
            concern. */}}
-      <button type="submit" class="search-go">搜索</button>
+      <button type="submit" class="search-go">{{ .T "search" }}</button>
       {{ if and .Libraries .Controls.SubmitEnabled }}
       <button type="button" class="contribute-btn" id="openSubmit" aria-haspopup="dialog">
         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor"
              stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
-        <span>投稿</span>
+        <span>{{ .T "submitBtn" }}</span>
       </button>
       {{ end }}
       {{ if .FeedbackEnabled }}
       <button type="button" class="feedback-btn" id="openFeedback" aria-haspopup="dialog">
         <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor"
              stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 9.5a1.5 1.5 0 0 1-1.5 1.5H5l-2.5 2.5v-11A1.5 1.5 0 0 1 4 1h8a1.5 1.5 0 0 1 1.5 1.5z"/></svg>
-        <span>问题反馈</span>
+        <span>{{ .T "feedbackBtn" }}</span>
       </button>
       {{ end }}
     </form>
 
-    <p class="count">共 <b>{{ .Total }}</b> 条结果 · 第 {{ .Page }}/{{ .MaxPage }} 页{{ if .Featured }}<span class="count-x">精选</span>{{ end }}{{ if .Hot }}<span class="count-x" id="hotCountLabel">{{ if eq .HotMode "week" }}近7天热门{{ else }}累计热门{{ end }}</span>{{ end }}{{ if .SelLibrary }}<span class="count-x">{{ .LibName }}</span>{{ end }}{{ if .Q }}<span class="count-x">关键词「{{ .Q }}」</span>{{ end }}</p>
+    <p class="count">{{ .Tf "countLine" .Total .Page .MaxPage }}{{ if .Featured }}<span class="count-x">{{ .T "featured" }}</span>{{ end }}{{ if .Hot }}<span class="count-x" id="hotCountLabel">{{ if eq .HotMode "week" }}{{ .T "hotWeek" }}{{ else }}{{ .T "hotAll" }}{{ end }}</span>{{ end }}{{ if .SelLibrary }}<span class="count-x">{{ .LibName }}</span>{{ end }}{{ if .Q }}<span class="count-x">{{ .Tf "keywordFmt" .Q }}</span>{{ end }}</p>
   </div>
 </header>
 
 <div class="body">
 
-  <aside class="libbar" aria-label="发布库">
-    <p class="libbar-title">发布库</p>
+  <aside class="libbar" aria-label="{{ .T "library" }}">
+    <p class="libbar-title">{{ .T "library" }}</p>
     <nav class="lib-list">
-      <a class="lib{{ if not .SelLibrary }}{{ if not .Featured }}{{ if not .Hot }} on{{ end }}{{ end }}{{ end }}" href="{{ .Link "libraryId" 0 "featured" 0 "hot" 0 }}">全部链接</a>
-      {{ if .Controls.FeaturedTabEnabled }}<a class="lib{{ if .Featured }} on{{ end }}" href="{{ .Link "featured" 1 "libraryId" 0 "hot" 0 }}">⭐ 精选<span class="lib-num" title="精选链接 {{ .FeaturedCount }} 条">{{ .FeaturedCount }}</span></a>{{ end }}
-      {{ if .Controls.HotTabEnabled }}<a class="lib{{ if .Hot }} on{{ end }}" href="{{ .Link "hot" 1 "libraryId" 0 "featured" 0 }}">🔥 热门</a>{{ end }}
+      <a class="lib{{ if not .SelLibrary }}{{ if not .Featured }}{{ if not .Hot }} on{{ end }}{{ end }}{{ end }}" href="{{ .Link "libraryId" 0 "featured" 0 "hot" 0 }}">{{ .T "allLinks" }}</a>
+      {{ if .Controls.FeaturedTabEnabled }}<a class="lib{{ if .Featured }} on{{ end }}" href="{{ .Link "featured" 1 "libraryId" 0 "hot" 0 }}">⭐ {{ .T "featured" }}<span class="lib-num" title="{{ .Tf "featuredCountTitle" .FeaturedCount }}">{{ .FeaturedCount }}</span></a>{{ end }}
+      {{ if .Controls.HotTabEnabled }}<a class="lib{{ if .Hot }} on{{ end }}" href="{{ .Link "hot" 1 "libraryId" 0 "featured" 0 }}">🔥 {{ .T "hot" }}</a>{{ end }}
       {{ range .Libraries }}
       <a class="lib{{ if eq $.SelLibrary .ID }} on{{ end }}" href="{{ $.Link "libraryId" .ID "featured" 0 "hot" 0 }}"><span class="lib-name">{{ .Name }}</span></a>
       {{ end }}
@@ -86,9 +91,9 @@
 
   <main class="list">
     {{ if .Hot }}
-    <nav class="hot-switch" aria-label="热门榜单范围">
-      <a class="hot-switch-item{{ if eq .HotMode "1" }} on{{ end }}" data-hot="1"{{ if eq .HotMode "1" }} aria-current="page"{{ end }} href="{{ .Link "hot" 1 "featured" 0 "libraryId" 0 }}">累计热门</a>
-      <a class="hot-switch-item{{ if eq .HotMode "week" }} on{{ end }}" data-hot="week"{{ if eq .HotMode "week" }} aria-current="page"{{ end }} href="{{ .Link "hot" "week" "featured" 0 "libraryId" 0 }}">近7天热门</a>
+    <nav class="hot-switch" aria-label="{{ .T "hotRangeAria" }}">
+      <a class="hot-switch-item{{ if eq .HotMode "1" }} on{{ end }}" data-hot="1"{{ if eq .HotMode "1" }} aria-current="page"{{ end }} href="{{ .Link "hot" 1 "featured" 0 "libraryId" 0 }}">{{ .T "hotAll" }}</a>
+      <a class="hot-switch-item{{ if eq .HotMode "week" }} on{{ end }}" data-hot="week"{{ if eq .HotMode "week" }} aria-current="page"{{ end }} href="{{ .Link "hot" "week" "featured" 0 "libraryId" 0 }}">{{ .T "hotWeek" }}</a>
     </nav>
     {{ end }}
     {{ if .Items }}
@@ -99,15 +104,15 @@
           <h2 class="dl-title">{{ if .PrimaryURL }}<a class="dl-title-link" data-click-id="{{ .ID }}" href="{{ .PrimaryURL }}" target="_blank" rel="noopener noreferrer">{{ .Title }}</a>{{ else }}{{ .Title }}{{ end }}{{ if .Version }}<span class="dl-version">{{ .Version }}</span>{{ end }}</h2>
           {{ if or .LinkType .GroupName .Platform (and .IsStarred (not $.Featured)) }}
           <div class="dl-badges">
-            {{ if and .IsStarred (not $.Featured) }}<span class="bd bd-star" title="精选链接">⭐ 精选</span>{{ end }}
+            {{ if and .IsStarred (not $.Featured) }}<span class="bd bd-star" title="{{ $.T "featuredBadgeTitle" }}">⭐ {{ $.T "featured" }}</span>{{ end }}
             {{ if .LinkType }}<span class="bd">{{ .LinkType }}</span>{{ end }}
             {{ if .GroupName }}<span class="bd">{{ .GroupName }}</span>{{ end }}
             {{ if .Platform }}<span class="bd">{{ .Platform }}</span>{{ end }}
           </div>
           {{ end }}
           <span class="dl-top-right">
-            {{ if .CheckStatus }}{{ if .IsDead }}{{ if eq .CheckStatus "blocked" }}<span class="dl-check dead" title="最近一次检测未通过，该链接可能已失效">{{ .CheckStatusLabel }}</span>{{ else }}<span class="dl-check dead" title="最近一次检测未通过，该链接可能已失效">已失效</span>{{ end }}{{ else if eq .CheckStatus "ok" }}<span class="dl-check ok" title="最近一次检测可用">检测可用</span>{{ else }}<span class="dl-check other" title="最近一次检测：{{ .CheckStatusLabel }}">{{ .CheckStatusLabel }}</span>{{ end }}{{ end }}
-            {{ if .PrimaryURL }}<a class="dl-open" data-click-id="{{ .ID }}" href="{{ .PrimaryURL }}" target="_blank" rel="noopener noreferrer">打开</a>{{ end }}
+            {{ if .CheckStatus }}{{ if .IsDead }}{{ if eq .CheckStatus "blocked" }}<span class="dl-check dead" title="{{ $.T "checkDeadTitle" }}">{{ .CheckStatusLabel }}</span>{{ else }}<span class="dl-check dead" title="{{ $.T "checkDeadTitle" }}">{{ $.T "checkDead" }}</span>{{ end }}{{ else if eq .CheckStatus "ok" }}<span class="dl-check ok" title="{{ $.T "checkOkTitle" }}">{{ $.T "checkOk" }}</span>{{ else }}<span class="dl-check other" title="{{ $.Tf "checkOtherTitle" .CheckStatusLabel }}">{{ .CheckStatusLabel }}</span>{{ end }}{{ end }}
+            {{ if .PrimaryURL }}<a class="dl-open" data-click-id="{{ .ID }}" href="{{ .PrimaryURL }}" target="_blank" rel="noopener noreferrer">{{ $.T "open" }}</a>{{ end }}
           </span>
         </div>
 
@@ -117,9 +122,9 @@
           </div>
           {{ if or .ExtractCode .ExpireAt }}
           <div class="dl-code">
-            {{ if .ExtractCode }}<span class="dl-k">提取码</span><code class="dl-code-v">{{ .ExtractCode }}</code>
-            <button type="button" class="copy-btn" data-copy="{{ .ExtractCode }}">复制</button>{{ end }}
-            {{ if .ExpireAt }}<span class="dl-k">有效期至</span><span class="dl-code-v">{{ .ExpireAt }}</span>{{ end }}
+            {{ if .ExtractCode }}<span class="dl-k">{{ $.T "extractCode" }}</span><code class="dl-code-v">{{ .ExtractCode }}</code>
+            <button type="button" class="copy-btn" data-copy="{{ .ExtractCode }}">{{ $.T "copy" }}</button>{{ end }}
+            {{ if .ExpireAt }}<span class="dl-k">{{ $.T "validUntil" }}</span><span class="dl-code-v">{{ .ExpireAt }}</span>{{ end }}
           </div>
           {{ end }}
         </div>
@@ -130,30 +135,30 @@
           {{ if or .SubLinks .Tags }}
           <div class="dl-right">
             {{ if .SubLinks }}
-            <span class="dl-subs"><span class="dl-k">附属链接：</span>{{ range .SubLinks }}<a href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .URL }}">{{ if .Title }}{{ .Title }}{{ else }}{{ short .URL }}{{ end }}</a>{{ end }}</span>
+            <span class="dl-subs"><span class="dl-k">{{ $.T "subLinks" }}</span>{{ range .SubLinks }}<a href="{{ .URL }}" target="_blank" rel="noopener noreferrer" title="{{ .URL }}">{{ if .Title }}{{ .Title }}{{ else }}{{ short .URL }}{{ end }}</a>{{ end }}</span>
             {{ end }}
             {{ if .Tags }}<span class="dl-tags">{{ range .Tags }}<span class="htag">#{{ . }}</span>{{ end }}</span>{{ end }}
           </div>
           {{ end }}
           </div>
-          {{ if $.ShareBoxEnabled }}<button type="button" class="box-btn" data-box-id="{{ .ID }}" data-box-title="{{ .Title }}" data-box-url="{{ .PrimaryURL }}" aria-pressed="false" title="加入收纳箱，可导出或分享给好友">＋ 收纳</button>{{ end }}
+          {{ if $.ShareBoxEnabled }}<button type="button" class="box-btn" data-box-id="{{ .ID }}" data-box-title="{{ .Title }}" data-box-url="{{ .PrimaryURL }}" aria-pressed="false" title="{{ $.T "boxAddTitle" }}">{{ $.T "boxAdd" }}</button>{{ end }}
         </div>
       </article>
       {{ end }}
     </div>
     {{ else }}
-    <p class="empty">{{ if and .Featured (not (or .Q .Group .Tag .Platform)) }}还没有精选链接，管理员可以在管理端给链接加星。{{ else if and (eq .HotMode "week") (not (or .Q .Group .Tag .Platform)) }}近 7 天还没有链接被点击过，近7天热门榜会按近 7 天点击量自动生成。{{ else if and .Hot (not (or .Q .Group .Tag .Platform)) }}还没有链接被点击过，热门榜会按点击量自动生成。{{ else }}没有匹配的链接，换个关键词试试。{{ end }}</p>
+    <p class="empty">{{ if and .Featured (not (or .Q .Group .Tag .Platform)) }}{{ .T "emptyFeatured" }}{{ else if and (eq .HotMode "week") (not (or .Q .Group .Tag .Platform)) }}{{ .T "emptyHotWeek" }}{{ else if and .Hot (not (or .Q .Group .Tag .Platform)) }}{{ .T "emptyHot" }}{{ else }}{{ .T "emptyNone" }}{{ end }}</p>
     {{ end }}
 
     {{ if gt .TotalPages 1 }}
     <div class="pager">
-      {{ if gt .Page 1 }}<a href="{{ .Link "page" .PrevPage }}">上一页</a>{{ else }}<span class="disabled">上一页</span>{{ end }}
+      {{ if gt .Page 1 }}<a href="{{ .Link "page" .PrevPage }}">{{ .T "prevPage" }}</a>{{ else }}<span class="disabled">{{ .T "prevPage" }}</span>{{ end }}
       <span class="pager-now">{{ .Page }} / {{ .TotalPages }}</span>
-      {{ if lt .Page .TotalPages }}<a href="{{ .Link "page" .NextPage }}">下一页</a>{{ else }}<span class="disabled">下一页</span>{{ end }}
+      {{ if lt .Page .TotalPages }}<a href="{{ .Link "page" .NextPage }}">{{ .T "nextPage" }}</a>{{ else }}<span class="disabled">{{ .T "nextPage" }}</span>{{ end }}
       <label class="pager-size">
-        <span>每页</span>
-        <select onchange="if(this.value)location.href=this.value" aria-label="每页显示条数">
-          {{ range .PageSizes }}<option value="{{ if eq . $.PageSize }}{{ $.Link }}{{ else }}{{ $.Link "size" . }}{{ end }}"{{ if eq . $.PageSize }} selected{{ end }}>{{ . }} 条</option>{{ end }}
+        <span>{{ .T "perPage" }}</span>
+        <select onchange="if(this.value)location.href=this.value" aria-label="{{ .T "perPageAria" }}">
+          {{ range .PageSizes }}<option value="{{ if eq . $.PageSize }}{{ $.Link }}{{ else }}{{ $.Link "size" . }}{{ end }}"{{ if eq . $.PageSize }} selected{{ end }}>{{ $.Tf "itemsFmt" . }}</option>{{ end }}
         </select>
       </label>
     </div>
@@ -166,7 +171,7 @@
 <footer class="site-foot">
   {{ if .Site.Copyright }}<span>{{ .Site.Copyright }}</span>{{ end }}
   {{ if .Site.Icp }}<span>{{ .Site.Icp }}</span>{{ end }}
-  {{ if .Site.Contact }}<span>联系方式：{{ .Site.Contact }}</span>{{ end }}
+  {{ if .Site.Contact }}<span>{{ .T "contactLabel" }}{{ .Site.Contact }}</span>{{ end }}
 </footer>
 {{ end }}
 
@@ -174,19 +179,19 @@
      Not tied to .Libraries (box stays reachable even when every
      library is hidden), but gated by the super-admin master switch. */}}
 {{ if .ShareBoxEnabled }}
-<button type="button" class="box-fab" id="boxFab" aria-haspopup="dialog" title="打开收纳箱">
-  <span aria-hidden="true">📦</span> 收纳箱<span class="box-fab-num" id="boxFabNum" hidden>0</span>
+<button type="button" class="box-fab" id="boxFab" aria-haspopup="dialog" title="{{ .T "boxFabTitle" }}">
+  <span aria-hidden="true">📦</span> {{ .T "boxFab" }}<span class="box-fab-num" id="boxFabNum" hidden>0</span>
 </button>
 
 <dialog class="dlg dlg-box" id="boxDialog" aria-labelledby="boxTitle">
   <div class="dlg-card">
     <div class="dlg-head">
       <div>
-        <h2 class="dlg-title" id="boxTitle">📦 我的收纳箱</h2>
-        <p class="dlg-sub" id="boxSub">收纳上限 200 条；分享链接{{ if gt .ShareDailyLimit 0 }}每 IP 每天可生成 {{ .ShareDailyLimit }} 次{{ else }}每天生成次数不限{{ end }}，{{ .Controls.ShareExpireDays }} 天后过期。</p>
+        <h2 class="dlg-title" id="boxTitle">{{ .T "boxTitle" }}</h2>
+        <p class="dlg-sub" id="boxSub">{{ if gt .ShareDailyLimit 0 }}{{ .Tf "boxSubFmt" .ShareDailyLimit .Controls.ShareExpireDays }}{{ else }}{{ .Tf "boxSubUnlimitedFmt" .Controls.ShareExpireDays }}{{ end }}</p>
       </div>
       <div class="dlg-head-right">
-        <button type="button" class="dlg-x" data-box-close aria-label="关闭收纳箱">
+        <button type="button" class="dlg-x" data-box-close aria-label="{{ .T "boxCloseAria" }}">
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
                stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
         </button>
@@ -194,13 +199,13 @@
     </div>
 
     <div class="box-list" id="boxList"></div>
-    <p class="box-empty" id="boxEmpty">收纳箱还是空的，点卡片右下角的「＋ 收纳」把链接放进来。</p>
+    <p class="box-empty" id="boxEmpty">{{ .T "boxEmpty" }}</p>
 
     <div class="box-share" id="boxShare" hidden>
-      <label class="fg-label" for="boxShareURL">分享链接（{{ .Controls.ShareExpireDays }} 天内有效）</label>
+      <label class="fg-label" for="boxShareURL">{{ .Tf "shareLinkLabelFmt" .Controls.ShareExpireDays }}</label>
       <div class="box-share-row">
         <input class="fg-input" id="boxShareURL" type="text" readonly>
-        <button type="button" class="btn-primary" id="boxShareCopy">复制</button>
+        <button type="button" class="btn-primary" id="boxShareCopy">{{ .T "copy" }}</button>
       </div>
       <p class="box-share-note" id="boxShareNote"></p>
     </div>
@@ -209,10 +214,10 @@
     <div class="dlg-foot">
       <span class="dlg-note" id="boxCount"></span>
       <div class="dlg-btns box-btns">
-        <button type="button" class="btn-ghost box-clear" id="boxClear">清空</button>
-        <button type="button" class="btn-ghost" id="boxExportTxt">导出文本</button>
-        <button type="button" class="btn-ghost" id="boxExportHtml">导出书签</button>
-        <button type="button" class="btn-primary" id="boxShareBtn">生成分享链接</button>
+        <button type="button" class="btn-ghost box-clear" id="boxClear">{{ .T "boxClear" }}</button>
+        <button type="button" class="btn-ghost" id="boxExportTxt">{{ .T "exportTxt" }}</button>
+        <button type="button" class="btn-ghost" id="boxExportHtml">{{ .T "exportBookmarks" }}</button>
+        <button type="button" class="btn-primary" id="boxShareBtn">{{ .T "genShare" }}</button>
       </div>
     </div>
   </div>
@@ -224,13 +229,13 @@
   <div class="dlg-card">
     <div class="dlg-head">
       <div>
-        <h2 class="dlg-title" id="submitTitle">投稿链接</h2>
-        <p class="dlg-sub" id="submitSub">一次最多 10 条。每行粘贴一个链接，链接后可跟一段介绍；分组、平台、标签由管理员审核时分类。</p>
-        <p class="dlg-warn">请勿投稿违法或侵权内容</p>
+        <h2 class="dlg-title" id="submitTitle">{{ .T "submitTitle" }}</h2>
+        <p class="dlg-sub" id="submitSub">{{ .T "submitSubQuick" }}</p>
+        <p class="dlg-warn">{{ .T "submitWarn" }}</p>
       </div>
       <div class="dlg-head-right">
-        <button type="button" class="quick-link" id="quickToggle" aria-pressed="true">更多字段：逐条填写</button>
-        <button type="button" class="dlg-x" data-close aria-label="关闭投稿窗口">
+        <button type="button" class="quick-link" id="quickToggle" aria-pressed="true">{{ .T "quickToggleDraft" }}</button>
+        <button type="button" class="dlg-x" data-close aria-label="{{ .T "submitCloseAria" }}">
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
                stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
         </button>
@@ -244,48 +249,48 @@
       <datalist id="sd-platforms">{{ range .Cats.Platforms }}<option value="{{ . }}"></option>{{ end }}</datalist>
       <datalist id="sd-tags">{{ range .Cats.Tags }}<option value="{{ . }}"></option>{{ end }}</datalist>
       <div class="quick-mode" id="quickMode">
-        <label class="fg-label" for="quickInput">粘贴链接，每行一条（最多 10 条）</label>
+        <label class="fg-label" for="quickInput">{{ .T "quickLabel" }}</label>
         <textarea class="quick-input" id="quickInput" rows="11" maxlength="6000" spellcheck="false"
-                  placeholder="https://example.com/share/abc  资源介绍可写在链接后面&#10;https://example.com/share/def&#10;&#10;每行一个链接，链接后可跟一段介绍；分组/平台/标签由管理员审核时设置。"></textarea>
+                  placeholder="{{ .T "quickPlaceholder" }}"></textarea>
         <div class="quick-foot">
-          <span class="quick-hint">自动识别 http / https 链接；不带介绍的条目将用链接本身作为名称。</span>
-          <span class="quick-count"><b id="quickLines">0</b> / 10 条 · <b id="quickChars">0</b> / 6000 字符</span>
+          <span class="quick-hint">{{ .T "quickHint" }}</span>
+          <span class="quick-count"><b id="quickLines">0</b> / 10 {{ .T "quickCountItems" }} · <b id="quickChars">0</b> / 6000 {{ .T "quickCountChars" }}</span>
         </div>
       </div>
 
       <div id="draftMode" hidden>
       <div class="fg fg-full sub-toolbar">
-        <button type="button" class="sub-add" id="addDraftBtn">＋ 再加一条</button>
-        <span class="sub-hint">先点「克隆」复制上一行，再改链接和名称更快</span>
+        <button type="button" class="sub-add" id="addDraftBtn">{{ .T "addDraft" }}</button>
+        <span class="sub-hint">{{ .T "cloneHint" }}</span>
         <span class="sub-count" id="draftCount">1 / 10</span>
       </div>
 
       <div class="fg fg-full">
         <div class="sub-draft-labels" aria-hidden="true">
-          <span></span><span>链接形式</span><span>名称</span><span>URL</span><span>分组</span>
-          <span>平台</span><span>标签</span><span>版本</span><span>备注</span><span>操作</span>
+          <span></span><span>{{ .T "linkType" }}</span><span>{{ .T "name" }}</span><span>URL</span><span>{{ .T "group" }}</span>
+          <span>{{ .T "platform" }}</span><span>{{ .T "tag" }}</span><span>{{ .T "version" }}</span><span>{{ .T "remark" }}</span><span>{{ .T "actions" }}</span>
         </div>
         <div id="submitDrafts" class="sub-drafts"></div>
       </div>
       </div>
 
       <div class="fg fg-full">
-        <label class="fg-label" for="sf-lib">发布到</label>
+        <label class="fg-label" for="sf-lib">{{ .T "publishTo" }}</label>
         <select class="fg-input fg-select" id="sf-lib" name="libraryId">
           {{ range .Libraries }}<option value="{{ .ID }}"{{ if eq .ID $.DefaultLibrary }} selected{{ end }}>{{ .Name }}</option>{{ end }}
         </select>
       </div>
 
-      <div class="hp" aria-hidden="true"><label>网站<input type="text" id="sf-website" name="website" tabindex="-1" autocomplete="off"></label></div>
+      <div class="hp" aria-hidden="true"><label>{{ .T "honeypot" }}<input type="text" id="sf-website" name="website" tabindex="-1" autocomplete="off"></label></div>
 
       <p class="dlg-err" id="submitErr" role="alert" hidden></p>
     </form>
 
     <div class="dlg-foot">
-      <span class="dlg-note">提交后由管理员审核，通过即出现在列表里</span>
+      <span class="dlg-note">{{ .T "submitNote" }}</span>
       <div class="dlg-btns">
-        <button type="button" class="btn-ghost" data-close>取消</button>
-        <button type="button" class="btn-primary" id="submitBtn">提交投稿</button>
+        <button type="button" class="btn-ghost" data-close>{{ .T "cancel" }}</button>
+        <button type="button" class="btn-primary" id="submitBtn">{{ .T "submitSubmit" }}</button>
       </div>
     </div>
 
@@ -294,11 +299,11 @@
         <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor"
              stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
       </span>
-      <h3 class="done-title" id="doneTitle" tabindex="-1">投稿已提交</h3>
-      <p class="done-sub" id="doneSub">管理员审核通过后，它会出现在列表里。感谢分享。</p>
+      <h3 class="done-title" id="doneTitle" tabindex="-1">{{ .T "doneTitle" }}</h3>
+      <p class="done-sub" id="doneSub">{{ .T "doneSub" }}</p>
       <div class="done-btns">
-        <button type="button" class="btn-ghost" id="againBtn">再投一个</button>
-        <button type="button" class="btn-primary" data-close>完成</button>
+        <button type="button" class="btn-ghost" id="againBtn">{{ .T "again" }}</button>
+        <button type="button" class="btn-primary" data-close>{{ .T "finish" }}</button>
       </div>
     </div>
   </div>
@@ -310,11 +315,11 @@
   <div class="dlg-card">
     <div class="dlg-head">
       <div>
-        <h2 class="dlg-title" id="feedbackTitle">问题反馈</h2>
-        <p class="dlg-sub">链接打不开、内容不对，或有功能建议，都可以告诉管理员。</p>
+        <h2 class="dlg-title" id="feedbackTitle">{{ .T "fbTitle" }}</h2>
+        <p class="dlg-sub">{{ .T "fbSub" }}</p>
       </div>
       <div class="dlg-head-right">
-        <button type="button" class="dlg-x" data-fb-close aria-label="关闭问题反馈窗口">
+        <button type="button" class="dlg-x" data-fb-close aria-label="{{ .T "fbCloseAria" }}">
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
                stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
         </button>
@@ -323,33 +328,33 @@
 
     <form class="dlg-form" id="feedbackForm" novalidate>
       <div class="fg fg-full">
-        <label class="fg-label" for="fb-type">反馈类型</label>
+        <label class="fg-label" for="fb-type">{{ .T "fbTypeLabel" }}</label>
         <select class="fg-input fg-select" id="fb-type">
-          <option value="link_broken">链接失效</option>
-          <option value="content_error">内容错误</option>
-          <option value="suggestion">功能建议</option>
-          <option value="other">其他</option>
+          <option value="link_broken">{{ .T "fbTypeBroken" }}</option>
+          <option value="content_error">{{ .T "fbTypeContent" }}</option>
+          <option value="suggestion">{{ .T "fbTypeSuggestion" }}</option>
+          <option value="other">{{ .T "fbTypeOther" }}</option>
         </select>
       </div>
       <div class="fg fg-full">
-        <label class="fg-label" for="fb-content">反馈内容 <i class="req">*</i></label>
+        <label class="fg-label" for="fb-content">{{ .T "fbContentLabel" }} <i class="req">*</i></label>
         <textarea class="fg-input fg-area" id="fb-content" rows="5" maxlength="2000" spellcheck="false"
-                  placeholder="请描述问题，例如：哪个链接打不开、哪里写错了…"></textarea>
+                  placeholder="{{ .T "fbContentPh" }}"></textarea>
       </div>
       <div class="fg fg-full">
-        <label class="fg-label" for="fb-contact">联系方式（选填）</label>
+        <label class="fg-label" for="fb-contact">{{ .T "fbContactLabel" }}</label>
         <input class="fg-input" id="fb-contact" maxlength="200" autocomplete="off"
-               placeholder="邮箱 / 微信等，方便管理员回复你">
+               placeholder="{{ .T "fbContactPh" }}">
       </div>
-      <div class="hp" aria-hidden="true"><label>网站<input type="text" id="fb-website" tabindex="-1" autocomplete="off"></label></div>
+      <div class="hp" aria-hidden="true"><label>{{ .T "honeypot" }}<input type="text" id="fb-website" tabindex="-1" autocomplete="off"></label></div>
       <p class="dlg-err" id="feedbackErr" role="alert" hidden></p>
     </form>
 
     <div class="dlg-foot" id="feedbackFoot">
-      <span class="dlg-note">提交后管理员会在后台看到</span>
+      <span class="dlg-note">{{ .T "fbNote" }}</span>
       <div class="dlg-btns">
-        <button type="button" class="btn-ghost" data-fb-close>取消</button>
-        <button type="button" class="btn-primary" id="feedbackBtn">提交反馈</button>
+        <button type="button" class="btn-ghost" data-fb-close>{{ .T "cancel" }}</button>
+        <button type="button" class="btn-primary" id="feedbackBtn">{{ .T "fbSubmit" }}</button>
       </div>
     </div>
 
@@ -358,16 +363,40 @@
         <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor"
              stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
       </span>
-      <h3 class="done-title" tabindex="-1">反馈已提交</h3>
-      <p class="done-sub">感谢反馈，管理员会尽快处理。</p>
+      <h3 class="done-title" tabindex="-1">{{ .T "fbDoneTitle" }}</h3>
+      <p class="done-sub">{{ .T "fbDoneSub" }}</p>
       <div class="done-btns">
-        <button type="button" class="btn-primary" data-fb-close>完成</button>
+        <button type="button" class="btn-primary" data-fb-close>{{ .T "finish" }}</button>
       </div>
     </div>
   </div>
 </dialog>
 {{ end }}
 
+<script>
+// Front-site i18n: message table for the resolved page language
+// (cookie choice > site default), same wording as the template.
+var I18N = {{ .I18N }};
+function tf(key) {
+  var s = I18N[key] || key;
+  for (var i = 1; i < arguments.length; i++) s = s.replace(/%[ds]/, arguments[i]);
+  return s;
+}
+// Language switcher: persist the choice in a cookie (server renders
+// the next page directly in that language) and reload in place so
+// current filters survive.
+(function () {
+  var btns = document.querySelectorAll('.lang-switch button[data-lang]');
+  for (var i = 0; i < btns.length; i++) {
+    btns[i].addEventListener('click', function () {
+      var lang = this.getAttribute('data-lang');
+      document.cookie = 'durlinks_lang=' + lang + '; path=/; max-age=31536000; SameSite=Lax';
+      try { localStorage.setItem('durlinks_lang', lang); } catch (e) {}
+      location.reload();
+    });
+  }
+})();
+</script>
 <script>
 // Hot ranking switch state: ?hot=1 cumulative, ?hot=week last 7 days.
 // SSR already renders this state (HotMode); the script only re-syncs it.
@@ -385,7 +414,7 @@
   var hidden = document.querySelector('input[name="hot"]');
   if (hidden) hidden.value = hot;
   var label = document.getElementById('hotCountLabel');
-  if (label) label.textContent = hot === 'week' ? '近7天热门' : '累计热门';
+  if (label) label.textContent = hot === 'week' ? I18N.hotWeek : I18N.hotAll;
 })();
 
 // Click beacon for the hot list: main-URL clicks (title / 打开 / URL chips,
@@ -419,7 +448,7 @@ document.addEventListener('click', function (e) {
   var b = e.target.closest('.copy-btn');
   if (!b) return;
   var t = b.getAttribute('data-copy') || '';
-  var done = function () { b.textContent = '已复制'; setTimeout(function () { b.textContent = '复制'; }, 1200); };
+  var done = function () { b.textContent = I18N.copied; setTimeout(function () { b.textContent = I18N.copy; }, 1200); };
   if (navigator.clipboard && window.isSecureContext) {
     navigator.clipboard.writeText(t).then(done, done);
   } else {
@@ -485,24 +514,24 @@ document.addEventListener('click', function (e) {
     return '<div class="sub-draft">' +
       '<span class="sub-draft-no"></span>' +
       typeSelect(opt.linkType) +
-      ta('sd-title', '名称', opt.title) +
+      ta('sd-title', I18N.name, opt.title) +
       ta('sd-url', 'URL', opt.url) +
-      multiHTML('sd-group', 'sd-groups', '分组', opt.groupName) +
-      multiHTML('sd-platform', 'sd-platforms', '平台', opt.platform) +
-      multiHTML('sd-tags', 'sd-tags', '标签', opt.tags) +
-      ta('sd-version', '版本', opt.version) +
-      ta('sd-remark', '备注', opt.remark) +
-      '<span class="sub-draft-ops"><button type="button" class="sd-clone" title="复制这一行">克隆</button>' +
-      '<button type="button" class="sd-del" title="删除这一行">×</button></span>' +
-      '<label class="sub-draft-sub"><span>附属链接</span>' +
-      ta('sd-sub', '多个用换行或逗号分隔', opt.subLinks) + '</label>' +
+      multiHTML('sd-group', 'sd-groups', I18N.group, opt.groupName) +
+      multiHTML('sd-platform', 'sd-platforms', I18N.platform, opt.platform) +
+      multiHTML('sd-tags', 'sd-tags', I18N.tag, opt.tags) +
+      ta('sd-version', I18N.version, opt.version) +
+      ta('sd-remark', I18N.remark, opt.remark) +
+      '<span class="sub-draft-ops"><button type="button" class="sd-clone" title="' + I18N.cloneTitle + '">' + I18N.clone + '</button>' +
+      '<button type="button" class="sd-del" title="' + I18N.delRowTitle + '">×</button></span>' +
+      '<label class="sub-draft-sub"><span>' + I18N.subLinksLabel + '</span>' +
+      ta('sd-sub', I18N.subLinksPh, opt.subLinks) + '</label>' +
       '</div>';
   }
 
   // Link type: dropdown whose candidates come from the server's .Cats.LinkTypes (same source as the admin's new-link form)
   function typeSelect(val) {
     var opts = listOptions('sd-linktypes');
-    var html = '<select class="sd sd-type"><option value="">选择形式</option>';
+    var html = '<select class="sd sd-type"><option value="">' + I18N.chooseType + '</option>';
     for (var i = 0; i < opts.length; i++) {
       html += '<option value="' + esc(opts[i]) + '"' + (opts[i] === val ? ' selected' : '') + '>' + esc(opts[i]) + '</option>';
     }
@@ -551,7 +580,7 @@ document.addEventListener('click', function (e) {
       vals.forEach(function (v) {
         var c = document.createElement('span'); c.className = 'sd-chip';
         var t = document.createElement('span'); t.textContent = v;
-        var x = document.createElement('b'); x.textContent = '×'; x.title = '移除';
+        var x = document.createElement('b'); x.textContent = '×'; x.title = I18N.remove;
         x.onclick = function (e) { e.stopPropagation(); commit(values.filter(function (w) { return w !== v; })); renderMenu(); };
         c.appendChild(t); c.appendChild(x); chips.appendChild(c);
       });
@@ -575,7 +604,7 @@ document.addEventListener('click', function (e) {
       });
       if (!opts.length) {
         var e = document.createElement('div'); e.className = 'sd-opt';
-        e.textContent = kw ? '按回车添加「' + input.value.trim() + '」' : '暂无可选项，直接输入后回车';
+        e.textContent = kw ? tf('menuAddFmt', input.value.trim()) : I18N.menuNone;
         menu.appendChild(e);
       }
       opts.forEach(function (v) {
@@ -772,13 +801,11 @@ document.addEventListener('click', function (e) {
     if (quickMode) quickMode.hidden = !quickActive;
     if (draftMode) draftMode.hidden = quickActive;
     if (quickToggle) {
-      quickToggle.textContent = quickActive ? '更多字段：逐条填写' : '只想写链接，点击这里';
+      quickToggle.textContent = quickActive ? I18N.quickToggleDraft : I18N.quickToggleQuick;
       quickToggle.setAttribute('aria-pressed', quickActive ? 'true' : 'false');
     }
     if (submitSub) {
-      submitSub.textContent = quickActive
-        ? '一次最多 10 条。每行粘贴一个链接，链接后可跟一段介绍；分组、平台、标签由管理员审核时分类。'
-        : '一次最多 10 条。每行一条，字段与「新建链接」一致，输入框可以换行。';
+      submitSub.textContent = quickActive ? I18N.submitSubQuick : I18N.submitSubDraft;
     }
     clearError();
     if (quickActive) {
@@ -874,15 +901,15 @@ document.addEventListener('click', function (e) {
           if (!focusEl) focusEl = row.querySelector('.sd-url');
         }
       }
-      if (bad.length) showError('第 ' + bad.join('、') + ' 行 URL 无效，请修改或删除这些行后重新提交；其余内容已保留。');
-      else showError('上次提交因链接无效被退回，内容已保留，请检查后重新提交。');
+      if (bad.length) showError(tf('errBadRowsFmt', bad.join(I18N.listSep)));
+      else showError(I18N.errReturned);
     } else if (saved.text) {
       if (quickInput) quickInput.value = saved.text;
       updateQuick();
       if (saved.bad && saved.bad.length) {
-        showError('第 ' + saved.bad.join('、') + ' 行无有效链接，请修改或删除这些行后重新提交；其余链接已保留。');
+        showError(tf('errBadRows2Fmt', saved.bad.join(I18N.listSep)));
       } else {
-        showError('上次提交因链接无效被退回，原文已保留，请检查后重新提交。');
+        showError(I18N.errReturned2);
       }
     } else {
       return null;
@@ -902,7 +929,7 @@ document.addEventListener('click', function (e) {
     }
     if (!parsed.items.length) { goHomeOnInvalidURL(); return null; }
     if (parsed.items.length > MAX) {
-      showError('一次最多提交 ' + MAX + ' 条，当前识别到 ' + parsed.items.length + ' 条，请删减后再提交');
+      showError(tf('errTooManyFmt', MAX, parsed.items.length));
       return null;
     }
     return parsed.items;
@@ -925,7 +952,7 @@ document.addEventListener('click', function (e) {
     donePanel.hidden = true;
     busy = false;
     submitBtn.disabled = false;
-    submitBtn.textContent = '提交投稿';
+    submitBtn.textContent = I18N.submitSubmit;
     setQuick(true);
     if (quickInput) quickInput.value = '';
     updateQuick();
@@ -1007,10 +1034,10 @@ document.addEventListener('click', function (e) {
       draftKept = pre.kept;
       items = pre.kept.map(function (k) { return k.item; });
       if (!items.length) { goHomeOnInvalidURL(); return; }
-      if (items.length > MAX) { showError('一次最多提交 ' + MAX + ' 条'); return; }
+      if (items.length > MAX) { showError(tf('errTooManySimpleFmt', MAX)); return; }
       if (pre.bad.length) { saveDraftRestore(pre.bad); goHomeOnInvalidURL(); return; }
       for (var i = 0; i < pre.kept.length; i++) {
-        if (!pre.kept[i].item.title) { showError('第 ' + pre.kept[i].row + ' 行还没填名称'); return; }
+        if (!pre.kept[i].item.title) { showError(tf('errRowNameFmt', pre.kept[i].row)); return; }
       }
     }
     for (var k = 0; k < items.length; k++) {
@@ -1029,7 +1056,7 @@ document.addEventListener('click', function (e) {
 
     busy = true;
     submitBtn.disabled = true;
-    submitBtn.textContent = '提交中…';
+    submitBtn.textContent = I18N.submitting;
 
     fetch('/api/submit', {
       method: 'POST',
@@ -1038,7 +1065,7 @@ document.addEventListener('click', function (e) {
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
         if (!res.ok) {
-          var err = new Error((data && data.message) || '提交失败，请稍后再试');
+          var err = new Error((data && data.message) || I18N.submitFail);
           if (data && data.code) err.code = data.code;
           throw err;
         }
@@ -1050,10 +1077,9 @@ document.addEventListener('click', function (e) {
       donePanel.hidden = false;
       var skipped = (data && data.skipped && data.skipped.length) || 0;
       if (doneSub) {
-        doneSub.textContent = '投稿ID ' + (data && data.code ? data.code : '') + '，已提交 ' +
-          ((data && data.accepted) || items.length) + ' 条。' +
-          (skipped ? '有 ' + skipped + ' 条重复或已存在，已跳过。' : '') +
-          '管理员审核通过后会出现在列表里。';
+        doneSub.textContent = tf('doneSubFmt', (data && data.code ? data.code : ''), ((data && data.accepted) || items.length)) +
+          (skipped ? tf('doneSkippedFmt', skipped) : '') +
+          I18N.doneApproved;
       }
       var t = document.getElementById('doneTitle');
       if (t) t.focus();
@@ -1068,12 +1094,12 @@ document.addEventListener('click', function (e) {
         else saveDraftRestore([]);
         goHomeOnInvalidURL(); return;
       }
-      showError(err && err.message ? err.message : '网络异常，请稍后再试');
+      showError(err && err.message ? err.message : I18N.networkErr);
     }).then(function () {
       busy = false;
       if (!form.hidden) {
         submitBtn.disabled = false;
-        submitBtn.textContent = '提交投稿';
+        submitBtn.textContent = I18N.submitSubmit;
       }
     });
   });
@@ -1140,7 +1166,7 @@ document.addEventListener('click', function (e) {
     for (var i = 0; i < btns.length; i++) {
       var id = parseInt(btns[i].getAttribute('data-box-id'), 10);
       var on = has(id);
-      btns[i].textContent = on ? '✓ 已收纳' : '＋ 收纳';
+      btns[i].textContent = on ? I18N.boxCollected : I18N.boxAdd;
       btns[i].classList.toggle('on', on);
       btns[i].setAttribute('aria-pressed', on ? 'true' : 'false');
       var card = btns[i].closest ? btns[i].closest('.dl') : null;
@@ -1178,7 +1204,7 @@ document.addEventListener('click', function (e) {
       var rm = document.createElement('button');
       rm.type = 'button';
       rm.className = 'box-item-rm';
-      rm.textContent = '移除';
+      rm.textContent = I18N.remove;
       rm.addEventListener('click', function () {
         items = items.filter(function (x) { return x.id !== it.id; });
         save(items);
@@ -1192,7 +1218,7 @@ document.addEventListener('click', function (e) {
       listEl.appendChild(row);
     });
     emptyEl.hidden = items.length > 0;
-    countEl.textContent = items.length ? ('共 ' + items.length + ' 条') : '';
+    countEl.textContent = items.length ? tf('boxCountFmt', items.length) : '';
     var dis = items.length === 0;
     ['boxClear', 'boxExportTxt', 'boxExportHtml', 'boxShareBtn'].forEach(function (id) {
       var b = document.getElementById(id);
@@ -1209,7 +1235,7 @@ document.addEventListener('click', function (e) {
       items = items.filter(function (x) { return x.id !== id; });
     } else {
       if (items.length >= MAX) {
-        window.alert('收纳箱最多放 ' + MAX + ' 条，先导出或清空一些吧。');
+        window.alert(tf('boxFullFmt', MAX));
         return;
       }
       items.push({
@@ -1247,7 +1273,7 @@ document.addEventListener('click', function (e) {
 
   document.getElementById('boxClear').addEventListener('click', function () {
     if (!items.length) return;
-    if (!window.confirm('清空收纳箱里的 ' + items.length + ' 条链接？')) return;
+    if (!window.confirm(tf('boxClearConfirmFmt', items.length))) return;
     items = [];
     save(items);
     shareBox.hidden = true;
@@ -1282,7 +1308,7 @@ document.addEventListener('click', function (e) {
     var lines = items.map(function (it) {
       return (it.title || it.url) + '\n' + (it.url || '');
     });
-    download('收纳箱-' + stamp() + '.txt', lines.join('\n\n') + '\n', 'text/plain;charset=utf-8');
+    download(I18N.boxFileName + '-' + stamp() + '.txt', lines.join('\n\n') + '\n', 'text/plain;charset=utf-8');
   });
 
   document.getElementById('boxExportHtml').addEventListener('click', function () {
@@ -1295,9 +1321,9 @@ document.addEventListener('click', function (e) {
     var html = '<!DOCTYPE NETSCAPE-Bookmark-file-1>\n' +
       '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">\n' +
       '<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n' +
-      '    <DT><H3 ADD_DATE="' + now + '">收纳箱</H3>\n    <DL><p>\n' +
+      '    <DT><H3 ADD_DATE="' + now + '">' + I18N.boxFileName + '</H3>\n    <DL><p>\n' +
       rows.join('\n') + '\n    </DL><p>\n</DL><p>\n';
-    download('收纳箱-' + stamp() + '.html', html, 'text/html;charset=utf-8');
+    download(I18N.boxFileName + '-' + stamp() + '.html', html, 'text/html;charset=utf-8');
   });
 
   function copyText(t, done) {
@@ -1318,7 +1344,7 @@ document.addEventListener('click', function (e) {
     if (busy || !items.length) return;
     busy = true;
     shareBtn.disabled = true;
-    shareBtn.textContent = '生成中…';
+    shareBtn.textContent = I18N.genShareBusy;
     showErr('');
     fetch('/api/share-box', {
       method: 'POST',
@@ -1326,34 +1352,34 @@ document.addEventListener('click', function (e) {
       body: JSON.stringify({ linkIds: items.map(function (x) { return x.id; }) })
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
-        if (!res.ok) throw new Error((data && data.message) || '生成失败，请稍后再试');
+        if (!res.ok) throw new Error((data && data.message) || I18N.genShareFail);
         return data;
       });
     }).then(function (data) {
       var full = location.origin + data.url;
       shareURL.value = full;
       shareBox.hidden = false;
-      var note = '已生成，包含 ' + data.count + ' 条链接，链接已复制，发给好友即可。';
+      var note = tf('shareNoteFmt', data.count);
       if (data.requested && data.count < data.requested) {
-        note += '有 ' + (data.requested - data.count) + ' 条已不可见，未包含在分享里。';
+        note += tf('shareNoteHiddenFmt', data.requested - data.count);
       }
       shareNote.textContent = note;
       copyText(full, function () {});
       shareURL.select();
     }).catch(function (err) {
-      showErr(err && err.message ? err.message : '网络异常，请稍后再试');
+      showErr(err && err.message ? err.message : I18N.networkErr);
     }).then(function () {
       busy = false;
       shareBtn.disabled = items.length === 0;
-      shareBtn.textContent = '生成分享链接';
+      shareBtn.textContent = I18N.genShare;
     });
   });
 
   document.getElementById('boxShareCopy').addEventListener('click', function () {
     var b = this;
     copyText(shareURL.value, function () {
-      b.textContent = '已复制';
-      window.setTimeout(function () { b.textContent = '复制'; }, 1200);
+      b.textContent = I18N.copied;
+      window.setTimeout(function () { b.textContent = I18N.copy; }, 1200);
     });
   });
 
@@ -1405,11 +1431,11 @@ document.addEventListener('click', function (e) {
   btn.addEventListener('click', function () {
     if (busy) return;
     var content = document.getElementById('fb-content').value.trim();
-    if (!content) { showErr('请填写反馈内容'); return; }
+    if (!content) { showErr(I18N.fbErrEmpty); return; }
     showErr('');
     busy = true;
     btn.disabled = true;
-    btn.textContent = '提交中…';
+    btn.textContent = I18N.submitting;
     fetch('/api/feedback', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1421,7 +1447,7 @@ document.addEventListener('click', function (e) {
       })
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
-        if (!res.ok) throw new Error((data && data.message) || '提交失败，请稍后再试');
+        if (!res.ok) throw new Error((data && data.message) || I18N.submitFail);
         return data;
       });
     }).then(function () {
@@ -1433,11 +1459,11 @@ document.addEventListener('click', function (e) {
       var t = done.querySelector('.done-title');
       if (t) t.focus();
     }).catch(function (err) {
-      showErr(err && err.message ? err.message : '网络异常，请稍后再试');
+      showErr(err && err.message ? err.message : I18N.networkErr);
     }).then(function () {
       busy = false;
       btn.disabled = false;
-      btn.textContent = '提交反馈';
+      btn.textContent = I18N.fbSubmit;
     });
   });
 })();

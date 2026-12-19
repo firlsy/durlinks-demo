@@ -139,21 +139,22 @@ type feedbackRequest struct {
 // Maintenance mode and the master switch refuse exactly like
 // submissions (503 / 403); JSON-only blocks cross-site form spam.
 func (a *App) handleCreateFeedback(w http.ResponseWriter, r *http.Request) {
+	lang := a.apiLang(r)
 	if a.loadFrontControls().MaintenanceEnabled {
-		writeErr(w, http.StatusServiceUnavailable, "站点维护中，暂停问题反馈")
+		writeErr(w, http.StatusServiceUnavailable, tr(lang, "apiMaintFeedback"))
 		return
 	}
 	if !a.loadFeedbackEnabled() {
-		writeErr(w, http.StatusForbidden, "问题反馈功能已关闭")
+		writeErr(w, http.StatusForbidden, tr(lang, "apiFeedbackOff"))
 		return
 	}
 	if ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))); !strings.HasPrefix(ct, "application/json") {
-		writeErr(w, http.StatusUnsupportedMediaType, "请求格式不正确")
+		writeErr(w, http.StatusUnsupportedMediaType, tr(lang, "apiBadFormat"))
 		return
 	}
 	var req feedbackRequest
 	if err := decodeJSON(r, &req, feedbackMaxBody); err != nil {
-		writeErr(w, http.StatusBadRequest, "提交内容无法解析")
+		writeErr(w, http.StatusBadRequest, tr(lang, "apiUnparsable"))
 		return
 	}
 	if strings.TrimSpace(req.Website) != "" {
@@ -162,27 +163,27 @@ func (a *App) handleCreateFeedback(w http.ResponseWriter, r *http.Request) {
 	}
 	typ := strings.TrimSpace(req.Type)
 	if _, ok := feedbackTypes[typ]; !ok {
-		writeErr(w, http.StatusBadRequest, "请选择反馈类型")
+		writeErr(w, http.StatusBadRequest, tr(lang, "apiFbType"))
 		return
 	}
 	content := strings.TrimSpace(req.Content)
 	if content == "" {
-		writeErr(w, http.StatusBadRequest, "请填写反馈内容")
+		writeErr(w, http.StatusBadRequest, tr(lang, "fbErrEmpty"))
 		return
 	}
 	if utf8.RuneCountInString(content) > feedbackContentMax {
-		writeErr(w, http.StatusBadRequest, "反馈内容太长，请控制在 "+itoa(feedbackContentMax)+" 字以内")
+		writeErr(w, http.StatusBadRequest, trf(lang, "apiFbContentLongFmt", feedbackContentMax))
 		return
 	}
 	contact := strings.TrimSpace(req.Contact)
 	if utf8.RuneCountInString(contact) > feedbackContactMax {
-		writeErr(w, http.StatusBadRequest, "联系方式太长，请控制在 "+itoa(feedbackContactMax)+" 字以内")
+		writeErr(w, http.StatusBadRequest, trf(lang, "apiFbContactLongFmt", feedbackContactMax))
 		return
 	}
 	for _, s := range []string{content, contact} {
 		for _, ch := range s {
 			if (ch < 0x20 && ch != '\n' && ch != '\t') || ch == 0x7f {
-				writeErr(w, http.StatusBadRequest, "内容不能包含控制字符")
+				writeErr(w, http.StatusBadRequest, tr(lang, "apiControlChars"))
 				return
 			}
 		}
@@ -218,7 +219,7 @@ func (a *App) handleCreateFeedback(w http.ResponseWriter, r *http.Request) {
 		if n >= limit {
 			w.Header().Set("Retry-After", "3600")
 			writeErr(w, http.StatusTooManyRequests,
-				"同一个 IP 每小时最多反馈 "+itoa(limit)+" 次，请稍后再试")
+				trf(lang, "apiFbRateFmt", limit))
 			return
 		}
 	}

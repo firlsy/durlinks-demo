@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="{{ .Theme }}">
+<html lang="{{ .Lang }}" data-theme="{{ .Theme }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>{{ .SiteName }} · 收藏链接</title>
+<title>{{ .SiteName }} · {{ .T "collectTitleSuffix" }}</title>
 <link rel="icon" href="/console/assets/favicon.ico" type="image/x-icon" sizes="16x16 32x32 48x48 64x64">
 <link rel="apple-touch-icon" sizes="180x180" href="/console/assets/apple-touch-icon.png">
 <meta name="theme-color" content="#102542">
@@ -61,41 +61,49 @@
     <div class="brand-logo"><img src="/console/assets/logo.png" alt="" width="32" height="32"></div>
     <div>
       <div class="brand-name">{{ .SiteName }}</div>
-      <div class="brand-sub">一键收藏 · {{ .User }}</div>
+      <div class="brand-sub">{{ .T "collectBrandSub" }} · {{ .User }}</div>
     </div>
   </div>
   <div class="card">
-    <h1>收藏链接</h1>
-    <p class="lead">提交后生成识别任务，AI 自动补全标题、分组与标签；到任务中心预览确认后再导入，不会直接入库。</p>
+    <h1>{{ .T "collectH1" }}</h1>
+    <p class="lead">{{ .T "collectLead" }}</p>
 
     {{ if .Duplicates }}
     <div class="warn">
-      仓库里疑似已有这条链接（仍可继续收藏）：
+      {{ .T "collectDupIntro" }}
       <ul>
       {{ range .Duplicates }}
-        <li>{{ if .Exact }}已存在{{ else }}疑似重复（URL 变体）{{ end }}：「{{ .ExistingTitle }}」{{ if .LibraryName }}（{{ .LibraryName }}）{{ end }}<br><span class="u">{{ .ExistingURL }}</span></li>
+        <li>{{ if .Exact }}{{ $.T "collectDupExact" }}{{ else }}{{ $.T "collectDupVariant" }}{{ end }}：「{{ .ExistingTitle }}」{{ if .LibraryName }}（{{ .LibraryName }}）{{ end }}<br><span class="u">{{ .ExistingURL }}</span></li>
       {{ end }}
       </ul>
     </div>
     {{ end }}
 
-    <label for="collectTitle">标题</label>
-    <input id="collectTitle" type="text" value="{{ .Title }}" placeholder="页面标题（可改）">
-    <label for="collectUrl">链接</label>
+    <label for="collectTitle">{{ .T "collectTitleLabel" }}</label>
+    <input id="collectTitle" type="text" value="{{ .Title }}" placeholder="{{ .T "collectTitlePh" }}">
+    <label for="collectUrl">{{ .T "collectUrlLabel" }}</label>
     <input id="collectUrl" type="url" value="{{ .URL }}" placeholder="https://…">
     {{ if .URLError }}<div class="err">{{ .URLError }}</div>{{ end }}
-    <label for="collectLib">导入到发布库</label>
+    <label for="collectLib">{{ .T "collectLibLabel" }}</label>
     <select id="collectLib">
       {{ range .Libs }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}
     </select>
-    {{ if not .Libs }}<div class="err">没有可用的发布库（全部已全站隐藏），请先在管理端恢复一个发布库。</div>{{ end }}
+    {{ if not .Libs }}<div class="err">{{ .T "collectNoLib" }}</div>{{ end }}
     <div class="msg" id="collectMsg"></div>
     <div class="foot">
-      <button type="button" onclick="window.close()">取消</button>
-      <button type="button" class="primary" id="collectBtn" {{ if not .Libs }}disabled{{ end }}>创建识别任务</button>
+      <button type="button" onclick="window.close()">{{ .T "cancel" }}</button>
+      <button type="button" class="primary" id="collectBtn" {{ if not .Libs }}disabled{{ end }}>{{ .T "collectCreate" }}</button>
     </div>
   </div>
 </div>
+<script>
+var I18N = {{ .I18N }};
+function tf(key) {
+  var s = I18N[key] || key;
+  for (var i = 1; i < arguments.length; i++) s = s.replace(/%[ds]/, arguments[i]);
+  return s;
+}
+</script>
 <script>
 (function () {
   var btn = document.getElementById('collectBtn');
@@ -109,10 +117,10 @@
     var url = document.getElementById('collectUrl').value.trim();
     var title = document.getElementById('collectTitle').value.trim();
     var lib = Number(document.getElementById('collectLib').value || 0);
-    if (!url) { show('请填写链接地址', true); return; }
-    if (!lib) { show('请选择发布库', true); return; }
+    if (!url) { show(I18N.collectErrUrl, true); return; }
+    if (!lib) { show(I18N.collectErrLib, true); return; }
     btn.disabled = true;
-    btn.textContent = '创建中…';
+    btn.textContent = I18N.collectCreating;
     // One recognition line: "URL 标题" — URL first so a URL-looking
     // title can never be extracted as the link; the title rides
     // along so a page the server cannot fetch still lands with its
@@ -129,21 +137,21 @@
     }).then(function (r) {
       if (r.status === 401) {
         location.replace('/?next=' + encodeURIComponent(location.pathname + location.search));
-        throw new Error('登录已失效，正在跳转登录…');
+        throw new Error(I18N.collectErrLogin);
       }
       return r.json().catch(function () { return {}; }).then(function (data) {
-        if (!r.ok) throw new Error(data.message || ('创建失败（HTTP ' + r.status + '）'));
+        if (!r.ok) throw new Error(data.message || tf('collectErrCreateFmt', r.status));
         return data;
       });
     }).then(function (data) {
-      show('识别任务 #' + data.id + ' 已创建，正在打开任务中心…');
+      show(tf('collectDoneFmt', data.id));
       setTimeout(function () {
         location.href = '/console?view=tasks&task=' + data.id;
       }, 600);
     }).catch(function (e) {
       btn.disabled = false;
-      btn.textContent = '创建识别任务';
-      show(e.message || '创建失败', true);
+      btn.textContent = I18N.collectCreate;
+      show(e.message || I18N.collectErrFail, true);
     });
   });
 })();

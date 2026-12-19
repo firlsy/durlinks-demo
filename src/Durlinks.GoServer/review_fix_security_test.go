@@ -106,7 +106,7 @@ func TestNormalizeSubmitURLHardening(t *testing.T) {
 		"javascript:alert(1)",
 	}
 	for _, raw := range bad {
-		if _, err := normalizeSubmitURL(raw); err == nil {
+		if _, err := normalizeSubmitURL(raw, langZhCN); err == nil {
 			t.Errorf("normalizeSubmitURL(%q) 应拒绝", raw)
 		}
 	}
@@ -117,7 +117,7 @@ func TestNormalizeSubmitURLHardening(t *testing.T) {
 		"https://sub.example.co.uk/path": "https://sub.example.co.uk/path",
 	}
 	for raw, want := range good {
-		got, err := normalizeSubmitURL(raw)
+		got, err := normalizeSubmitURL(raw, langZhCN)
 		if err != nil || got != want {
 			t.Errorf("normalizeSubmitURL(%q) = %q, %v; want %q", raw, got, err, want)
 		}

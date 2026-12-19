@@ -7952,12 +7952,10 @@
   function notifyOn(id) { var e = notifyEl(id); return !!(e && e.checked); }
 
   // ---------- 系统设置标签页 (站点信息/外观主题/通知/数据与备份/个人设置) ----------
-  // One save bar for the whole page: 保存设置 saves the ACTIVE tab via
+  // Floating save bar (bottom-right): 保存设置 saves the ACTIVE tab via
   // that tab's existing endpoint (site-info / theme / notify); the
-  // 数据与备份 tab holds action panels (export/import) with their own
-  // buttons, so the save/restore buttons disable there. 恢复默认 only
-  // resets the active tab's form to defaults (confirm first) — nothing
-  // persists until 保存设置 is clicked.
+  // 数据与备份 / 个人设置 tabs hold action panels with their own
+  // buttons, so the save button disables there.
   var settingsTab = 'site';
   var settingsDirty = false;
   function settingsEl(id) { return document.getElementById(id); }
@@ -7982,13 +7980,8 @@
       panes[j].hidden = panes[j].getAttribute('data-stab-pane') !== tab;
     }
     var saveable = tab !== 'data' && tab !== 'profile';
-    var restorable = tab === 'site' || tab === 'theme';
-    ['settingsSaveBtn', 'settingsSaveBtn2'].forEach(function (id) {
-      var b = settingsEl(id);
-      if (b) { b.disabled = !saveable; b.title = saveable ? '' : (tab === 'profile' ? '个人设置使用面板内的按钮操作' : '数据与备份使用面板内的按钮操作'); }
-    });
-    var rb = settingsEl('settingsRestoreBtn');
-    if (rb) { rb.disabled = !restorable; rb.title = restorable ? '只恢复当前标签的表单默认值，保存后生效' : '当前标签没有可恢复的默认值'; }
+    var b = settingsEl('settingsSaveBtn2');
+    if (b) { b.disabled = !saveable; b.title = saveable ? '' : (tab === 'profile' ? '个人设置使用面板内的按钮操作' : '数据与备份使用面板内的按钮操作'); }
     try {
       var u = new URL(location.href);
       u.searchParams.set('stab', tab);
@@ -8001,36 +7994,6 @@
     else if (settingsTab === 'notify') { if (window.saveNotify) saveNotify(); clearSettingsDirty(); }
     else if (settingsTab === 'profile') flash('个人设置使用面板内的按钮操作');
     else flash('数据与备份使用面板内的按钮操作');
-  };
-  window.restoreSettingsDefaults = function () {
-    if (settingsTab === 'site') {
-      ask('恢复默认', '只恢复「站点信息」标签：清空名称/简称/副标题/联系方式/备案号/版权（回到内置 DurLinks-demo 品牌），收纳箱恢复开启、分享链接每日上限回到 10、有效期回到 90 天，前台管控回到默认（投稿/精选/热门/RSS 开，公告/维护关，每页 20，最新排序）。表单填好后还需点「保存设置」才生效。继续？', 'confirm', '', function () {
-        ['siteName', 'siteShortName', 'siteSubtitle', 'siteContact', 'siteIcp', 'siteCopyright', 'fcAnnounce', 'fcMaintenanceText'].forEach(function (id) {
-          var e = settingsEl(id); if (e) e.value = '';
-        });
-        var sdl = settingsEl('siteShareDailyLimit'); if (sdl) sdl.value = '10';
-        var sbe = settingsEl('siteShareBoxEnabled'); if (sbe) sbe.checked = true;
-        var fbe = settingsEl('siteFeedbackEnabled'); if (fbe) fbe.checked = true;
-        var fhl = settingsEl('siteFeedbackHourlyLimit'); if (fhl) fhl.value = '5';
-        var sed = settingsEl('siteShareExpireDays'); if (sed) sed.value = '90';
-        [['fcSubmit', true], ['fcFeaturedTab', true], ['fcHotTab', true], ['fcRss', true], ['fcAnnounceOn', false], ['fcMaintenance', false]].forEach(function (pair) {
-          var e = settingsEl(pair[0]); if (e) e.checked = pair[1];
-        });
-        var fps = settingsEl('fcPageSize'); if (fps) fps.value = '20';
-        var fds = settingsEl('fcDefaultSort'); if (fds) fds.value = 'latest';
-        updateSitePreview(); markSettingsDirty();
-      });
-    } else if (settingsTab === 'theme') {
-      ask('恢复默认', '只恢复「外观主题」标签：管理端与前台主题回到品牌奶油。还需点「保存设置」才生效，个人主题不受影响。继续？', 'confirm', '', function () {
-        var a = settingsEl('adminThemeSel'), b = settingsEl('publicThemeSel');
-        if (a) a.value = 'cream';
-        if (b) b.value = 'cream';
-        if (window.previewAdminTheme) previewAdminTheme();
-        markSettingsDirty();
-      });
-    } else {
-      flash('当前标签没有可恢复的默认值');
-    }
   };
 
   // ---------- 站点信息 ----------
@@ -8062,6 +8025,8 @@
       if (fbe) fbe.checked = d.feedbackEnabled !== false;
       var fhl = settingsEl('siteFeedbackHourlyLimit');
       if (fhl) fhl.value = (d.feedbackHourlyLimit == null ? 5 : d.feedbackHourlyLimit);
+      var sdl2 = settingsEl('siteDefaultLanguage');
+      if (sdl2) sdl2.value = d.defaultLanguage || 'zh-CN';
       var fc = d.frontControls || {};
       var sed = settingsEl('siteShareExpireDays');
       if (sed) sed.value = (fc.shareExpireDays == null ? 90 : fc.shareExpireDays);
@@ -8142,6 +8107,8 @@
       if (isNaN(fhl) || fhl < 0 || fhl > 1000) { flash('问题反馈每小时上限须在 0–1000 之间（0 表示不限）', true); return; }
       payload.feedbackHourlyLimit = fhl;
     }
+    var langEl = settingsEl('siteDefaultLanguage');
+    if (langEl) payload.defaultLanguage = langEl.value || 'zh-CN';
     if (settingsEl('fcSubmit')) {
       var sed = parseInt((settingsEl('siteShareExpireDays') || {}).value, 10);
       if (isNaN(sed) || sed < 1 || sed > 3650) { flash('分享链接有效期须在 1–3650 天之间', true); return; }

@@ -255,41 +255,46 @@ func submitHostIsPrivate(host string) bool {
 // Embedded credentials (userinfo) and private/loopback hosts are rejected:
 // a public submission is displayed to every visitor and probed by the check
 // tasks, so it must not carry credentials or point inside the network.
-func normalizeSubmitURL(raw string) (string, error) {
+func normalizeSubmitURL(raw, lang string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", errors.New("请填写链接地址")
+		return "", errors.New(tr(lang, "collectErrUrl"))
 	}
 	if len(s) > linkCapURLBytes {
-		return "", errors.New("链接过长")
+		return "", errors.New(tr(lang, "collectErrTooLong"))
 	}
 	if !strings.Contains(s, "://") {
 		s = "https://" + strings.TrimLeft(s, "/")
 	}
 	cleaned, err := sanitizeLinkURL(s)
 	if err != nil {
-		return "", err
+		// sanitizeLinkURL is shared with the admin console (Chinese);
+		// translate its one visitor-facing message here.
+		if scheme, ok := strings.CutPrefix(err.Error(), "不允许的链接协议："); ok {
+			return "", errors.New(trf(lang, "apiUrlSchemeFmt", strings.TrimSuffix(scheme, ":")))
+		}
+		return "", errors.New(tr(lang, "collectErrBadFormat"))
 	}
 	u, err := url.Parse(cleaned)
 	if err != nil || u.Host == "" {
-		return "", errors.New("链接格式不正确，请检查一下")
+		return "", errors.New(tr(lang, "collectErrBadFormat"))
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "http", "https":
 	default:
-		return "", errors.New("只支持 http / https 链接")
+		return "", errors.New(tr(lang, "apiUrlScheme"))
 	}
 	if u.User != nil {
-		return "", errors.New("链接不能包含用户名或密码")
+		return "", errors.New(tr(lang, "collectErrCred"))
 	}
 	host := u.Hostname()
 	if submitHostIsPrivate(host) {
-		return "", errors.New("链接不能指向本机或内网地址")
+		return "", errors.New(tr(lang, "apiUrlPrivate"))
 	}
 	// A public host needs a dot (domain or IPv4); bare names and loose
 	// single-number IPs are not accepted as public links.
 	if !strings.Contains(host, ".") && net.ParseIP(host) == nil {
-		return "", errors.New("链接格式不正确，请检查一下")
+		return "", errors.New(tr(lang, "collectErrBadFormat"))
 	}
 	return u.String(), nil
 }
@@ -300,7 +305,7 @@ func normalizeSubmitURL(raw string) (string, error) {
 //
 // An atom over the shared cap is rejected with an error instead of silently
 // truncated: the submitter must see that their text was too long.
-func multiValue(raw string, maxItems int) (string, error) {
+func multiValue(raw string, maxItems int, lang string) (string, error) {
 	raw = strings.ReplaceAll(raw, "，", ",")
 	raw = strings.ReplaceAll(raw, "\r\n", "\n")
 	raw = strings.ReplaceAll(raw, "\n", ",")
@@ -311,7 +316,7 @@ func multiValue(raw string, maxItems int) (string, error) {
 			continue
 		}
 		if utf8.RuneCountInString(v) > linkCapGroup {
-			return "", errors.New("单个分组/平台不能超过 " + itoa(linkCapGroup) + " 个字符")
+			return "", errors.New(trf(lang, "apiMultiTooLongFmt", linkCapGroup))
 		}
 		out = append(out, v)
 		if len(out) >= maxItems {
@@ -324,7 +329,7 @@ func multiValue(raw string, maxItems int) (string, error) {
 // cleanTags normalizes tags: strips leading #, deduplicates, caps count and length; newlines / commas both separate.
 //
 // A tag over the cap is rejected with an error instead of silently truncated.
-func cleanTags(raw []string) ([]string, error) {
+func cleanTags(raw []string, lang string) ([]string, error) {
 	out := make([]string, 0, len(raw))
 	for _, t := range raw {
 		t = strings.ReplaceAll(t, "，", ",")
@@ -336,7 +341,7 @@ func cleanTags(raw []string) ([]string, error) {
 				continue
 			}
 			if utf8.RuneCountInString(v) > submitMaxTagLen {
-				return nil, errors.New("单个标签不能超过 " + itoa(submitMaxTagLen) + " 个字符")
+				return nil, errors.New(trf(lang, "apiTagTooLongFmt", submitMaxTagLen))
 			}
 			out = append(out, v)
 			if len(out) >= submitMaxTags {
@@ -377,7 +382,7 @@ func cleanSubLinks(raw []string) []SubLinkDto {
 			if u == "" {
 				continue
 			}
-			cleaned, err := normalizeSubmitURL(u)
+			cleaned, err := normalizeSubmitURL(u, langZhCN)
 			if err != nil || cleaned == "" || seen[cleaned] {
 				continue
 			}
@@ -401,22 +406,23 @@ type submitSkipped struct {
 // One submission carries 1-10 items and generates a submission ID (a Submissions batch);
 // all items enter pending review with IsHidden=true.
 func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
+	lang := a.apiLang(r)
 	if controls := a.loadFrontControls(); controls.MaintenanceEnabled {
-		writeErr(w, http.StatusServiceUnavailable, "站点维护中，暂停投稿")
+		writeErr(w, http.StatusServiceUnavailable, tr(lang, "apiMaintSubmit"))
 		return
 	} else if !controls.SubmitEnabled {
-		writeErr(w, http.StatusForbidden, "投稿功能已关闭")
+		writeErr(w, http.StatusForbidden, tr(lang, "apiSubmitOff"))
 		return
 	}
 	// Accept JSON only: cross-site forms can't send this Content-Type (it triggers a
 	// preflight), which also blocks a batch of junk submissions.
 	if ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))); !strings.HasPrefix(ct, "application/json") {
-		writeErr(w, http.StatusUnsupportedMediaType, "请求格式不正确")
+		writeErr(w, http.StatusUnsupportedMediaType, tr(lang, "apiBadFormat"))
 		return
 	}
 	var req submitLinkRequest
 	if err := decodeJSON(r, &req, submitMaxBody); err != nil {
-		writeErr(w, http.StatusBadRequest, "提交内容无法解析")
+		writeErr(w, http.StatusBadRequest, tr(lang, "apiUnparsable"))
 		return
 	}
 	// Honeypot hit: give bots the illusion of success; nothing is written.
@@ -435,11 +441,11 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		}}
 	}
 	if len(items) == 0 {
-		writeErr(w, http.StatusBadRequest, "请至少填写一条链接")
+		writeErr(w, http.StatusBadRequest, tr(lang, "apiNeedOne"))
 		return
 	}
 	if len(items) > submitMaxItemsPerBatch {
-		writeErr(w, http.StatusBadRequest, "一次最多提交 10 条链接")
+		writeErr(w, http.StatusBadRequest, tr(lang, "apiTooMany"))
 		return
 	}
 
@@ -450,7 +456,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if kind == IPRuleBlack {
-		writeErr(w, http.StatusForbidden, "当前 IP 已被限制投稿")
+		writeErr(w, http.StatusForbidden, tr(lang, "apiIPBlocked"))
 		return
 	}
 	// Count limit is enforced inside the transaction; see the note after Begin below.
@@ -462,7 +468,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(libs) == 0 {
-		writeErr(w, http.StatusBadRequest, "暂时没有可投稿的发布库")
+		writeErr(w, http.StatusBadRequest, tr(lang, "apiNoLibrary"))
 		return
 	}
 	libID := libs[0].ID
@@ -478,7 +484,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !found {
-			writeErr(w, http.StatusBadRequest, "发布库不存在")
+			writeErr(w, http.StatusBadRequest, tr(lang, "apiLibraryMissing"))
 			return
 		}
 	}
@@ -515,16 +521,16 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 			title = urlText
 		}
 		if utf8.RuneCountInString(title) > linkCapTitle {
-			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条：名称太长，请控制在 "+itoa(linkCapTitle)+" 字以内")
+			writeErr(w, http.StatusBadRequest, trf(lang, "apiRowFmt", i+1, trf(lang, "apiNameTooLongFmt", linkCapTitle)))
 			return
 		}
-		linkURL, err := normalizeSubmitURL(urlText)
+		linkURL, err := normalizeSubmitURL(urlText, lang)
 		if err != nil {
-			writeErrCode(w, http.StatusBadRequest, submitErrInvalidURL, "第 "+itoa(i+1)+" 条："+err.Error())
+			writeErrCode(w, http.StatusBadRequest, submitErrInvalidURL, trf(lang, "apiRowFmt", i+1, err.Error()))
 			return
 		}
 		if inBatch[linkURL] {
-			skipped = append(skipped, submitSkipped{URL: linkURL, Reason: "本次提交里重复"})
+			skipped = append(skipped, submitSkipped{URL: linkURL, Reason: tr(lang, "apiDupInBatch")})
 			continue
 		}
 		inBatch[linkURL] = true
@@ -533,41 +539,41 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		// from submitters that their text was cut.
 		remark := strings.TrimSpace(raw.Remark)
 		if utf8.RuneCountInString(remark) > linkCapRemark {
-			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条：备注太长，请控制在 "+itoa(linkCapRemark)+" 字以内")
+			writeErr(w, http.StatusBadRequest, trf(lang, "apiRowFmt", i+1, trf(lang, "apiRemarkTooLongFmt", linkCapRemark)))
 			return
 		}
-		group, err := multiValue(raw.GroupName, 3)
+		group, err := multiValue(raw.GroupName, 3, lang)
 		if err != nil {
-			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条："+err.Error())
+			writeErr(w, http.StatusBadRequest, trf(lang, "apiRowFmt", i+1, err.Error()))
 			return
 		}
 		if group == "" {
 			group = "未分类"
 		}
-		tags, err := cleanTags(raw.Tags)
+		tags, err := cleanTags(raw.Tags, lang)
 		if err != nil {
-			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条："+err.Error())
+			writeErr(w, http.StatusBadRequest, trf(lang, "apiRowFmt", i+1, err.Error()))
 			return
 		}
 		tagsJSON, _ := json.Marshal(tags)
-		platform, err := multiValue(raw.Platform, 3)
+		platform, err := multiValue(raw.Platform, 3, lang)
 		if err != nil {
-			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条："+err.Error())
+			writeErr(w, http.StatusBadRequest, trf(lang, "apiRowFmt", i+1, err.Error()))
 			return
 		}
 		version := strings.TrimSpace(raw.Version)
 		if utf8.RuneCountInString(version) > linkCapVersion {
-			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条：版本太长，请控制在 "+itoa(linkCapVersion)+" 字以内")
+			writeErr(w, http.StatusBadRequest, trf(lang, "apiRowFmt", i+1, trf(lang, "apiVersionTooLongFmt", linkCapVersion)))
 			return
 		}
 		extract := strings.TrimSpace(raw.ExtractCode)
 		if utf8.RuneCountInString(extract) > linkCapExtractCode {
-			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条：提取码太长，请控制在 "+itoa(linkCapExtractCode)+" 字以内")
+			writeErr(w, http.StatusBadRequest, trf(lang, "apiRowFmt", i+1, trf(lang, "apiExtractTooLongFmt", linkCapExtractCode)))
 			return
 		}
 		expire := strings.TrimSpace(raw.ExpireAt)
 		if utf8.RuneCountInString(expire) > linkCapExpireAt {
-			writeErr(w, http.StatusBadRequest, "第 "+itoa(i+1)+" 条：有效期太长，请控制在 "+itoa(linkCapExpireAt)+" 字以内")
+			writeErr(w, http.StatusBadRequest, trf(lang, "apiRowFmt", i+1, trf(lang, "apiExpireTooLongFmt", linkCapExpireAt)))
 			return
 		}
 		candidates = append(candidates, prepared{
@@ -585,9 +591,9 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(candidates) == 0 {
 		if len(skipped) > 0 {
-			writeErr(w, http.StatusConflict, "这些链接都已经在仓库里了")
+			writeErr(w, http.StatusConflict, tr(lang, "apiAllExist"))
 		} else {
-			writeErr(w, http.StatusBadRequest, "请至少填写一条链接")
+			writeErr(w, http.StatusBadRequest, tr(lang, "apiNeedOne"))
 		}
 		return
 	}
@@ -626,7 +632,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		}
 		if n >= submitMaxBatchesPerHour {
 			w.Header().Set("Retry-After", "3600")
-			writeErr(w, http.StatusTooManyRequests, "同一个 IP 每小时最多提交 10 次，请稍后再试")
+			writeErr(w, http.StatusTooManyRequests, tr(lang, "apiRateSubmit"))
 			return
 		}
 	}
@@ -642,7 +648,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	} else if !ok {
-		writeErr(w, http.StatusBadRequest, "发布库不存在")
+		writeErr(w, http.StatusBadRequest, tr(lang, "apiLibraryMissing"))
 		return
 	}
 	var visibleOnWeb any
@@ -650,7 +656,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		writeInternalErr(w, err)
 		return
 	} else if !scanBool(visibleOnWeb) {
-		writeErr(w, http.StatusBadRequest, "发布库不存在")
+		writeErr(w, http.StatusBadRequest, tr(lang, "apiLibraryMissing"))
 		return
 	}
 
@@ -676,9 +682,9 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if dup > 0 {
-			reason := "仓库里已经有了"
+			reason := tr(lang, "apiDupExists")
 			if autoHidden > 0 {
-				reason = "该链接因多次检测失效已被自动隐藏，可联系管理员恢复"
+				reason = tr(lang, "apiDupAutoHidden")
 			}
 			skipped = append(skipped, submitSkipped{URL: c0.url, Reason: reason})
 			continue
@@ -686,7 +692,7 @@ func (a *App) handleSubmitLink(w http.ResponseWriter, r *http.Request) {
 		ready = append(ready, c0)
 	}
 	if len(ready) == 0 {
-		writeErr(w, http.StatusConflict, "这些链接都已经在仓库里了")
+		writeErr(w, http.StatusConflict, tr(lang, "apiAllExist"))
 		return
 	}
 

@@ -472,14 +472,14 @@ func TestBackendAClamps(t *testing.T) {
 
 // Frontend support 1: browser-source failure does not grey the card.
 func TestBackendAWebIsDeadExcludesBrowser(t *testing.T) {
-	browser := toLinkView(LinkDto{CheckStatus: "broken", CheckStatusLabel: "已失效", CheckSource: "browser"})
+	browser := toLinkView(LinkDto{CheckStatus: "broken", CheckStatusLabel: "已失效", CheckSource: "browser"}, langZhCN)
 	if browser.IsDead {
 		t.Error("browser 失败不应置灰")
 	}
 	if browser.CheckStatus != "broken" {
 		t.Error("CheckStatus 本身应保留展示")
 	}
-	server := toLinkView(LinkDto{CheckStatus: "broken", CheckSource: "server"})
+	server := toLinkView(LinkDto{CheckStatus: "broken", CheckSource: "server"}, langZhCN)
 	if !server.IsDead {
 		t.Error("server 失败应置灰")
 	}
@@ -492,7 +492,7 @@ func TestBackendAWebIsDeadExcludesBrowser(t *testing.T) {
 	}
 	items := []LinkDto{{ID: link, CheckStatus: "broken"}}
 	a.fillCheckSources(items)
-	if items[0].CheckSource != "browser" || toLinkView(items[0]).IsDead {
+	if items[0].CheckSource != "browser" || toLinkView(items[0], langZhCN).IsDead {
 		t.Errorf("fillCheckSources = %q, IsDead 应为 false", items[0].CheckSource)
 	}
 }

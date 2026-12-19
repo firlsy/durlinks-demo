@@ -126,6 +126,7 @@ func (a *App) siteInfoResponse() map[string]any {
 		"shareBoxEnabled":     a.loadShareBoxEnabled(),
 		"feedbackEnabled":     a.loadFeedbackEnabled(),
 		"feedbackHourlyLimit": a.loadFeedbackHourlyLimit(),
+		"defaultLanguage":     a.loadDefaultLanguage(),
 		"frontControls":       a.loadFrontControls(),
 	}
 }
@@ -147,6 +148,9 @@ func (a *App) handleSaveSiteInfo(w http.ResponseWriter, r *http.Request) {
 		// omitted (older client) keeps the current values.
 		FeedbackEnabled     *bool `json:"feedbackEnabled"`
 		FeedbackHourlyLimit *int  `json:"feedbackHourlyLimit"`
+		// DefaultLanguage: pointer like the pairs above, omitted
+		// (older client) keeps the current site default.
+		DefaultLanguage *string `json:"defaultLanguage"`
 		// FrontControls fields are pointers merged onto the current
 		// values: omitted (older client) keeps, present replaces.
 		FrontControls *struct {
@@ -181,6 +185,10 @@ func (a *App) handleSaveSiteInfo(w http.ResponseWriter, r *http.Request) {
 		(*req.FeedbackHourlyLimit < 0 || *req.FeedbackHourlyLimit > feedbackHourlyLimitMax) {
 		writeErr(w, http.StatusBadRequest,
 			"问题反馈每小时上限须在 0–"+strconv.Itoa(feedbackHourlyLimitMax)+" 之间（0 表示不限）")
+		return
+	}
+	if req.DefaultLanguage != nil && !validLang(*req.DefaultLanguage) {
+		writeErr(w, http.StatusBadRequest, "全站默认语言不合法")
 		return
 	}
 	var fc *frontControls
@@ -266,6 +274,13 @@ func (a *App) handleSaveSiteInfo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		detail += " 反馈每小时上限=" + strconv.Itoa(*req.FeedbackHourlyLimit)
+	}
+	if req.DefaultLanguage != nil {
+		if err := a.saveDefaultLanguage(*req.DefaultLanguage); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+		detail += " 全站默认语言=" + *req.DefaultLanguage
 	}
 	if fc != nil {
 		if err := a.saveFrontControls(*fc); err != nil {

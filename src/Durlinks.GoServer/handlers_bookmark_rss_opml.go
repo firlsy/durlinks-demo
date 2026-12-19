@@ -828,17 +828,18 @@ func (a *App) handleRSS(w http.ResponseWriter, r *http.Request) {
 	join, where, args := a.db.buildLinkWhere(q, true)
 	order := ` ORDER BY l."CreatedAt" DESC, l."Id" DESC`
 	var orderArgs []any
-	feedName, selfPath := "最新收录", "/rss.xml"
+	lang := a.pageLang(r)
+	feedName, selfPath := tr(lang, "rssLatest"), "/rss.xml"
 	if featured || hot || hotWeek {
 		// Same tie-breaking as the SSR tabs (Id ASC), not a second copy.
 		order, orderArgs = featuredOrderBy(q)
 	}
 	if featured {
-		feedName, selfPath = "精选", "/rss.xml?featured=1"
+		feedName, selfPath = tr(lang, "rssFeatured"), "/rss.xml?featured=1"
 	} else if hot {
-		feedName, selfPath = "热门", "/rss.xml?hot=1"
+		feedName, selfPath = tr(lang, "rssHot"), "/rss.xml?hot=1"
 	} else if hotWeek {
-		feedName, selfPath = "近7天热门", "/rss.xml?hot=week"
+		feedName, selfPath = tr(lang, "rssHotWeek"), "/rss.xml?hot=week"
 	}
 	rows, err := a.db.sql.Query(a.db.Rebind(`SELECT l."Id", l."Title", l."Url", COALESCE(l."Summary",''), l."GroupName", l."CreatedAt"
 		FROM "Links" l LEFT JOIN "PublishLibraries" lib ON lib."Id" = l."LibraryId"`+join+where+order+` LIMIT ?`),
@@ -854,8 +855,8 @@ func (a *App) handleRSS(w http.ResponseWriter, r *http.Request) {
 	doc.AtomNS = "http://www.w3.org/2005/Atom"
 	doc.Channel.Title = "DurLinks-demo · " + feedName
 	doc.Channel.Link = base + "/"
-	doc.Channel.Description = "DurLinks-demo 链接仓库" + feedName
-	doc.Channel.Language = "zh-CN"
+	doc.Channel.Description = "DurLinks-demo " + tr(lang, "subtitleDefault") + " · " + feedName
+	doc.Channel.Language = lang
 	doc.Channel.AtomLink.Href = base + selfPath
 	doc.Channel.AtomLink.Rel = "self"
 	doc.Channel.AtomLink.Type = "application/rss+xml"

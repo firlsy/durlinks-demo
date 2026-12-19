@@ -442,15 +442,15 @@ func TestFeaturedEmptyStateCopy(t *testing.T) {
 		return rec.Body.String()
 	}
 
-	if html := get("/?featured=1"); !strings.Contains(html, "还没有精选链接") {
+	if html := get("/?featured=1"); !strings.Contains(html, `<p class="empty">还没有精选链接`) {
 		t.Fatal("精选为空时应显示“还没有精选链接”")
 	}
 	insertFeaturedLink(t, a, "empty-copy-starred", libID, true, "2026-01-01T10:00:00Z", false, 0)
 	filtered := get("/?featured=1&q=不存在的关键词")
-	if strings.Contains(filtered, "还没有精选链接") {
+	if strings.Contains(filtered, `<p class="empty">还没有精选链接`) {
 		t.Fatal("精选有链接但被搜索筛空时不应显示“还没有精选链接”")
 	}
-	if !strings.Contains(filtered, "没有匹配的链接") {
+	if !strings.Contains(filtered, `<p class="empty">没有匹配的链接`) {
 		t.Fatal("精选被搜索筛空时应显示通用空态文案")
 	}
 }

@@ -200,9 +200,10 @@ func (a *App) renderMaintenance(w http.ResponseWriter, r *http.Request, fc front
 	if !fc.MaintenanceEnabled {
 		return false
 	}
+	lang := a.pageLang(r)
 	text := fc.MaintenanceText
 	if text == "" {
-		text = "站点维护中，请稍后再来。"
+		text = tr(lang, "maintDefaultText")
 	}
 	site := a.loadSiteInfo().withDefaults()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -212,13 +213,13 @@ func (a *App) renderMaintenance(w http.ResponseWriter, r *http.Request, fc front
 	if r.Method == http.MethodHead {
 		return true
 	}
-	body := "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">" +
+	body := "<!doctype html><html lang=\"" + lang + "\"><head><meta charset=\"utf-8\">" +
 		"<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
-		"<title>" + html.EscapeString(site.Name) + " · 维护中</title>" +
+		"<title>" + html.EscapeString(site.Name) + " · " + html.EscapeString(tr(lang, "maintTitleSuffix")) + "</title>" +
 		"<style>body{margin:0;font-family:system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;background:#fbf8f1;color:#102542;display:flex;min-height:100vh;align-items:center;justify-content:center}" +
 		".box{max-width:520px;margin:24px;padding:40px 36px;background:#fff;border:1px solid #e7dfc9;border-radius:16px;text-align:center;box-shadow:0 8px 30px rgba(16,37,66,.08)}" +
 		"h1{font-size:22px;margin:0 0 14px}p{margin:0;line-height:1.7;white-space:pre-wrap;color:#475569}</style></head>" +
-		"<body><main class=\"box\"><h1>🔧 " + html.EscapeString(site.Name) + " 维护中</h1><p>" +
+		"<body><main class=\"box\"><h1>" + html.EscapeString(trf(lang, "maintHeadingFmt", site.Name)) + "</h1><p>" +
 		html.EscapeString(text) + "</p></main></body></html>"
 	_, _ = w.Write([]byte(body))
 	return true
