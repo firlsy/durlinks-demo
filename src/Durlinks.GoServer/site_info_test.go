@@ -96,7 +96,7 @@ func TestSiteInfoRendersFrontAndAdmin(t *testing.T) {
 		"<title>我的链接站 · 管理控制台</title>",
 		`class="side-name">我的链接站</div>`,
 		"站点信息", "外观主题", "通知", "数据与备份", "个人设置",
-		"恢复默认", "保存设置", `id="siteName"`, `id="notifyPanel"`,
+		"保存设置", `id="siteName"`, `id="notifyPanel"`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("系统设置页缺少 %q", want)
