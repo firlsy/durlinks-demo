@@ -360,10 +360,15 @@ func (a *App) portGuard(next http.Handler) http.Handler {
 			// GET /api/me is the exact-path addition for the native
 			// client: it only introspects the caller's own token
 			// (api_tokens.go) and unlocks no public data.
+			// /api/site-info and /api/version are the other exact
+			// paths: anonymous display data / version probe for
+			// client startup (public_site_info.go).
 			isPublicAPI := strings.HasPrefix(path, "/api/links") ||
 				strings.HasPrefix(path, "/api/filters") ||
 				strings.HasPrefix(path, "/api/libraries") ||
-				path == "/api/me"
+				path == "/api/me" ||
+				path == "/api/site-info" ||
+				path == "/api/version"
 			if r.Method != http.MethodGet || !isPublicAPI {
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				w.WriteHeader(http.StatusForbidden)
@@ -560,6 +565,10 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 		// Token introspection for the native client (api_tokens.go):
 		// public port only; the admin port has /api/auth/me instead.
 		mux.HandleFunc("GET /api/me", a.handlePublicMe)
+		// Client startup probes (public_site_info.go): branding /
+		// switches and version, anonymous and maintenance-proof.
+		mux.HandleFunc("GET /api/site-info", a.handlePublicSiteInfo)
+		mux.HandleFunc("GET /api/version", a.handlePublicVersion)
 		// Public submissions: POST; all other endpoints on the read-only port are GET.
 		mux.HandleFunc("POST /api/submit", a.handleSubmitLink)
 		// Click beacon for the hot list: counts a main-URL click, returns 204.

@@ -1,6 +1,6 @@
 # DurLinks-demo API 接口文档
 
-> 依据源码 `src/Durlinks.GoServer/main.go` 的路由注册逐条梳理，共 **157 个 API 路由**（另有 `/rss.xml`、`/s/{code}` 两个非 `/api` 公开资源，以及管理端口的 `/api/admin/` 兜底）。应用版本 `1.9.1`（`AppVersion`），本文包含该版本之后已合入源码、尚未发版的接口变更。
+> 依据源码 `src/Durlinks.GoServer/main.go` 的路由注册逐条梳理，共 **159 个 API 路由**（另有 `/rss.xml`、`/s/{code}` 两个非 `/api` 公开资源，以及管理端口的 `/api/admin/` 兜底）。应用版本 `1.9.1`（`AppVersion`），本文包含该版本之后已合入源码、尚未发版的接口变更。
 >
 > 接口目前**没有版本号前缀**（无 `/api/v1`）、没有 OpenAPI 描述文件，本文即当前契约。后续客户端接入的缺口与建议见第 11 节。
 
@@ -23,13 +23,14 @@
 |---|---|---|
 | `GET /api/links`、`/api/filters`、`/api/libraries` | 匿名可用 | 已注册，但需登录 |
 | `GET /api/me`（token 查用户信息） | 带 Bearer token 可用 | 未注册（用 `/api/auth/me`） |
+| `GET /api/site-info`、`GET /api/version`（客户端启动探针） | 匿名可用（维护模式亦可用） | 未注册 |
 | `POST /api/submit`、`/api/share-box`、`/api/feedback`、`POST /api/links/{id}/click` | 匿名可用 | 未注册（登录后 404） |
 | 验证码、登录、MFA 登录、MFA 状态查询 | 403 纯文本 | 匿名可用 |
 | 登出、当前账号、改密、MFA 绑定/关闭 | 403 纯文本 | 需登录 |
 | 全部 `/api/admin/*`、`/api/auth/users*` | 403 纯文本 | 需登录（部分需超级管理员） |
 | `GET /rss.xml`、`GET /s/{code}` | 匿名可用 | 未注册，404 |
 
-即：**认证只能走管理端口，公开数据与投稿只能走公开端口**。公开端口的守卫（`portGuard`）只放行公开搜索的 GET（`/api/links`、`/api/filters`、`/api/libraries` 前缀）和上述 4 个写接口，其余 `/api/*`（`GET /api/me` 精确路径除外）一律返回 `403` 纯文本「只读端口：仅允许公开搜索的 GET 请求」（非 JSON，与是否带令牌无关）。
+即：**认证只能走管理端口，公开数据与投稿只能走公开端口**。公开端口的守卫（`portGuard`）只放行公开搜索的 GET（`/api/links`、`/api/filters`、`/api/libraries` 前缀）和上述 4 个写接口，其余 `/api/*`（`GET /api/me`、`/api/site-info`、`/api/version` 三条精确路径除外）一律返回 `403` 纯文本「只读端口：仅允许公开搜索的 GET 请求」（非 JSON，与是否带令牌无关）。
 
 ### 1.2 接口分级（稳定性预期）
 
@@ -86,7 +87,7 @@
 
 ### 2.6 维护模式与功能开关
 
-超级管理员可开启维护模式（前台管控）：公开读接口与投稿/分享/反馈返回 `503` JSON（不带 `Retry-After`），点击信标静默 204 不计数，RSS/分享页返回 503 HTML（带 `Retry-After: 3600`）；管理端口不受影响。投稿、收纳箱、反馈、RSS、精选/热门 Tab 各有开关，关闭时分别返回 403/403/403/404 或参数被忽略（见各节）。客户端应友好提示，不要重试风暴。
+超级管理员可开启维护模式（前台管控）：公开读接口与投稿/分享/反馈返回 `503` JSON（不带 `Retry-After`），点击信标静默 204 不计数，RSS/分享页返回 503 HTML（带 `Retry-After: 3600`）；管理端口不受影响。**例外**：`GET /api/site-info` 与 `GET /api/version` 维护模式下仍返回 200，客户端靠 `site-info.maintenance` 显示维护提示、靠 `version` 区分「维护中」与「地址填错」。投稿、收纳箱、反馈、RSS、精选/热门 Tab 各有开关，关闭时分别返回 403/403/403/404 或参数被忽略（见各节）。客户端应友好提示，不要重试风暴。
 
 ### 2.7 未匹配路径行为
 
@@ -104,7 +105,9 @@
 
 ### 3.1 前端模式（浏览/搜索，无需 token）
 
-走公开端口，三件套（注意 `channel=client`，与 web 渠道可见库不同）：
+启动先探针：`GET {public}/api/version` 确认是 DurLinks-demo 服务端并做兼容判断，`GET {public}/api/site-info` 取站名/Logo/公告/开关/维护状态（见 4.10/4.11，维护模式亦可用）。
+
+浏览走公开端口，三件套（注意 `channel=client`，与 web 渠道可见库不同）：
 
 ```text
 GET {public}/api/libraries?channel=client
@@ -119,7 +122,7 @@ GET {public}/api/links?channel=client&page=1&pageSize=50&libraryId=1&q=关键词
 
 ### 3.2 投稿 / 反馈 / 分享（匿名写）
 
-走公开端口，强制 `Content-Type: application/json`：`POST /api/submit`（投稿，进待审核）、`POST /api/feedback`、`POST /api/share-box`（铸分享码，返回相对路径 `/s/{code}`，分享内容无 JSON 读取接口，只能打开 HTML 页）、`POST /api/links/{id}/click`（点击信标，仅 web 可见链接计数）。
+走公开端口：`POST /api/submit`（投稿，进待审核）、`POST /api/feedback`、`POST /api/share-box`（铸分享码，返回相对路径 `/s/{code}`，分享内容无 JSON 读取接口，只能打开 HTML 页）强制 `Content-Type: application/json`；`POST /api/links/{id}/click?channel=client`（点击信标，带 `channel=client` 按 client 渠道可见性计数，不带按 web）无请求体、不校验 Content-Type。
 
 ### 3.3 管理模式（填写 API Token 后）
 
@@ -232,7 +235,7 @@ Query：`channel`（同 4.1）。响应 `200 LibraryDto[]`：`{id, name, descrip
 
 ### 4.5 POST /api/links/{id}/click — 点击信标
 
-无请求体约定。仅当链接当前 **web 渠道**公开可见时累计点击（仅 client 可见的库不计数）；不存在/隐藏/待审/不可见均不计数。除 id 非正整数返回 400 外**恒 204 无体**（含维护模式、限流、DB 错误），无法判断是否计数。限流（1 分钟窗口）：有效点击 120 次/IP，无效 id 30 次/IP 且全站 300 次。
+无请求体约定（不校验 Content-Type，空 body 可）。渠道由 query 参数 `channel` 决定，与公开读接口风格一致：`?channel=client` 时仅当链接当前 **client 渠道**公开可见时累计点击（仅 client 可见库的点击由此计数）；不带或其它值保持 web 渠道现状（网页信标不变）。不存在/隐藏/待审/该渠道不可见均不计数。除 id 非正整数返回 400 外**恒 204 无体**（含维护模式、限流、DB 错误），无法判断是否计数。限流（1 分钟窗口）：有效点击 120 次/IP，无效 id 30 次/IP 且全站 300 次。
 
 ### 4.6 POST /api/share-box — 收纳箱分享铸码
 
@@ -255,6 +258,33 @@ Query：`channel`（同 4.1）。响应 `200 LibraryDto[]`：`{id, name, descrip
 ### 4.9 GET /s/{code} — 收纳箱分享页（非 /api）
 
 公开端口匿名，服务端渲染 HTML（非 JSON），含 HEAD。条目按收藏顺序、每次访问复检 web 可见性（已隐藏/删除的自动消失，可能少于铸码时 count）。code 不存在/过期/内容为空 → 404 友好页（不区分不存在与过期）；维护模式 503 HTML。响应头 `Cache-Control: no-cache`、`X-Robots-Tag: noindex, nofollow`。**分享内容无 JSON 读取接口。**
+
+### 4.10 GET /api/site-info — 公开站点信息（客户端启动探针）
+
+公开端口匿名，**维护模式下仍 200**。只含展示字段与开关，不含限额、通知配置等管理字段（管理形态见 6.6）。站名/副标题未设置时回填内置品牌（`DurLinks-demo` / `链接仓库`），客户端可直接渲染；`logoUrl`/`faviconUrl` 为相对公开 base URL 的路径，恒有值（自定义图标时带 `?v=<版本>`，否则内置图标）。公告与维护文案仅在对应开关启用时返回正文，关闭时 `text` 为空串。
+
+响应 `200`：
+
+```json
+{
+  "name": "DurLinks-demo", "shortName": "DurLinks-demo", "subtitle": "链接仓库",
+  "contact": "", "icp": "", "copyright": "",
+  "logoUrl": "/assets/logo.png", "faviconUrl": "/assets/favicon.ico",
+  "defaultLanguage": "zh-CN",
+  "announcement": {"enabled": false, "text": ""},
+  "features": {"submitEnabled": true, "feedbackEnabled": true,
+    "featuredTabEnabled": true, "hotTabEnabled": true,
+    "rssEnabled": true, "shareBoxEnabled": true},
+  "pageSize": 20, "defaultSort": "latest", "shareExpireDays": 90,
+  "maintenance": {"enabled": false, "text": ""}
+}
+```
+
+`defaultLanguage` ∈ `zh-CN/en/zh-TW`；`defaultSort` ∈ `latest/hot/featured`；`pageSize` 为前台默认每页条数（10–100）。客户端应据 `features` 显隐投稿/反馈/精选/热门/RSS/收纳箱入口，据 `maintenance.enabled` 显示维护提示并暂停数据请求。注意：`shortName` 未设置时回退为 `name`，恒非空；公告/维护开关启用但文案为空时 `text` 为空串，客户端用自带默认文案兜底；`defaultSort` 是管理员设定值本身，即使对应精选/热门 Tab 关闭也照样生效于默认列表排序（与公开列表接口行为一致），客户端不要自行降级。本节与 4.11 仅支持 GET（HEAD 返回 403），探活请用 GET。
+
+### 4.11 GET /api/version — 版本探针
+
+公开端口匿名，**维护模式下仍 200**。响应 `200 {"name":"DurLinks-demo","version":"1.9.1","apiVersion":1}`：`name` 为产品品牌（非配置站名，用于确认连对了服务端），`version` 为应用版本（`AppVersion`），`apiVersion` 为接口契约版本整数，仅在公开/客户端接口破坏性变更时递增，与应用版本无关。
 
 ## 5. 认证与账号接口（管理端口）
 
@@ -664,15 +694,15 @@ Excel 解析规则（同步/异步共用）：取第一个名字含「导入」�
 ### P0（正式客户端接入前建议补齐）
 
 1. ~~**API Token / 长期凭证**~~ **已完成**（见 5.3）：管理员创建、名称/备注/有效期自选、只读/可写可选、权限跟随角色、可吊销，公开端口 `GET /api/me` 查用户信息。
-2. **接口版本化与 OpenAPI**：无 `/api/v1` 前缀、无版本查询接口、无 OpenAPI 描述。建议新接口进 `/api/v1`，并生成 OpenAPI 3 描述随仓库发布；至少增加公开的 `GET /api/version`（或 health）返回应用版本与接口版本，客户端可做兼容判断。
-3. **公开站点信息接口**：只读客户端拿不到站名、Logo、副标题、公告、默认语言、各功能开关状态（现有 `GET /api/admin/site-info` 需登录）。建议增加 `GET /api/site-info`（公开端口，只含展示字段与开关，不含限额等管理字段）。
+2. **接口版本化与 OpenAPI**：~~无版本查询接口~~ **版本探针已完成**（`GET /api/version`，见 4.11）；仍无 `/api/v1` 前缀、无 OpenAPI 描述。建议新接口进 `/api/v1`，并生成 OpenAPI 3 描述随仓库发布。
+3. ~~**公开站点信息接口**~~ **已完成**（见 4.10）：`GET /api/site-info` 公开端口匿名，只含展示字段与开关，维护模式亦可用。
 4. ~~**CORS 白名单**~~ 不需要：客户端定版为原生应用，不受浏览器跨域规则限制。
 
 ### P1（客户端体验与同步）
 
 5. **增量同步**：链接无 `updatedAt` 暴露、无游标/变更流，客户端只能全量分页比对。建议公开列表支持 `updatedSince` + 稳定排序游标，并返回删除/隐藏的墓碑记录，或提供 `GET /api/links/changes`。
 6. **公开列表缓存**：JSON API 无 ETag/Cache-Control。建议公开读接口加 ETag/Last-Modified，客户端可条件请求省流量（RSS 已有）。
-7. **点击信标支持 client 渠道**：`POST /api/links/{id}/click` 只计 web 可见链接，仅 client 可见库的点击不计数，热门榜对客户端失真。建议按渠道参数或可见性并集计数。
+7. ~~**点击信标支持 client 渠道**~~ **已完成**（见 4.5）：`POST /api/links/{id}/click?channel=client` 按 client 渠道可见性计数。
 8. **分享内容 JSON 读取**：`GET /s/{code}` 只有 HTML。建议增加 `GET /api/share-box/{code}` 返回条目 JSON，供客户端内打开分享。
 9. **投稿状态查询**：投稿返回编号 `code` 但无查询接口。建议增加凭 code 查询审核状态（注意防枚举：编号随机性 + 限流）。
 10. **统一机器错误码**：错误只有中文 message，少数接口带 code。建议全接口补稳定 `code` 字段，message 仅作展示。
@@ -684,12 +714,12 @@ Excel 解析规则（同步/异步共用）：取第一个名字含「导入」�
 13. 内存类异步任务（Excel 导入、补图标、批量补料）无状态枚举、重启丢失、无 job id；建议统一为 DB 任务 + 状态枚举（识别/检测任务已是此模式）。
 14. Legacy 接口（`llm/config` 单数形式、恒 400 的删库 DELETE）在版本化时下线。
 
-## 附录：路由清单（157 个）
+## 附录：路由清单（159 个）
 
 鉴权列：`公开` = 公开端口匿名（`GET /api/me` 需带 token）；`匿名` = 管理端口匿名（白名单）；`Admin` = 需登录（普通/超级管理员）；`超管` = 仅超级管理员。
 
 
-### 公开与认证（26 个）
+### 公开与认证（28 个）
 
 | 方法与路径 | 鉴权 |
 |---|---|
@@ -706,6 +736,8 @@ Excel 解析规则（同步/异步共用）：取第一个名字含「导入」�
 | `POST /api/share-box` | 公开 |
 | `POST /api/feedback` | 公开 |
 | `GET /api/me` | 公开（带 token） |
+| `GET /api/site-info` | 公开 |
+| `GET /api/version` | 公开 |
 | `POST /api/auth/logout` | Admin |
 | `GET /api/auth/me` | Admin |
 | `POST /api/auth/mfa/disable` | Admin |
@@ -881,4 +913,4 @@ Excel 解析规则（同步/异步共用）：取第一个名字含「导入」�
 | `GET /api/admin/ai/enrich/batch/status` | Admin |
 | `POST /api/admin/ai/enrich/batch/cancel` | Admin |
 
-其余：`/api/admin/` 兜底（任意方法，未匹配的 `/api/admin/*` 返回 501，见 2.7）。清单合计 157 个具体路由 + 1 个兜底。
+其余：`/api/admin/` 兜底（任意方法，未匹配的 `/api/admin/*` 返回 501，见 2.7）。清单合计 159 个具体路由 + 1 个兜底。

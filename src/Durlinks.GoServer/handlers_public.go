@@ -83,7 +83,11 @@ func (a *App) handlePublicLinks(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleLinkClick POST /api/links/{id}/click — the public page's click
-// beacon (navigator.sendBeacon on main-URL clicks). Counts one click and
+// beacon (navigator.sendBeacon on main-URL clicks). The native client
+// sends the same beacon with ?channel=client (the channel parameter
+// style of the public reads); visibility is then judged on the client
+// channel, so links in client-only libraries count too. Any other
+// channel value keeps the web behaviour. Counts one click and
 // stamps LastClickedAt, but only for a link a visitor could actually see:
 // the UPDATE carries the public visibility conditions, so guessing ids
 // cannot pre-inflate hidden / pending / library-invisible rows and drop
@@ -122,6 +126,12 @@ func (a *App) handleLinkClick(w http.ResponseWriter, r *http.Request) {
 	}
 	counted := false
 	now := time.Now()
+	// Channel visibility column: a fixed literal chosen by the
+	// channel parameter, never request text spliced into SQL.
+	visCol := `"VisibleOnWeb"`
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("channel")), "client") {
+		visCol = `"VisibleOnClient"`
+	}
 	// The cumulative ClickCount and the ClickDaily row land in one
 	// transaction: either both count or neither does, so the
 	// cumulative and last-7-days rankings can never drift apart by a
@@ -138,7 +148,7 @@ func (a *App) handleLinkClick(w http.ResponseWriter, r *http.Request) {
 			WHERE "Id" = ? AND "IsDeleted" = `+a.db.False()+` AND "IsHidden" = `+a.db.False()+
 			` AND "SubmissionState" <> 1 AND EXISTS (SELECT 1 FROM "PublishLibraries" lib
 				WHERE lib."Id" = "Links"."LibraryId" AND lib."IsDeleted" = `+a.db.False()+
-			` AND lib."IsSiteHidden" = `+a.db.False()+` AND lib."VisibleOnWeb" = `+a.db.True()+`)`),
+			` AND lib."IsSiteHidden" = `+a.db.False()+` AND lib.`+visCol+` = `+a.db.True()+`)`),
 			isoTime(now), id)
 		switch {
 		case uerr != nil:
