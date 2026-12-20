@@ -80,8 +80,14 @@ func headStrings(items []string, n int) []string {
 type linkView struct {
 	// ID is carried only for the click beacon (data-click-id on main-URL
 	// anchors); nothing else on the card needs it.
-	ID          int
-	Title       string
+	ID    int
+	Title string
+	// TitleShort is the first 50 runes of Title plus "…" when the
+	// title is longer (TitleLong); the card shows it with an
+	// expand/collapse toggle so a very long name cannot stretch
+	// the card. Copy-name still copies the full Title.
+	TitleShort  string
+	TitleLong   bool
 	LinkType    string
 	GroupName   string
 	Platform    string
@@ -226,6 +232,12 @@ func toLinkView(it LinkDto, lang string) linkView {
 		CheckStatusLabel: checkStatusLabelLang(lang, it.CheckStatus),
 		IsDead:           checkFailed(it.CheckStatus) && it.CheckSource != "browser",
 		IsStarred:        it.IsStarred,
+	}
+	if r := []rune(v.Title); len(r) > 50 {
+		v.TitleShort = string(r[:50]) + "…"
+		v.TitleLong = true
+	} else {
+		v.TitleShort = v.Title
 	}
 	// Show the primary URL and LinkUrls together, deduplicated
 	seen := map[string]bool{}

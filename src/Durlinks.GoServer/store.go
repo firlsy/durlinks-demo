@@ -126,10 +126,17 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (join, where string, args 
 	}
 
 	if q.Q != "" {
-		// P2-2 (global review 2026-12-10): escape LIKE wildcards in the
-		// keyword, like the group/platform branches below do — searching
-		// "100%" must not match every row containing "100".
-		kw := "%" + escapeLike(q.Q) + "%"
+		// Multi-keyword search (2026-12-19): whitespace splits the
+		// query into terms; every term must hit somewhere (AND across
+		// terms, OR across fields), in any order — "麒麟 桌面" finds
+		// "银河麒麟 V10 Desktop" even though no field contains the
+		// whole phrase. A single term behaves exactly as before.
+		// The term count is capped so a pasted paragraph cannot blow
+		// up the SQL; extra terms are ignored.
+		terms := strings.Fields(q.Q)
+		if len(terms) > 16 {
+			terms = terms[:16]
+		}
 		like := d.likeOp()
 		// Keyword search also covers the multi-URL field (LinkUrls) and the
 		// sub-links (LinkSubLinks Url + Title): a visitor searching for a
@@ -152,12 +159,19 @@ func (d *DB) buildLinkWhere(q LinkQuery, public bool) (join, where string, args 
 			parts = append(parts, fmt.Sprintf(`COALESCE(l."MemoryPoint",'') %s ? ESCAPE '\'`, like))
 		}
 		cond := "(" + strings.Join(parts, " OR ") + ")"
-		conds = append(conds, cond)
-		// One kw per placeholder in the fragment just built (the
-		// sub-link EXISTS carries two), so the admin-only extra
-		// fragment above can never desync the argument count.
-		for range strings.Count(cond, "?") {
-			args = append(args, kw)
+		for _, term := range terms {
+			conds = append(conds, cond)
+			// P2-2 (global review 2026-12-10): escape LIKE wildcards
+			// in each term, like the group/platform branches below
+			// do — searching "100%" must not match every row
+			// containing "100". One kw per placeholder in the
+			// fragment just built (the sub-link EXISTS carries two),
+			// so the admin-only extra fragment above can never
+			// desync the argument count.
+			kw := "%" + escapeLike(term) + "%"
+			for range strings.Count(cond, "?") {
+				args = append(args, kw)
+			}
 		}
 	}
 

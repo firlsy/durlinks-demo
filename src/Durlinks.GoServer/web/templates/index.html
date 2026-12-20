@@ -38,22 +38,31 @@
       {{ if .Hot }}<input type="hidden" name="hot" value="{{ .HotMode }}">{{ end }}
       <input class="search-input" type="search" name="q" value="{{ .Q }}"
              placeholder="{{ .T "searchPlaceholder" }}" autocomplete="off" aria-label="{{ .T "searchAria" }}">
-      <select class="filter-select" name="group" onchange="this.form.submit()" aria-label="{{ .T "group" }}">
+      {{/* Searchable filter dropdowns: the native <select> stays as
+           the form value carrier (and the no-JS fallback); JS wraps
+           it with a button + filterable panel (see the script at the
+           end of the page). Selected values still travel as the same
+           group/tag/platform query parameters. */}}
+      <span class="fselect"><select class="filter-select" name="group" onchange="this.form.submit()" aria-label="{{ .T "group" }}">
         <option value="">{{ .T "allGroups" }}</option>
         {{ range .Filters.Groups }}<option value="{{ . }}"{{ if eq $.Group . }} selected{{ end }}>{{ . }}</option>{{ end }}
-      </select>
-      <select class="filter-select" name="tag" onchange="this.form.submit()" aria-label="{{ .T "tag" }}">
+      </select></span>
+      <span class="fselect"><select class="filter-select" name="tag" onchange="this.form.submit()" aria-label="{{ .T "tag" }}">
         <option value="">{{ .T "allTags" }}</option>
         {{ range .Filters.Tags }}<option value="{{ . }}"{{ if eq $.Tag . }} selected{{ end }}>{{ . }}</option>{{ end }}
-      </select>
-      <select class="filter-select" name="platform" onchange="this.form.submit()" aria-label="{{ .T "platform" }}">
+      </select></span>
+      <span class="fselect"><select class="filter-select" name="platform" onchange="this.form.submit()" aria-label="{{ .T "platform" }}">
         <option value="">{{ .T "allPlatforms" }}</option>
         {{ range .Filters.Platforms }}<option value="{{ . }}"{{ if eq $.Platform . }} selected{{ end }}>{{ . }}</option>{{ end }}
-      </select>
+      </select></span>
       {{/* The "source" query parameter is still accepted by the backend for
            compatibility (old bookmarks / shared links), but the filter is no
            longer shown: import source is an internal field, not a visitor
            concern. */}}
+      {{/* Clear filters: drops q/group/tag/platform (and page) but
+           keeps the current library / featured / hot tab and page
+           size, which Link() carries over from the current URL. */}}
+      <a class="clear-filters" href="{{ .Link "q" 0 "group" 0 "tag" 0 "platform" 0 }}">{{ .T "clearFilters" }}</a>
       <button type="submit" class="search-go">{{ .T "search" }}</button>
       {{ if and .Libraries .Controls.SubmitEnabled }}
       <button type="button" class="contribute-btn" id="openSubmit" aria-haspopup="dialog">
@@ -101,7 +110,7 @@
       {{ range .Items }}{{ $icon := .IconURL }}{{ $id := .ID }}
       <article class="dl{{ if .IsDead }} dl-dead{{ end }}">
         <div class="dl-top">
-          <h2 class="dl-title">{{ if .PrimaryURL }}<a class="dl-title-link" data-click-id="{{ .ID }}" href="{{ .PrimaryURL }}" target="_blank" rel="noopener noreferrer">{{ .Title }}</a>{{ else }}{{ .Title }}{{ end }}{{ if .Version }}<span class="dl-version">{{ .Version }}</span>{{ end }}</h2>
+          <h2 class="dl-title">{{ if .PrimaryURL }}<a class="dl-title-link" data-click-id="{{ .ID }}" href="{{ .PrimaryURL }}" target="_blank" rel="noopener noreferrer"><span class="dl-title-short">{{ .TitleShort }}</span>{{ if .TitleLong }}<span class="dl-title-full" hidden>{{ .Title }}</span>{{ end }}</a>{{ else }}<span class="dl-title-short">{{ .TitleShort }}</span>{{ if .TitleLong }}<span class="dl-title-full" hidden>{{ .Title }}</span>{{ end }}{{ end }}{{ if .TitleLong }}<button type="button" class="dl-title-toggle" aria-expanded="false">{{ $.T "expandTitle" }}</button>{{ end }}{{ if .Version }}<span class="dl-version">{{ .Version }}</span>{{ end }}</h2>
           {{ if or .LinkType .GroupName .Platform (and .IsStarred (not $.Featured)) }}
           <div class="dl-badges">
             {{ if and .IsStarred (not $.Featured) }}<span class="bd bd-star" title="{{ $.T "featuredBadgeTitle" }}">⭐ {{ $.T "featured" }}</span>{{ end }}
@@ -141,7 +150,11 @@
           </div>
           {{ end }}
           </div>
-          {{ if $.ShareBoxEnabled }}<button type="button" class="box-btn" data-box-id="{{ .ID }}" data-box-title="{{ .Title }}" data-box-url="{{ .PrimaryURL }}" aria-pressed="false" title="{{ $.T "boxAddTitle" }}">{{ $.T "boxAdd" }}</button>{{ end }}
+          <span class="dl-actions">
+            <button type="button" class="copy-btn dl-copy" data-copy="{{ .Title }}" data-copy-label="{{ $.T "copyName" }}">{{ $.T "copyName" }}</button>
+            {{ if .PrimaryURL }}<button type="button" class="copy-btn dl-copy" data-copy="{{ .PrimaryURL }}" data-copy-label="{{ $.T "copyLink" }}">{{ $.T "copyLink" }}</button>{{ end }}
+            {{ if $.ShareBoxEnabled }}<button type="button" class="box-btn" data-box-id="{{ .ID }}" data-box-title="{{ .Title }}" data-box-url="{{ .PrimaryURL }}" aria-pressed="false" title="{{ $.T "boxAddTitle" }}">{{ $.T "boxAdd" }}</button>{{ end }}
+          </span>
         </div>
       </article>
       {{ end }}
@@ -443,22 +456,206 @@ document.addEventListener('auxclick', function (e) { if (e.button === 1) countCl
   if (window.ResizeObserver) new ResizeObserver(sync).observe(top);
 })();
 
-// Copy extract code: prefer the Clipboard API, fall back to execCommand over http
+// Copy buttons (extract code / card copy-name / copy-link): prefer
+// the Clipboard API, fall back to execCommand over http. The button
+// flashes 已复制 on success and 复制失败 when both paths fail, then
+// restores its own label (data-copy-label, default 复制).
 document.addEventListener('click', function (e) {
   var b = e.target.closest('.copy-btn');
   if (!b) return;
   var t = b.getAttribute('data-copy') || '';
-  var done = function () { b.textContent = I18N.copied; setTimeout(function () { b.textContent = I18N.copy; }, 1200); };
+  var label = b.getAttribute('data-copy-label') || I18N.copy;
+  var flash = function (msg) {
+    b.textContent = msg;
+    setTimeout(function () { b.textContent = label; }, 1200);
+  };
+  var done = function () { flash(I18N.copied); };
+  var fail = function () { flash(I18N.copyFail); };
   if (navigator.clipboard && window.isSecureContext) {
-    navigator.clipboard.writeText(t).then(done, done);
-  } else {
+    navigator.clipboard.writeText(t).then(done, function () {
+      if (!legacyCopy(t)) fail(); else done();
+    });
+  } else if (legacyCopy(t)) { done(); } else { fail(); }
+  function legacyCopy(text) {
     var ta = document.createElement('textarea');
-    ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
     document.body.appendChild(ta); ta.select();
-    try { document.execCommand('copy'); } catch (err) {}
-    document.body.removeChild(ta); done();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (err) {}
+    document.body.removeChild(ta);
+    return ok;
   }
 });
+
+// Long card titles (>50 chars) render truncated with an expand
+// toggle; expanding swaps in the full title in place.
+document.addEventListener('click', function (e) {
+  var b = e.target.closest('.dl-title-toggle');
+  if (!b) return;
+  var h = b.closest('.dl-title');
+  if (!h) return;
+  var shortEl = h.querySelector('.dl-title-short');
+  var fullEl = h.querySelector('.dl-title-full');
+  if (!shortEl || !fullEl) return;
+  var open = fullEl.hidden;
+  fullEl.hidden = !open;
+  shortEl.hidden = open;
+  b.setAttribute('aria-expanded', open ? 'true' : 'false');
+  b.textContent = open ? I18N.collapseTitle : I18N.expandTitle;
+});
+
+// Searchable filter dropdowns （分组/标签/平台）: wrap each native
+// select with a button + panel whose search box filters the options
+// as you type. Picking an option sets the select value and submits
+// the form, exactly like the native onchange did; the select itself
+// stays in the DOM as the value carrier and no-JS fallback.
+// Keyboard: Enter/Space/↓ opens, ↑/↓ moves, Enter picks, Esc closes
+// and returns focus to the button; clicking outside closes.
+(function () {
+  var wraps = document.querySelectorAll('.search-row .fselect');
+  if (!wraps.length) return;
+  var openWrap = null;
+  function close(wrap, refocus) {
+    if (!wrap) return;
+    wrap.classList.remove('open');
+    var btn = wrap.querySelector('.fselect-btn');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+    if (openWrap === wrap) openWrap = null;
+    if (refocus && btn) btn.focus();
+  }
+  document.addEventListener('click', function (e) {
+    if (openWrap && !openWrap.contains(e.target)) close(openWrap, false);
+  });
+  Array.prototype.forEach.call(wraps, function (wrap) {
+    var sel = wrap.querySelector('select.filter-select');
+    if (!sel) return;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'fselect-btn';
+    btn.setAttribute('aria-haspopup', 'listbox');
+    btn.setAttribute('aria-expanded', 'false');
+    btn.setAttribute('aria-label', sel.getAttribute('aria-label') || '');
+    var btnText = document.createElement('span');
+    btnText.className = 'fselect-btn-text';
+    var caret = document.createElement('span');
+    caret.className = 'fselect-caret';
+    caret.setAttribute('aria-hidden', 'true');
+    caret.textContent = '▾';
+    btn.appendChild(btnText);
+    btn.appendChild(caret);
+    var panel = document.createElement('div');
+    panel.className = 'fselect-panel';
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'fselect-search';
+    input.placeholder = I18N.filterSearchPh;
+    input.setAttribute('aria-label', I18N.filterSearchPh);
+    input.autocomplete = 'off';
+    var list = document.createElement('div');
+    list.className = 'fselect-list';
+    list.setAttribute('role', 'listbox');
+    panel.appendChild(input);
+    panel.appendChild(list);
+    wrap.appendChild(btn);
+    wrap.appendChild(panel);
+    wrap.classList.add('enhanced');
+
+    var active = -1;
+    function syncLabel() {
+      var o = sel.options[sel.selectedIndex];
+      btnText.textContent = o ? o.textContent : '';
+      btn.title = btnText.textContent;
+    }
+    function visibleOpts() {
+      return Array.prototype.slice.call(list.querySelectorAll('.fselect-opt:not([hidden])'));
+    }
+    function setActive(i) {
+      var opts = visibleOpts();
+      if (!opts.length) { active = -1; return; }
+      active = Math.max(0, Math.min(i, opts.length - 1));
+      opts.forEach(function (o, j) { o.classList.toggle('active', j === active); });
+      opts[active].scrollIntoView({ block: 'nearest' });
+    }
+    function render() {
+      var kw = input.value.trim().toLowerCase();
+      list.innerHTML = '';
+      var shown = 0;
+      Array.prototype.forEach.call(sel.options, function (o) {
+        if (kw && o.textContent.toLowerCase().indexOf(kw) < 0) return;
+        shown++;
+        var d = document.createElement('div');
+        d.className = 'fselect-opt' + (o.value === sel.value ? ' selected' : '');
+        d.setAttribute('role', 'option');
+        d.setAttribute('aria-selected', o.value === sel.value ? 'true' : 'false');
+        d.dataset.value = o.value;
+        d.textContent = o.textContent;
+        d.addEventListener('click', function () { pick(o.value); });
+        d.addEventListener('mousemove', function () {
+          var opts = visibleOpts();
+          setActive(opts.indexOf(d));
+        });
+        list.appendChild(d);
+      });
+      if (!shown) {
+        var e = document.createElement('div');
+        e.className = 'fselect-none';
+        e.textContent = I18N.filterNoMatch;
+        list.appendChild(e);
+      }
+      // Start on the current selection when visible, else the first.
+      var opts = visibleOpts();
+      var cur = -1;
+      opts.forEach(function (o, j) { if (o.dataset.value === sel.value) cur = j; });
+      setActive(cur >= 0 ? cur : 0);
+    }
+    function pick(value) {
+      close(wrap, false);
+      if (sel.value !== value) {
+        sel.value = value;
+        syncLabel();
+        if (sel.form) sel.form.submit();
+      } else {
+        btn.focus();
+      }
+    }
+    function open() {
+      if (openWrap && openWrap !== wrap) close(openWrap, false);
+      openWrap = wrap;
+      wrap.classList.add('open');
+      btn.setAttribute('aria-expanded', 'true');
+      input.value = '';
+      render();
+      input.focus();
+    }
+    btn.addEventListener('click', function () {
+      if (wrap.classList.contains('open')) close(wrap, false);
+      else open();
+    });
+    btn.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!wrap.classList.contains('open')) open();
+      }
+    });
+    input.addEventListener('input', render);
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); setActive(active + 1); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(active - 1); }
+      else if (e.key === 'Enter') {
+        e.preventDefault();
+        var opts = visibleOpts();
+        if (opts[active]) pick(opts[active].dataset.value);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        close(wrap, true);
+      } else if (e.key === 'Tab') {
+        close(wrap, false);
+      }
+    });
+    syncLabel();
+  });
+})();
 
 // Auto-submit the search when it loses focus with changed content, for users who skip pressing Enter
 (function () {

@@ -51,7 +51,7 @@
       {{ range .Items }}{{ $icon := .IconURL }}{{ $id := .ID }}
       <article class="dl{{ if .IsDead }} dl-dead{{ end }}">
         <div class="dl-top">
-          <h2 class="dl-title">{{ if .PrimaryURL }}<a class="dl-title-link" data-click-id="{{ .ID }}" href="{{ .PrimaryURL }}" target="_blank" rel="noopener noreferrer">{{ .Title }}</a>{{ else }}{{ .Title }}{{ end }}{{ if .Version }}<span class="dl-version">{{ .Version }}</span>{{ end }}</h2>
+          <h2 class="dl-title">{{ if .PrimaryURL }}<a class="dl-title-link" data-click-id="{{ .ID }}" href="{{ .PrimaryURL }}" target="_blank" rel="noopener noreferrer"><span class="dl-title-short">{{ .TitleShort }}</span>{{ if .TitleLong }}<span class="dl-title-full" hidden>{{ .Title }}</span>{{ end }}</a>{{ else }}<span class="dl-title-short">{{ .TitleShort }}</span>{{ if .TitleLong }}<span class="dl-title-full" hidden>{{ .Title }}</span>{{ end }}{{ end }}{{ if .TitleLong }}<button type="button" class="dl-title-toggle" aria-expanded="false">{{ $.T "expandTitle" }}</button>{{ end }}{{ if .Version }}<span class="dl-version">{{ .Version }}</span>{{ end }}</h2>
           {{ if or .LinkType .GroupName .Platform .IsStarred }}
           <div class="dl-badges">
             {{ if .IsStarred }}<span class="bd bd-star" title="{{ $.T "featuredBadgeTitle" }}">⭐ {{ $.T "featured" }}</span>{{ end }}
@@ -79,8 +79,8 @@
           {{ end }}
         </div>
 
-        {{ if or .Summary .SubLinks .Tags }}
-        <div class="dl-foot">
+        <div class="dl-foot dl-foot-box">
+          <div class="dl-foot-main">
           {{ if .Summary }}<p class="dl-summary">{{ .Summary }}</p>{{ end }}
           {{ if or .SubLinks .Tags }}
           <div class="dl-right">
@@ -90,8 +90,12 @@
             {{ if .Tags }}<span class="dl-tags">{{ range .Tags }}<span class="htag">#{{ . }}</span>{{ end }}</span>{{ end }}
           </div>
           {{ end }}
+          </div>
+          <span class="dl-actions">
+            <button type="button" class="copy-btn dl-copy" data-copy="{{ .Title }}" data-copy-label="{{ $.T "copyName" }}">{{ $.T "copyName" }}</button>
+            {{ if .PrimaryURL }}<button type="button" class="copy-btn dl-copy" data-copy="{{ .PrimaryURL }}" data-copy-label="{{ $.T "copyLink" }}">{{ $.T "copyLink" }}</button>{{ end }}
+          </span>
         </div>
-        {{ end }}
       </article>
       {{ end }}
     </div>
@@ -141,21 +145,50 @@ function countClick(e) {
 document.addEventListener('click', countClick);
 document.addEventListener('auxclick', function (e) { if (e.button === 1) countClick(e); });
 
-// Copy extract code (same helper as the home page).
+// Copy buttons (extract code / card copy-name / copy-link), same
+// helper as the home page: 已复制 on success, 复制失败 when both the
+// Clipboard API and the legacy path fail, then the label restores.
 document.addEventListener('click', function (e) {
   var b = e.target.closest('.copy-btn');
   if (!b) return;
   var t = b.getAttribute('data-copy') || '';
-  var done = function () { b.textContent = I18N.copied; setTimeout(function () { b.textContent = I18N.copy; }, 1200); };
-  if (navigator.clipboard && window.isSecureContext) {
-    navigator.clipboard.writeText(t).then(done, done);
-  } else {
+  var label = b.getAttribute('data-copy-label') || I18N.copy;
+  var flash = function (msg) {
+    b.textContent = msg;
+    setTimeout(function () { b.textContent = label; }, 1200);
+  };
+  var done = function () { flash(I18N.copied); };
+  var fail = function () { flash(I18N.copyFail); };
+  function legacyCopy(text) {
     var ta = document.createElement('textarea');
-    ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
     document.body.appendChild(ta); ta.select();
-    try { document.execCommand('copy'); } catch (err) {}
-    document.body.removeChild(ta); done();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (err) {}
+    document.body.removeChild(ta);
+    return ok;
   }
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(t).then(done, function () {
+      if (legacyCopy(t)) done(); else fail();
+    });
+  } else if (legacyCopy(t)) { done(); } else { fail(); }
+});
+
+// Long card titles (>50 chars) render truncated with an expand toggle.
+document.addEventListener('click', function (e) {
+  var b = e.target.closest('.dl-title-toggle');
+  if (!b) return;
+  var h = b.closest('.dl-title');
+  if (!h) return;
+  var shortEl = h.querySelector('.dl-title-short');
+  var fullEl = h.querySelector('.dl-title-full');
+  if (!shortEl || !fullEl) return;
+  var open = fullEl.hidden;
+  fullEl.hidden = !open;
+  shortEl.hidden = open;
+  b.setAttribute('aria-expanded', open ? 'true' : 'false');
+  b.textContent = open ? I18N.collapseTitle : I18N.expandTitle;
 });
 
 // Export the shared links as a bookmark HTML file (importable into
@@ -167,7 +200,8 @@ document.addEventListener('click', function (e) {
     var out = [];
     var cards = document.querySelectorAll('.dl .dl-title-link');
     for (var i = 0; i < cards.length; i++) {
-      out.push({ title: cards[i].textContent.trim(), url: cards[i].href });
+      var full = cards[i].querySelector('.dl-title-full');
+      out.push({ title: (full ? full.textContent : cards[i].textContent).trim(), url: cards[i].href });
     }
     return out;
   }

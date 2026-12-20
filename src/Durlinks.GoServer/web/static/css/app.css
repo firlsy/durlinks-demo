@@ -1601,3 +1601,164 @@ html[data-theme="dark"] .box-item-rm { background: #1a2745; }
   background: #fff7e8; border: 1px solid #f3ddae; color: #7c5410; font-size: 14px;
   line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
 html[data-theme="dark"] .announce { background: #2b2110; border-color: #57451c; color: #f3d9a4; }
+
+/* ===== Searchable filter dropdowns + clear filters (2026-12-19) =====
+   The row keeps its total width: the search box and the three
+   dropdowns give up a little width to make room for 清空筛选. */
+.search-row { gap: 7px; }
+.search-input { flex-basis: 260px; }
+.fselect {
+    position: relative;
+    flex: 0 1 124px;
+    min-width: 0;
+    display: flex;
+}
+.fselect .filter-select { flex: 1 1 auto; width: 100%; }
+.fselect.enhanced .filter-select { display: none; }
+.fselect-btn {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 36px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 8px 0 10px;
+    border: 1px solid #ddd8ca;
+    border-radius: 11px;
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(16, 37, 66, .04);
+    color: var(--ink-2);
+    font: 400 13px/1 var(--font);
+    cursor: pointer;
+    -webkit-appearance: none;
+    appearance: none;
+}
+.fselect-btn:hover { border-color: #d3d9e2; }
+.fselect.open .fselect-btn,
+.fselect-btn:focus-visible {
+    border-color: var(--brand-teal);
+    box-shadow: 0 0 0 3px rgba(14, 124, 134, .16);
+    outline: none;
+}
+.fselect-btn-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.fselect-caret { flex: 0 0 auto; color: var(--faint); font-size: 10px; }
+.fselect-panel {
+    display: none;
+    position: absolute;
+    top: calc(100% + 5px);
+    left: 0;
+    z-index: 40;
+    width: max(100%, 196px);
+    max-width: min(280px, calc(100vw - 24px));
+    padding: 6px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: #fff;
+    box-shadow: 0 14px 34px -12px rgba(16, 37, 66, .35);
+}
+.fselect.open .fselect-panel { display: block; }
+.fselect-search {
+    width: 100%;
+    height: 32px;
+    padding: 0 9px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
+    color: var(--ink);
+    font: 400 13px/1 var(--font);
+    -webkit-appearance: none;
+    appearance: none;
+}
+.fselect-search:focus {
+    border-color: var(--brand-teal);
+    box-shadow: 0 0 0 3px rgba(14, 124, 134, .16);
+    outline: none;
+}
+.fselect-list { margin-top: 5px; max-height: 264px; overflow-y: auto; }
+.fselect-opt {
+    padding: 6px 9px;
+    border-radius: 7px;
+    color: var(--ink-2);
+    font-size: 13px;
+    line-height: 1.45;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+.fselect-opt.active { background: var(--brand-mint); color: var(--brand-navy); }
+.fselect-opt.selected { font-weight: 600; color: var(--brand-teal-dark); }
+.fselect-opt.selected::after { content: " ✓"; }
+.fselect-none { padding: 8px 9px; color: var(--faint); font-size: 12.5px; }
+html[data-theme="dark"] .fselect-btn,
+html[data-theme="dark"] .fselect-panel,
+html[data-theme="dark"] .fselect-search { background: #1a2745; color: var(--ink); border-color: var(--line); }
+html[data-theme="dark"] .fselect-opt { color: var(--ink-2); }
+
+/* Clear filters: quiet secondary link-button left of Search. */
+.clear-filters {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: #fff;
+    color: var(--muted);
+    font: 500 13px/1 var(--font);
+    text-decoration: none;
+    white-space: nowrap;
+    transition: border-color .15s ease, color .15s ease, background .15s ease;
+}
+.clear-filters:hover { border-color: #c3cad6; color: var(--ink); background: #f7f9fc; }
+html[data-theme="dark"] .clear-filters { background: #1a2745; border-color: var(--line); }
+.contribute-btn, .feedback-btn { padding: 0 11px; }
+
+/* Card title expand toggle + copy actions left of 收纳. */
+.dl-title-toggle {
+    margin-left: 6px;
+    padding: 1px 7px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: #fff;
+    color: var(--muted);
+    font: 500 11.5px/1.5 var(--font);
+    white-space: nowrap;
+    vertical-align: 2px;
+    cursor: pointer;
+    -webkit-appearance: none;
+    appearance: none;
+}
+.dl-title-toggle:hover { border-color: var(--brand-teal); color: var(--brand-teal-dark); }
+html[data-theme="dark"] .dl-title-toggle { background: #1a2745; }
+.dl-actions {
+    flex: 0 0 auto;
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+.dl-actions .box-btn { margin-left: 0; }
+.dl-copy { padding: 3px 10px; border-radius: 999px; font-size: 12px; line-height: 1.6; white-space: nowrap; }
+html[data-theme="dark"] .dl-copy { background: #1a2745; }
+
+@media (max-width: 1080px) {
+    .fselect { flex-basis: 108px; }
+}
+@media (max-width: 860px) {
+    .fselect { flex: 1 1 calc(33.333% - 5px); }
+    .fselect-btn { height: 34px; font-size: 13px; }
+    .fselect .filter-select { height: 34px; }
+    .clear-filters { flex: 0 0 auto; height: 34px; padding: 0 11px; }
+    .dl-actions { margin-left: auto; }
+}
