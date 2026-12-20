@@ -128,6 +128,9 @@ const (
 	auditRecognizeRetry               = "recognize_task.retry"
 	auditRecognizeApplyDefaultLibrary = "recognize_task.apply_default_library"
 
+	auditTokenCreate = "token.create"
+	auditTokenRevoke = "token.revoke"
+
 	auditBackupCreate   = "backup.create"
 	auditBackupDownload = "backup.download"
 	auditBackupDelete   = "backup.delete"
@@ -317,12 +320,21 @@ func (a *App) auditSubLinksChanged(tx *sql.Tx, id int, subs []SubLinkDto) bool {
 // without claims (login paths, where no session exists yet) the actor is
 // "anonymous" — use auditLogAs there to name the account involved.
 // Write failures are logged and swallowed, never returned.
+//
+// API-token callers keep the owner as actor (so actor filters stay
+// per-account) but the detail is prefixed with the token name/id, so a
+// leaked token's actions can be told apart from the owner's own
+// session actions after the fact.
 func (a *App) auditLog(r *http.Request, action, targetType, targetID, detail string) {
 	actor, actorID := "anonymous", 0
 	if r != nil {
 		if claims := claimsFrom(r); claims != nil && strings.TrimSpace(claims.UniqueName) != "" {
 			actor = claims.UniqueName
 			actorID, _ = strconv.Atoi(claims.NameID)
+			if claims.ViaApiToken {
+				detail = "［API Token「" + claims.ApiTokenName + "」#" +
+					strconv.Itoa(claims.ApiTokenID) + "］" + detail
+			}
 		}
 	}
 	a.auditLogAs(r, actor, actorID, action, targetType, targetID, detail)

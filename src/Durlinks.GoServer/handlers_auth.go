@@ -1210,7 +1210,9 @@ func (a *App) findUserByID(id int) (*User, error) {
 }
 
 // userAdminMu serialises every user-admin mutation (create excepted: it only
-// INSERTs a new Admin row). S1: the guard is count-then-act, so the branch
+// INSERTs a new Admin row) and API-token creation, which re-checks the
+// account under this lock so it cannot insert after a 1C token purge
+// (reset/disable/delete). S1: the guard is count-then-act, so the branch
 // decision must be made on a row re-read under this lock, not on the
 // snapshot loadUserTarget returned — without the lock, two super admins
 // acting at once could both read n == 2 and both proceed (or a promote
@@ -1317,10 +1319,39 @@ func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "用户不存在")
 		return
 	}
+	// The account's API tokens go in the same transaction (1C): no
+	// orphan rows left behind for a deleted owner. revokedTokens is
+	// only meaningful when the delete actually removed the row.
+	var revokedTokens int64
+	deleteUser := func(pinPreState bool) (sql.Result, error) {
+		tx, err := a.db.sql.Begin()
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		var res sql.Result
+		if pinPreState {
+			res, err = tx.Exec(a.db.Rebind(`DELETE FROM "Users" WHERE "Id" = ? AND "Role" = ? AND "Disabled" = ?`), id, int(fresh.Role), a.db.BoolValue(fresh.Disabled))
+		} else {
+			res, err = tx.Exec(a.db.Rebind(`DELETE FROM "Users" WHERE "Id" = ?`), id)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			if revokedTokens, err = a.deleteApiTokensOfUserTx(tx, id); err != nil {
+				return nil, err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return res, nil
+	}
 	var res sql.Result
 	if fresh.Role == RoleSuperAdmin && !fresh.Disabled {
 		res, ok = a.guardedLastSuperAdminRemovalLocked(w, func() (sql.Result, error) {
-			return a.db.sql.Exec(a.db.Rebind(`DELETE FROM "Users" WHERE "Id" = ?`), id)
+			return deleteUser(false)
 		})
 		if !ok {
 			return
@@ -1329,7 +1360,7 @@ func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		// Pin the pre-state as well: under the lock no user-admin handler
 		// can change Role/Disabled, so a 0-row result here means the row
 		// is gone, which the re-read below reports as 404.
-		res, err = a.db.sql.Exec(a.db.Rebind(`DELETE FROM "Users" WHERE "Id" = ? AND "Role" = ? AND "Disabled" = ?`), id, int(fresh.Role), a.db.BoolValue(fresh.Disabled))
+		res, err = deleteUser(true)
 		if err != nil {
 			writeInternalErr(w, err)
 			return
@@ -1347,7 +1378,11 @@ func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	a.auditLog(r, auditUserDelete, "user", auditID(target.ID), "删除用户 "+target.Username)
+	detail := "删除用户 " + target.Username
+	if revokedTokens > 0 {
+		detail += "，连带吊销其 " + strconv.FormatInt(revokedTokens, 10) + " 个 API Token"
+	}
+	a.auditLog(r, auditUserDelete, "user", auditID(target.ID), detail)
 	writeOK(w, map[string]string{"message": "已删除 " + target.Username})
 }
 
@@ -1355,7 +1390,10 @@ func (a *App) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 // admin (e.g. a compromised or orphaned account). The route is superAdminOnly;
 // resetting your own password here is refused because this endpoint skips the
 // current-password check that change-password requires. TokenVersion+1 logs
-// the target out of all sessions immediately.
+// the target out of all sessions immediately, and the target's API tokens
+// are deleted in the same transaction (1C: a reset is a security action,
+// so long-lived client tokens must not survive it — unlike the owner's
+// own password change, which leaves tokens alone).
 func (a *App) handleResetUserPassword(w http.ResponseWriter, r *http.Request) {
 	var req ResetUserPasswordRequest
 	if err := decodeJSON(r, &req, 1<<20); err != nil {
@@ -1404,8 +1442,26 @@ func (a *App) handleResetUserPassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "超级管理员密码不可在此重置")
 		return
 	}
-	res, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "PasswordHash" = ?, "TokenVersion" = "TokenVersion" + 1 WHERE "Id" = ? AND "Role" = ? AND "PasswordHash" = ?`), newHash, target.ID, int(RoleAdmin), target.PasswordHash)
+	// Password update + API-token purge commit together (1C).
+	tx, err := a.db.sql.Begin()
 	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(a.db.Rebind(`UPDATE "Users" SET "PasswordHash" = ?, "TokenVersion" = "TokenVersion" + 1 WHERE "Id" = ? AND "Role" = ? AND "PasswordHash" = ?`), newHash, target.ID, int(RoleAdmin), target.PasswordHash)
+	if err != nil {
+		writeInternalErr(w, err)
+		return
+	}
+	var revokedTokens int64
+	if n, _ := res.RowsAffected(); n > 0 {
+		if revokedTokens, err = a.deleteApiTokensOfUserTx(tx, target.ID); err != nil {
+			writeInternalErr(w, err)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		writeInternalErr(w, err)
 		return
 	}
@@ -1430,7 +1486,11 @@ func (a *App) handleResetUserPassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "该账号密码已被修改，请重试")
 		return
 	}
-	a.auditLog(r, auditUserResetPassword, "user", auditID(target.ID), "重置用户 "+target.Username+" 的密码")
+	resetDetail := "重置用户 " + target.Username + " 的密码"
+	if revokedTokens > 0 {
+		resetDetail += "，连带吊销其 " + strconv.FormatInt(revokedTokens, 10) + " 个 API Token"
+	}
+	a.auditLog(r, auditUserResetPassword, "user", auditID(target.ID), resetDetail)
 	msg := "已重置 " + target.Username + " 的密码，该账号需重新登录"
 	if fresh.Disabled {
 		msg = "已重置 " + target.Username + " 的密码，该账号当前已禁用，启用后需用新密码重新登录"
@@ -1570,7 +1630,9 @@ func (a *App) handleChangeUserRole(w http.ResponseWriter, r *http.Request) {
 // The route is superAdminOnly; the guards mirror the role change: disabling
 // yourself or the last enabled SuperAdmin would lock user management out.
 // Disabling invalidates the target's sessions (TokenVersion+1) so a
-// suspended account is cut off immediately, not at token expiry.
+// suspended account is cut off immediately, not at token expiry, and
+// deletes the target's API tokens in the same transaction (1C) — so
+// re-enabling the account never revives its old client tokens.
 func (a *App) handleSetUserDisabled(w http.ResponseWriter, r *http.Request) {
 	var req SetUserDisabledRequest
 	if err := decodeJSON(r, &req, 1<<20); err != nil {
@@ -1606,31 +1668,46 @@ func (a *App) handleSetUserDisabled(w http.ResponseWriter, r *http.Request) {
 		writeDisabledStateErr(w, disabled)
 		return
 	}
+	// One conditional write for all branches; disabling also purges
+	// the account's API tokens in the same transaction (1C).
+	// Conditional write: a concurrent flip of the same account must
+	// not report success twice. The WHERE pins the pre-state, so the
+	// loser affects 0 rows and gets 400 below instead of a second 200.
+	// Enabling bumps TokenVersion too: a session minted before the
+	// suspension must stay dead after re-enable, not revive (API
+	// tokens were deleted at disable time, so they cannot revive).
+	var revokedTokens int64
+	flip := func() (sql.Result, error) {
+		tx, err := a.db.sql.Begin()
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		res, err := tx.Exec(a.db.Rebind(`UPDATE "Users" SET "Disabled" = ?, "TokenVersion" = "TokenVersion" + 1 WHERE "Id" = ? AND "Disabled" = ?`),
+			a.db.BoolValue(disabled), target.ID, a.db.BoolValue(!disabled))
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 && disabled {
+			if revokedTokens, err = a.deleteApiTokensOfUserTx(tx, target.ID); err != nil {
+				return nil, err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return res, nil
+	}
 	var res sql.Result
 	if disabled && fresh.Role == RoleSuperAdmin {
 		var ok bool
-		res, ok = a.guardedLastSuperAdminRemovalLocked(w, func() (sql.Result, error) {
-			// Conditional write: a concurrent disable of the same account
-			// must not report success twice. The WHERE pins the pre-state,
-			// so the loser affects 0 rows and gets 400 below instead of a
-			// second 200.
-			return a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "Disabled" = ?, "TokenVersion" = "TokenVersion" + 1 WHERE "Id" = ? AND "Disabled" = ?`), a.db.BoolValue(true), target.ID, a.db.BoolValue(false))
-		})
+		res, ok = a.guardedLastSuperAdminRemovalLocked(w, flip)
 		if !ok {
 			return
 		}
-	} else if disabled {
-		var err error
-		res, err = a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "Disabled" = ?, "TokenVersion" = "TokenVersion" + 1 WHERE "Id" = ? AND "Disabled" = ?`), a.db.BoolValue(true), target.ID, a.db.BoolValue(false))
-		if err != nil {
-			writeInternalErr(w, err)
-			return
-		}
 	} else {
-		// Enabling bumps TokenVersion too: a token minted before the
-		// suspension must stay dead after re-enable, not revive.
 		var err error
-		res, err = a.db.sql.Exec(a.db.Rebind(`UPDATE "Users" SET "Disabled" = ?, "TokenVersion" = "TokenVersion" + 1 WHERE "Id" = ? AND "Disabled" = ?`), a.db.BoolValue(false), target.ID, a.db.BoolValue(true))
+		res, err = flip()
 		if err != nil {
 			writeInternalErr(w, err)
 			return
@@ -1654,7 +1731,11 @@ func (a *App) handleSetUserDisabled(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if disabled {
-		a.auditLog(r, auditUserDisable, "user", auditID(target.ID), "禁用用户 "+target.Username)
+		disableDetail := "禁用用户 " + target.Username
+		if revokedTokens > 0 {
+			disableDetail += "，连带吊销其 " + strconv.FormatInt(revokedTokens, 10) + " 个 API Token"
+		}
+		a.auditLog(r, auditUserDisable, "user", auditID(target.ID), disableDetail)
 		writeOK(w, map[string]string{"message": "已禁用 " + target.Username + "，该账号已无法登录"})
 	} else {
 		a.auditLog(r, auditUserEnable, "user", auditID(target.ID), "启用用户 "+target.Username)

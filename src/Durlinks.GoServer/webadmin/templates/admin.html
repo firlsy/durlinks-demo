@@ -1495,7 +1495,55 @@
         {{ end }}
         <p class="msg" id="mfaMsg" style="display:none"></p>
       </div>
+      <div class="panel" id="apiTokenPanel">
+        <div class="panel-title">API Token</div>
+        <p class="hint">供原生客户端使用：把 Token 填进客户端后，客户端会显示管理端功能（权限跟随你的账号角色）；不填则只有前端浏览。Token 明文只在创建时显示一次，请妥善保存，泄露后在此吊销。{{ if .IsSuperAdmin }}你是超级管理员，下方能看到全部账号的 Token 并可吊销。{{ end }}</p>
+        <div id="apiTokenList"><p class="hint">正在加载…</p></div>
+        <label>名称（必填）</label>
+        <input id="apiTokenName" maxlength="100" placeholder="如：我的手机客户端">
+        <label>备注（可选）</label>
+        <input id="apiTokenRemark" maxlength="500" placeholder="用途说明">
+        <div class="api-token-form-row">
+          <label>权限
+            <select id="apiTokenScope">
+              <option value="read">只读</option>
+              <option value="write">可写</option>
+            </select>
+          </label>
+          <label>有效期
+            <select id="apiTokenExpiry" onchange="apiTokenExpiryChange()">
+              <option value="">长期</option>
+              <option value="30">30 天</option>
+              <option value="90">90 天</option>
+              <option value="365">365 天</option>
+              <option value="custom">自定义…</option>
+            </select>
+          </label>
+          <label id="apiTokenCustomWrap" style="display:none">到期时间
+            <input type="datetime-local" id="apiTokenCustomExpiry">
+          </label>
+        </div>
+        <div class="btn-row">
+          <button class="primary" id="apiTokenCreateBtn" onclick="createApiToken()">创建 Token</button>
+        </div>
+        <p class="msg" id="apiTokenMsg" style="display:none"></p>
       </div>
+      </div>
+        </div>
+        <div class="modal-mask" id="apiTokenModal" style="display:none">
+          <div class="modal modal-sm" onclick="event.stopPropagation()">
+            <div class="modal-head"><span>Token 已创建</span><button class="modal-x" onclick="closeModal('apiTokenModal')">×</button></div>
+            <div class="modal-body">
+              <p class="hint">把下面的 Token 填进客户端。<b>明文只显示这一次</b>，关闭后无法再次查看，丢失只能吊销重建。</p>
+              <div class="secret-box">
+                <code id="apiTokenPlain"></code>
+                <button type="button" onclick="copyApiToken()">复制</button>
+              </div>
+            </div>
+            <div class="modal-foot">
+              <button class="primary" onclick="closeModal('apiTokenModal')">我已保存</button>
+            </div>
+          </div>
         </div>
         <div class="panel settings-savebar">
           <span class="hint" id="settingsDirtyHint">修改后点右侧保存，未保存的改动刷新后会丢失。</span>

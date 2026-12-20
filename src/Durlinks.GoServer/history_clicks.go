@@ -135,25 +135,27 @@ func (a *App) appendCheckHistoryBestEffort(tx *sql.Tx, linkID int, e checkHistor
 	}
 }
 
-// verifyBRoundTables checks at startup (after migrate) that the three
-// B-round tables actually exist and are readable. migrate() creates
-// them best-effort (execIgnore logs and continues), so a failed CREATE
-// would otherwise surface only as silently missing history/audit/click
-// data. A missing table is a loud log warning, never a refused start:
-// the verdict/click paths degrade gracefully without them.
+// verifyBRoundTables checks at startup (after migrate) that the tables
+// migrate() creates best-effort (execIgnore logs and continues) actually
+// exist and are readable: the three B-round tables plus ApiTokens. A
+// failed CREATE would otherwise surface only as silently missing
+// history/audit/click data, or API-token endpoints failing at runtime.
+// A missing table is a loud log warning, never a refused start: the
+// verdict/click paths degrade gracefully without them, and token
+// callers simply get errors while session login keeps working.
 func (d *DB) verifyBRoundTables(logf func(string, ...any)) {
 	if logf == nil {
 		logf = log.Printf
 	}
-	for _, table := range []string{"CheckHistory", "AuditLog", "ClickDaily"} {
+	for _, table := range []string{"CheckHistory", "AuditLog", "ClickDaily", "ApiTokens"} {
 		rows, err := d.sql.Query(`SELECT 1 FROM "` + table + `" LIMIT 1`)
 		if err != nil {
-			logf("⚠️ 警告：B 轮表 %s 缺失或不可用（%v）：相关功能将降级（检查历史/审计日志/每日点击不记录），服务继续启动，请检查数据库迁移", table, err)
+			logf("⚠️ 警告：表 %s 缺失或不可用（%v）：相关功能将降级（检查历史/审计日志/每日点击不记录、API Token 不可用），服务继续启动，请检查数据库迁移", table, err)
 			continue
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			logf("⚠️ 警告：B 轮表 %s 读取失败（%v）：相关功能将降级，服务继续启动，请检查数据库迁移", table, err)
+			logf("⚠️ 警告：表 %s 读取失败（%v）：相关功能将降级，服务继续启动，请检查数据库迁移", table, err)
 		}
 	}
 }

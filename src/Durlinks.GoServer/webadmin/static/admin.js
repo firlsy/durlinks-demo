@@ -206,6 +206,12 @@
       catEmptyDirty = false;
       reloadSoon('分类已更新');
     }
+    // The one-time API-token plaintext must not linger in the DOM
+    // after its modal closes (Esc / × / button all land here).
+    if (id === 'apiTokenModal') {
+      var plain = document.getElementById('apiTokenPlain');
+      if (plain) plain.textContent = '';
+    }
     if (id === 'askModal' && askHandler) {
       // Dismissed via × / 取消 — the confirm button clears the handler
       // first, so reaching here means the user declined.
@@ -8212,6 +8218,113 @@
   if (document.getElementById('themePanel') || document.getElementById('myThemeSel')) {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadThemes);
     else loadThemes();
+  }
+
+  // ---------- API Token （个人设置） ----------
+  // Native-client tokens: list/create/revoke in place (no page reload).
+  // The plaintext comes back only in the create response and is shown
+  // once in apiTokenModal; the list never carries it.
+  function apiTokenTime(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    return d.toLocaleString('zh-CN', { hour12: false });
+  }
+  window.loadApiTokens = function () {
+    var box = document.getElementById('apiTokenList');
+    if (!box) return;
+    api('/api/admin/api-tokens', 'GET').then(function (r) {
+      if (!r.ok) {
+        box.innerHTML = '<p class="hint">加载失败：' + esc(r.data.message || '') + '</p>';
+        return;
+      }
+      var items = (r.data && r.data.items) || [];
+      if (!items.length) {
+        box.innerHTML = '<p class="hint">还没有 Token，在下方创建一个。</p>';
+        return;
+      }
+      box.innerHTML = items.map(function (t) {
+        var scopeBadge = t.scope === 'write'
+          ? '<span class="badge ai">可写</span>'
+          : '<span class="badge manual">只读</span>';
+        var statusBadge = t.status === 'expired'
+          ? '<span class="badge muted">已过期</span>'
+          : '<span class="badge check-ok">有效</span>';
+        var meta = [];
+        if (t.ownerUsername) meta.push('所属 ' + esc(t.ownerUsername));
+        if (t.remark) meta.push(esc(t.remark));
+        meta.push(t.expiresAt ? '到期 ' + esc(apiTokenTime(t.expiresAt)) : '长期有效');
+        meta.push(t.lastUsedAt ? '最后使用 ' + esc(apiTokenTime(t.lastUsedAt)) : '从未使用');
+        meta.push('创建于 ' + esc(apiTokenTime(t.createdAt)));
+        return '<div class="api-token-row">' +
+          '<div class="api-token-main">' +
+          '<div class="api-token-name">' + esc(t.name) + ' ' + scopeBadge + ' ' + statusBadge + '</div>' +
+          '<div class="api-token-meta">' + meta.join(' · ') + '</div>' +
+          '</div>' +
+          '<button type="button" class="danger" onclick="revokeApiToken(' + t.id + ', this)" data-name="' + esc(t.name) + '">吊销</button>' +
+          '</div>';
+      }).join('');
+    }).catch(function () {
+      box.innerHTML = '<p class="hint">加载失败，请刷新重试。</p>';
+    });
+  };
+  window.apiTokenExpiryChange = function () {
+    var sel = document.getElementById('apiTokenExpiry');
+    var wrap = document.getElementById('apiTokenCustomWrap');
+    if (sel && wrap) wrap.style.display = sel.value === 'custom' ? '' : 'none';
+  };
+  window.createApiToken = function () {
+    var name = (document.getElementById('apiTokenName').value || '').trim();
+    var remark = (document.getElementById('apiTokenRemark').value || '').trim();
+    var scope = document.getElementById('apiTokenScope').value;
+    var expiry = document.getElementById('apiTokenExpiry').value;
+    if (!name) { show('apiTokenMsg', '名称不能为空'); return; }
+    var payload = { name: name, remark: remark, scope: scope };
+    if (expiry === 'custom') {
+      var v = document.getElementById('apiTokenCustomExpiry').value;
+      if (!v) { show('apiTokenMsg', '请选择到期时间'); return; }
+      var when = new Date(v);
+      if (isNaN(when.getTime()) || when.getTime() <= Date.now()) {
+        show('apiTokenMsg', '到期时间须为未来时间');
+        return;
+      }
+      payload.expiresAt = when.toISOString();
+    } else if (expiry) {
+      payload.expiresAt = new Date(Date.now() + Number(expiry) * 24 * 3600 * 1000).toISOString();
+    }
+    var btn = document.getElementById('apiTokenCreateBtn');
+    btn.disabled = true;
+    api('/api/admin/api-tokens', 'POST', payload).then(function (r) {
+      btn.disabled = false;
+      if (!r.ok) { show('apiTokenMsg', r.data.message || '创建失败'); return; }
+      document.getElementById('apiTokenName').value = '';
+      document.getElementById('apiTokenRemark').value = '';
+      document.getElementById('apiTokenMsg').style.display = 'none';
+      document.getElementById('apiTokenPlain').textContent = r.data.token || '';
+      document.getElementById('apiTokenModal').style.display = 'flex';
+      loadApiTokens();
+    }).catch(function () {
+      btn.disabled = false;
+      show('apiTokenMsg', '创建失败，请重试');
+    });
+  };
+  window.copyApiToken = function () {
+    var plain = document.getElementById('apiTokenPlain').textContent || '';
+    copyText(plain, function () { flash('已复制 Token'); });
+  };
+  window.revokeApiToken = function (id, btn) {
+    var name = (btn && btn.getAttribute('data-name')) || '';
+    ask('吊销 Token', '确定吊销「' + name + '」吗？吊销后使用它的客户端立即失去管理权限，此操作不可恢复。', 'delete', '', function () {
+      api('/api/admin/api-tokens/' + id, 'DELETE').then(function (r) {
+        if (!r.ok) { flash(r.data.message || '吊销失败', true); return; }
+        flash('Token 已吊销');
+        loadApiTokens();
+      }).catch(function () { flash('吊销失败，请重试', true); });
+    });
+  };
+  if (document.getElementById('apiTokenPanel')) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadApiTokens);
+    else loadApiTokens();
   }
 
   window.loadNotify = function () {

@@ -357,9 +357,13 @@ func (a *App) portGuard(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
+			// GET /api/me is the exact-path addition for the native
+			// client: it only introspects the caller's own token
+			// (api_tokens.go) and unlocks no public data.
 			isPublicAPI := strings.HasPrefix(path, "/api/links") ||
 				strings.HasPrefix(path, "/api/filters") ||
-				strings.HasPrefix(path, "/api/libraries")
+				strings.HasPrefix(path, "/api/libraries") ||
+				path == "/api/me"
 			if r.Method != http.MethodGet || !isPublicAPI {
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				w.WriteHeader(http.StatusForbidden)
@@ -392,6 +396,41 @@ func (a *App) authMiddleware(next http.Handler) http.Handler {
 		token := ""
 		if strings.HasPrefix(strings.ToLower(header), "bearer ") {
 			token = strings.TrimSpace(header[7:])
+		}
+		// API Token (native client, api_tokens.go): a dl_-prefixed Bearer
+		// credential acts as its owner account with a read/write scope.
+		// Header only — the cookie fallback below stays JWT-only, so a
+		// token planted in a cookie can never authenticate. Token
+		// management, credential self-service, and user-management
+		// writes refuse token callers; read-scope tokens may only
+		// GET/HEAD and may not export/download bulk data.
+		if strings.HasPrefix(token, apiTokenPrefix) {
+			tok, u, err := a.authenticateApiToken(token)
+			if err == errApiTokenInvalid {
+				writeErr(w, http.StatusUnauthorized, "API Token 无效或已过期")
+				return
+			}
+			if err != nil {
+				writeInternalErr(w, err)
+				return
+			}
+			if apiTokenForbiddenPath(path, r.Method) {
+				writeErr(w, http.StatusForbidden, "API Token 不能执行此操作，请使用登录会话")
+				return
+			}
+			if tok.Scope == apiTokenScopeRead {
+				if r.Method != http.MethodGet && r.Method != http.MethodHead {
+					writeErr(w, http.StatusForbidden, "只读 API Token 不能执行写操作")
+					return
+				}
+				if readTokenExportPath(path) {
+					writeErr(w, http.StatusForbidden, "只读 API Token 不能导出或下载数据")
+					return
+				}
+			}
+			ctx := context.WithValue(r.Context(), claimsKey, claimsForApiToken(tok, u))
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
 		}
 		// Download entry points (xlsx export, import template) are direct <a href> navigations
 		// and cannot carry an Authorization header. The cookie is used for read-only requests
@@ -518,6 +557,9 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/auth/mfa/login", a.handleMfaLogin)
 
 	if !admin {
+		// Token introspection for the native client (api_tokens.go):
+		// public port only; the admin port has /api/auth/me instead.
+		mux.HandleFunc("GET /api/me", a.handlePublicMe)
 		// Public submissions: POST; all other endpoints on the read-only port are GET.
 		mux.HandleFunc("POST /api/submit", a.handleSubmitLink)
 		// Click beacon for the hot list: counts a main-URL click, returns 204.
@@ -541,12 +583,22 @@ func (a *App) apiRoutes(admin bool) *http.ServeMux {
 	mux.HandleFunc("POST /api/auth/mfa/setup", a.handleMfaSetup)
 	mux.HandleFunc("POST /api/auth/mfa/verify", a.handleMfaVerify)
 	mux.HandleFunc("GET /api/auth/users", superAdminOnly(a.handleListUsers))
-	mux.HandleFunc("POST /api/auth/users", superAdminOnly(a.handleCreateUser))
-	mux.HandleFunc("DELETE /api/auth/users/{id}", superAdminOnly(a.handleDeleteUser))
-	mux.HandleFunc("POST /api/auth/users/{id}/reset-password", superAdminOnly(a.handleResetUserPassword))
-	mux.HandleFunc("POST /api/auth/users/{id}/role", superAdminOnly(a.handleChangeUserRole))
-	mux.HandleFunc("POST /api/auth/users/{id}/disabled", superAdminOnly(a.handleSetUserDisabled))
-	mux.HandleFunc("POST /api/auth/users/{id}/mfa-disable", superAdminOnly(a.handleDisableUserMfa))
+	// User-management writes refuse API-token callers (middleware +
+	// refuseApiTokenCaller): a leaked super-admin token must not be
+	// able to plant a new admin account as a back door.
+	mux.HandleFunc("POST /api/auth/users", superAdminOnly(refuseApiTokenCaller(a.handleCreateUser)))
+	mux.HandleFunc("DELETE /api/auth/users/{id}", superAdminOnly(refuseApiTokenCaller(a.handleDeleteUser)))
+	mux.HandleFunc("POST /api/auth/users/{id}/reset-password", superAdminOnly(refuseApiTokenCaller(a.handleResetUserPassword)))
+	mux.HandleFunc("POST /api/auth/users/{id}/role", superAdminOnly(refuseApiTokenCaller(a.handleChangeUserRole)))
+	mux.HandleFunc("POST /api/auth/users/{id}/disabled", superAdminOnly(refuseApiTokenCaller(a.handleSetUserDisabled)))
+	mux.HandleFunc("POST /api/auth/users/{id}/mfa-disable", superAdminOnly(refuseApiTokenCaller(a.handleDisableUserMfa)))
+
+	// API Tokens (native client): any signed-in admin manages their own;
+	// super admins see and may revoke everyone's. JWT session only —
+	// authMiddleware refuses API-token callers on these paths.
+	mux.HandleFunc("GET /api/admin/api-tokens", a.handleListApiTokens)
+	mux.HandleFunc("POST /api/admin/api-tokens", a.handleCreateApiToken)
+	mux.HandleFunc("DELETE /api/admin/api-tokens/{id}", a.handleDeleteApiToken)
 
 	// Dashboard
 	mux.HandleFunc("GET /api/admin/stats", a.handleStats)

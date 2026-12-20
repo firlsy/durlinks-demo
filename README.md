@@ -113,7 +113,7 @@ Once both ports are up, no additional runtime or static site directory is needed
 | `deploy/go/` | Build and local-start scripts |
 | `deploy/windows/` | Windows start/stop scripts |
 | `deploy/` | Dockerfile, Compose files, and systemd unit |
-| `docs/` | Database notes, deployment notes, and version history |
+| `docs/` | Database notes, deployment notes, version history, and the API reference (`docs/API.md`, in Chinese) |
 
 Stack: Go · `net/http` + `html/template` + `go:embed` · SQLite (modernc) / PostgreSQL (pgx) · JWT and password hashing.
 

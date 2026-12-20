@@ -162,6 +162,13 @@ type JWTClaims struct {
 	UniqueName   string `json:"unique_name"`
 	Role         string `json:"role"`
 	TokenVersion int    `json:"tv"`
+
+	// API-token callers reuse this claims shape (api_tokens.go); these
+	// markers are request-local only and never enter a JWT payload.
+	ViaApiToken   bool   `json:"-"`
+	ApiTokenID    int    `json:"-"`
+	ApiTokenName  string `json:"-"`
+	ApiTokenScope string `json:"-"`
 }
 
 type Auth struct {

@@ -577,6 +577,27 @@ func (d *DB) migrate() error {
 	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_Feedbacks_Status" ON "Feedbacks" ("Status", "Id")`)
 	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_Feedbacks_IP_CreatedAt" ON "Feedbacks" ("IP", "CreatedAt")`)
 
+	// ApiTokens: native-client API tokens (api_tokens.go). New table
+	// only, created here in migrate() with its indexes — never in
+	// schemaStatements. Only the SHA-256 hash of the plaintext token is
+	// stored; ExpiresAt NULL = never expires, LastUsedAt NULL = unused.
+	// No foreign key (the schema has none anywhere): authentication
+	// joins Users, so a deleted owner's tokens stop matching.
+	// Timestamps are isoTime TEXT on both engines, like Feedbacks.
+	d.execIgnore(`CREATE TABLE IF NOT EXISTS "ApiTokens" (
+		"Id" ` + idPK("PK_ApiTokens") + `,
+		"UserId" INTEGER NOT NULL,
+		"Name" TEXT NOT NULL,
+		"Remark" TEXT NOT NULL DEFAULT '',
+		"TokenHash" TEXT NOT NULL,
+		"Scope" TEXT NOT NULL,
+		"ExpiresAt" TEXT NULL,
+		"LastUsedAt" TEXT NULL,
+		"CreatedAt" TEXT NOT NULL
+	)`)
+	d.execIgnore(`CREATE UNIQUE INDEX IF NOT EXISTS "UX_ApiTokens_TokenHash" ON "ApiTokens" ("TokenHash")`)
+	d.execIgnore(`CREATE INDEX IF NOT EXISTS "IX_ApiTokens_UserId" ON "ApiTokens" ("UserId")`)
+
 	// Notification matrix （事件 × 渠道） + per-event templates for
 	// 链接监测/问题反馈 (the submission template stays in
 	// NotifyConfigs.Template). Cell defaults are 1 = the pre-matrix

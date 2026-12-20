@@ -113,7 +113,7 @@ Windows 发布包更省事：解压后**双击 `start.bat`**，服务启动约 1
 | `deploy/go/` | Go 构建与本地启动脚本 |
 | `deploy/windows/` | Windows 一键启动脚本（GBK/ANSI 编码，含端口守卫） |
 | `deploy/` | Go 版 Dockerfile / Compose / systemd 单元 |
-| `docs/` | 数据库配置、版本记录 |
+| `docs/` | 数据库配置、版本记录、API 接口文档（`docs/API.md`） |
 
 技术栈：Go · `net/http` + `html/template` + `go:embed` · SQLite（modernc）/ PostgreSQL（pgx）· JWT + 口令哈希。
 
