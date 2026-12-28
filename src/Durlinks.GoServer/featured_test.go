@@ -678,12 +678,12 @@ func TestFeaturedAdminViewRenders(t *testing.T) {
 		t.Fatalf("带 Q 的空页应用搜索空态文案：%s", searchEmpty)
 	}
 	// Pager line, Cats datalists for the shared edit dialog (review P1-2),
-	// and no checkbox column — the featured list has no bulk bar (P2-1).
+	// and a checkbox column for batch manual-ok marking.
 	if !strings.Contains(html, "共 1 条") {
 		t.Fatalf("管理端精选页应含分页总数")
 	}
-	if strings.Contains(html, "row-check") {
-		t.Fatalf("管理端精选页不应渲染复选框")
+	if !strings.Contains(html, "row-check") {
+		t.Fatalf("管理端精选页应渲染批量勾选框")
 	}
 	out.Reset()
 	cats := CategoryOptionsDto{Groups: []string{"未分类"}, Platforms: []string{"网页"}, Tags: []string{"工具"}, LinkTypes: []string{"普通网址"}}

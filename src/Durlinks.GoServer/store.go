@@ -349,7 +349,7 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 		l."ExtractCode", l."ExpireAt", l."Platform", l."Version", l."Remark", l."Summary",
 		l."CreatedAt", l."ImportSource", l."IsHidden", l."IsDeleted", l."LibraryId", lib."Name", lib."VisibleOnWeb",
 		l."CheckStatus", l."CheckHttp", l."CheckError", l."CheckLatency", l."CheckedAt", l."CheckSource",
-		l."CheckFailStreak", l."AutoHiddenAt", l."SubmissionState",
+		l."CheckFailStreak", l."AutoHiddenAt", l."SubmissionState", l."SubmissionId",
 		COALESCE(l."IconUrl", ''), l."IsStarred", l."StarredAt", l."StarredSort", l."ClickCount", l."LastClickedAt",
 		COALESCE(l."PendingTags", ''), COALESCE(l."MemoryPoint", ''), l."ManualOkAt", COALESCE(l."ManualOkBy", ''),
 		l."ContentChangedAt", COALESCE(l."ContentChangeReason", '')` + base +
@@ -380,6 +380,7 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 			checkedAt, autoHiddenAt            any
 			checkSource                        string
 			subState                           int
+			submissionID                       sql.NullInt64
 			isStarred                          any
 			starredAt                          any
 			starredSort                        int
@@ -396,7 +397,7 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 			&extract, &expire, &platform, &version, &remark, &summary,
 			&createdAt, &importSource, &isHidden, &isDeleted, &libraryID, &libraryName, &libVisible,
 			&checkStatus, &checkHTTP, &checkError, &checkLatency, &checkedAt, &checkSource,
-			&checkFailStreak, &autoHiddenAt, &subState, &it.IconURL, &isStarred, &starredAt, &starredSort,
+			&checkFailStreak, &autoHiddenAt, &subState, &submissionID, &it.IconURL, &isStarred, &starredAt, &starredSort,
 			&clickCount, &lastClickedAt, &pendingTagJSON, &memoryPoint, &manualOkAt, &manualOkBy, &contentChangedAt, &contentChangeReason); err != nil {
 			return nil, err
 		}
@@ -438,6 +439,11 @@ func (d *DB) queryLinkPage(q LinkQuery, public bool, total int) ([]LinkDto, erro
 		it.CheckStatus = checkStatus
 		it.CheckStatusLabel = checkStatusLabel(checkStatus)
 		if !public {
+			// SubmissionID is admin-only: it lets the pending row's
+			// 去审核 menu item jump into its batch's review dialog.
+			if submissionID.Valid {
+				it.SubmissionID = int(submissionID.Int64)
+			}
 			// CheckSource is admin-only, like the probe details below: the
 			// public list only ever shows "检测可用 / 已失效".
 			it.CheckSource = checkSource

@@ -7,27 +7,28 @@
        just the 更多 ▾ dropdown button, so 操作 is a narrow fixed column
        and the width it used to take goes to 链接/形式/分组/平台/发布库
        (形式 shows 普通网址 in full) plus the name column, the only
-       auto-width one. Variants: publish (WithSelect, no per-row AI item),
-       featured (WithCheck, AI + star-sort in the menu), categories (no
-       check column, AI kept). --ops-w on the table mirrors the 操作
-       width for the sticky edit column offset. */}}
-  {{ if .WithSelect }}
+       auto-width one. Variants (all multi-select since the manual-ok
+       batch buttons): publish (check+select, no per-row AI item),
+       featured (check+select, AI + star-sort in the menu), categories
+       (select only, no check column, AI kept). --ops-w on the table
+       mirrors the 操作 width for the sticky edit column offset. */}}
+  {{ if and .WithCheck .WithRowAI }}
+              <colgroup>
+                <col style="width:30px"><col><col style="width:210px"><col style="width:80px">
+                <col style="width:110px"><col style="width:100px"><col style="width:110px">
+                <col style="width:56px"><col style="width:64px"><col style="width:62px">
+                <col style="width:52px"><col style="width:54px"><col style="width:76px">
+              </colgroup>
+  {{ else if .WithCheck }}
               <colgroup>
                 <col style="width:30px"><col><col style="width:150px"><col style="width:76px">
                 <col style="width:96px"><col style="width:88px"><col style="width:88px">
                 <col style="width:50px"><col style="width:64px"><col style="width:52px">
                 <col style="width:52px"><col style="width:48px"><col style="width:76px">
               </colgroup>
-  {{ else if .WithCheck }}
-              <colgroup>
-                <col><col style="width:240px"><col style="width:80px">
-                <col style="width:110px"><col style="width:100px"><col style="width:110px">
-                <col style="width:56px"><col style="width:64px"><col style="width:62px">
-                <col style="width:52px"><col style="width:54px"><col style="width:76px">
-              </colgroup>
   {{ else }}
               <colgroup>
-                <col><col style="width:190px"><col style="width:76px">
+                <col style="width:30px"><col><col style="width:170px"><col style="width:76px">
                 <col style="width:96px"><col style="width:92px"><col style="width:92px">
                 <col style="width:54px"><col style="width:64px">
                 <col style="width:48px"><col style="width:50px"><col style="width:76px">
@@ -44,6 +45,7 @@
   {{ $withCheck := .WithCheck }}
   {{ $withSelect := .WithSelect }}
   {{ $withStarSort := .WithStarSort }}
+  {{ $withRowAI := .WithRowAI }}
   {{ range .Links }}
                 <tr data-link-id="{{ .ID }}"{{ if .AutoHiddenAt }} class="row-dead row-autohidden" title="连续 3 次检测失效，已自动隐藏；服务端检测有效即可恢复"{{ else if dead .CheckStatus }} class="row-dead" title="检测未通过：该链接可能已失效"{{ end }}>
                   {{ if $withSelect }}<td><input type="checkbox" class="row-check" value="{{ .ID }}"></td>{{ end }}
@@ -65,7 +67,7 @@
                   <td><span class="multi-cell" title="{{ ptr .Platform }}">{{ ptr .Platform }}</span></td>
                   <td><span class="multi-cell" title="{{ ptr .LibraryName }}">{{ ptr .LibraryName }}</span></td>
                   <td><span class="badge {{ if isAI .ImportSource }}ai{{ else if isSub .ImportSource }}sub{{ else }}manual{{ end }}">{{ if isAI .ImportSource }}AI{{ else if isSub .ImportSource }}投稿{{ else }}人工{{ end }}</span></td>
-                  <td>{{ if eq .SubmissionState 1 }}待审核{{ else if .AutoHiddenAt }}自动隐藏{{ else if .IsHidden }}已隐藏{{ else if not .LibraryID }}无发布库{{ else if not .LibraryVisible }}库不可见{{ else }}可见{{ end }}</td>
+                  <td class="link-state-cell">{{ if eq .SubmissionState 1 }}待审核{{ else if .AutoHiddenAt }}自动隐藏{{ else if .IsHidden }}已隐藏{{ else if not .LibraryID }}无发布库{{ else if not .LibraryVisible }}库不可见{{ else }}可见{{ end }}</td>
                   {{ if $withCheck }}<td class="publish-check-cell"><span class="badge {{ if .CheckStatus }}check-{{ .CheckStatus }}{{ else }}check-none{{ end }}" title="{{ .CheckError }}">{{ .CheckStatusLabel }}</span></td>{{ end }}
                   <td class="click-cell" title="累计 {{ .ClickCount }} · 近7天 {{ .Clicks7d }}（近 7 天自功能上线起统计）{{ if .LastClickedAt }} · 最近点击 {{ ptr .LastClickedAt }}{{ end }}">{{ .ClickCount }}<span class="clicks-7d">7天 {{ .Clicks7d }}</span></td>
                   <td class="row-actions col-edit">
@@ -78,11 +80,12 @@
                     <button type="button" class="ops-more" aria-haspopup="menu" aria-expanded="false" onclick="toggleOpsMenu(this)">更多 <span aria-hidden="true">▾</span></button>
                     <div class="ops-menu" role="menu" hidden>
                     {{ if $withCheck }}<button type="button" role="menuitem" onclick="runCheckOne({{ .ID }},this)" title="检测这条链接是否有效">检测</button>{{ end }}
-                    {{ if eq .SubmissionState 1 }}<button type="button" role="menuitem" disabled title="待审核的投稿不能更改隐藏状态，请先审核">待审核</button>{{ else }}<button type="button" role="menuitem" onclick="setHidden({{ .ID }},{{ if .IsHidden }}false{{ else }}true{{ end }})">{{ if .IsHidden }}显示{{ else }}隐藏{{ end }}</button>{{ end }}
+                    <button type="button" role="menuitem" class="manual-ok-btn" data-manual-ok="{{ if .ManualOkAt }}1{{ else }}0{{ end }}" onclick="toggleManualOkMenu({{ .ID }},this)" title="{{ if .ManualOkAt }}标记失效：取消人工标记，恢复以检测结果判定{{ else }}人工标记可用：检测误判时标记后检测结果不再改变状态{{ end }}">{{ if .ManualOkAt }}标记失效{{ else }}标记可用{{ end }}</button>
+                    {{ if eq .SubmissionState 1 }}<button type="button" role="menuitem" onclick="goReview({{ .SubmissionID }},{{ .ID }})" title="待审核的投稿不能更改隐藏状态；点击去前端管理审核这条投稿">去审核</button>{{ else }}<button type="button" role="menuitem" class="hide-btn" onclick="setHidden({{ .ID }},{{ if .IsHidden }}false{{ else }}true{{ end }})">{{ if .IsHidden }}显示{{ else }}隐藏{{ end }}</button>{{ end }}
                     <button type="button" role="menuitem" class="star-btn{{ if .IsStarred }} on{{ end }}" data-starred="{{ if .IsStarred }}1{{ else }}0{{ end }}" onclick="setStar({{ .ID }},this)" title="{{ if .IsStarred }}取消精选{{ else }}加入精选{{ end }}">{{ if .IsStarred }}★ 精选{{ else }}☆ 精选{{ end }}</button>
                     {{ if $withStarSort }}<button type="button" role="menuitem" onclick="moveStarred({{ .ID }},-1,this)" title="精选排序上移">↑ 上移</button><button type="button" role="menuitem" onclick="moveStarred({{ .ID }},1,this)" title="精选排序下移">↓ 下移</button>{{ end }}
                     {{ if .ContentChangedAt }}<button type="button" role="menuitem" onclick="confirmContentChange({{ .ID }},this)" title="确认内容变更无误，清除「内容已变」标记并以最新页面为新基线">确认无误</button>{{ end }}
-                    {{ if not $withSelect }}<button type="button" role="menuitem" onclick="enrichOne({{ .ID }})" title="AI 补料这条链接">AI 补料</button>{{ end }}
+                    {{ if $withRowAI }}<button type="button" role="menuitem" onclick="enrichOne({{ .ID }})" title="AI 补料这条链接">AI 补料</button>{{ end }}
                     <button type="button" role="menuitem" class="danger" onclick="delOne({{ .ID }})" title="删除这条链接">删除</button>
                     </div>
                     </div>
@@ -404,6 +407,8 @@
                 <button onclick="batchHidden(false)">显示</button>
                 <button onclick="batchStar(true)" title="把勾选链接批量加入精选（已精选的不重复计数、不改顺序）">★ 加入精选</button>
                 <button onclick="batchStar(false)" title="把勾选链接批量移出精选">☆ 取消精选</button>
+                <button onclick="batchManualOkMenu(true)" title="人工标记可用：把勾选链接批量标记为可用，标记后检测结果不再改变状态">标记可用</button>
+                <button onclick="batchManualOkMenu(false)" title="标记失效：取消勾选链接的人工标记，恢复以检测结果判定">标记失效</button>
                 <button class="danger" onclick="batchDel()">删除</button>
                 <button onclick="openDedupe()" title="清理当前库内 URL 重复的链接">去重</button>
                 {{ if .IsSuperAdmin }}<button onclick="exportLinks()" title="导出当前库链接（不含待审核投稿；数据包导出含待审核）。数据导出仅超级管理员可用">导出</button>{{ end }}
@@ -457,7 +462,7 @@
 
             <div class="table-scroll">
             <table class="grid links-grid publish-links-grid">
-              {{ $rows := rows .Links true true }}
+              {{ $rows := rows .Links true true false false }}
               {{ template "linksTableHead" $rows }}
               <tbody>
               {{ template "linkRows" $rows }}
@@ -506,13 +511,19 @@
               </button>
             </div>
             <button type="button" class="search-btn" title="搜索名称/链接" onclick="applySearch(document.getElementById('featuredSearchInput').value)">搜索</button>
+            <span class="bar-sep" aria-hidden="true"></span>
+            <span class="sel-count">已选 <b id="selCount">0</b></span>
+            <div class="bulk-group">
+              <button onclick="batchManualOkMenu(true)" title="人工标记可用：把勾选链接批量标记为可用，标记后检测结果不再改变状态">标记可用</button>
+              <button onclick="batchManualOkMenu(false)" title="标记失效：取消勾选链接的人工标记，恢复以检测结果判定">标记失效</button>
+            </div>
           </div>
           {{ if .Q }}<p class="hint" style="margin:0 0 10px">搜索过滤中，精选排序已禁用；清除搜索后可调整顺序。</p>{{ end }}
 
           {{ if .Links }}
           <div class="table-scroll">
           <table class="grid links-grid featured-links-grid">
-            {{ $rows := rows .Links true false (not .Q) }}
+            {{ $rows := rows .Links true true (not .Q) true }}
             {{ template "linksTableHead" $rows }}
             <tbody>
             {{ template "linkRows" $rows }}
@@ -979,13 +990,20 @@
             </div>
           </div>
           {{ if .CatTerm }}<p class="catlinks-sub">{{ .CatTitle }}：<b>{{ .CatTerm }}</b> · 已筛选</p>{{ end }}
+          <div class="toolbar catlinks-bulk-bar">
+            <span class="sel-count">已选 <b id="selCount">0</b></span>
+            <div class="bulk-group">
+              <button onclick="batchManualOkMenu(true)" title="人工标记可用：把勾选链接批量标记为可用，标记后检测结果不再改变状态">标记可用</button>
+              <button onclick="batchManualOkMenu(false)" title="标记失效：取消勾选链接的人工标记，恢复以检测结果判定">标记失效</button>
+            </div>
+          </div>
           <div class="table-scroll">
             <table class="grid links-grid">
-              {{ $rows := rows .CatLinks false false }}
+              {{ $rows := rows .CatLinks false true false true }}
               {{ template "linksTableHead" $rows }}
               <tbody>
               {{ template "linkRows" $rows }}
-              {{ if eq .CatLinkTotal 0 }}<tr><td colspan="11"><span class="hint">没有匹配的链接</span></td></tr>{{ end }}
+              {{ if eq .CatLinkTotal 0 }}<tr><td colspan="12"><span class="hint">没有匹配的链接</span></td></tr>{{ end }}
               </tbody>
             </table>
           </div>

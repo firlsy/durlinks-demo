@@ -17,8 +17,8 @@ func TestAdminPagesRenderLinkTables(t *testing.T) {
 		wantCheck bool
 	}{
 		{"publish", adminData{View: "publish", Links: []LinkDto{link}}, 13, true},
-		{"categories", adminData{View: "categories", CatLinks: []LinkDto{link}, CatTitle: "全部"}, 11, false},
-		{"featured", adminData{View: "featured", Links: []LinkDto{link}}, 12, true},
+		{"categories", adminData{View: "categories", CatLinks: []LinkDto{link}, CatTitle: "全部"}, 12, false},
+		{"featured", adminData{View: "featured", Links: []LinkDto{link}}, 13, true},
 	} {
 		var out bytes.Buffer
 		if err := adminTemplate.Execute(&out, tc.data); err != nil {

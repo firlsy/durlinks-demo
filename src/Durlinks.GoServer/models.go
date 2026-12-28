@@ -187,6 +187,11 @@ type LinkDto struct {
 	// list needs it to tell a pending submission apart from a manual hide —
 	// the two share IsHidden, but only a manual hide may be flipped.
 	SubmissionState int `json:"submissionState"`
+	// SubmissionID is the submission batch number, admin-only (the public
+	// query leaves it 0 and omitempty drops it): the publish/featured/
+	// categories 更多 menu uses it for the pending row's 去审核 jump
+	// straight into that batch's review dialog.
+	SubmissionID int `json:"submissionId,omitempty"`
 	// CheckFailStreak counts consecutive failed probes (admin-only, like
 	// the other probe details). It is what the admin list can show next
 	// to an auto-hidden row, and what a healthy probe resets.

@@ -35,9 +35,11 @@ func shortHash(name string) string {
 // linkRowsData drives the shared link table. The publish page shows the check column
 // (status badge + per-row 检测 button), the grouped page does not; everything else is the
 // same markup, so one define serves both and the two lists cannot drift apart.
-// WithSelect adds the checkbox column — only the publish page has the bulk
-// bar it feeds (featured-admin review P2-1); the featured and grouped lists
-// render no checkboxes.
+// WithSelect adds the checkbox column feeding each page's bulk bar
+// (publish/featured/categories all multi-select since the manual-ok
+// batch buttons landed on all three). WithRowAI keeps the per-row
+// AI 补料 menu item (featured/categories; publish dropped it for the
+// batch enrich bar).
 type linkRowsData struct {
 	Links      []LinkDto
 	WithCheck  bool
@@ -45,14 +47,12 @@ type linkRowsData struct {
 	// WithStarSort adds the featured manual-order up/down buttons
 	// (featured view only, F round).
 	WithStarSort bool
+	WithRowAI    bool
 }
 
-func linkRowsOf(links []LinkDto, withCheck bool, withSelect bool, withStarSort ...bool) linkRowsData {
-	d := linkRowsData{Links: links, WithCheck: withCheck, WithSelect: withSelect}
-	if len(withStarSort) > 0 {
-		d.WithStarSort = withStarSort[0]
-	}
-	return d
+func linkRowsOf(links []LinkDto, withCheck, withSelect, withStarSort, withRowAI bool) linkRowsData {
+	return linkRowsData{Links: links, WithCheck: withCheck, WithSelect: withSelect,
+		WithStarSort: withStarSort, WithRowAI: withRowAI}
 }
 
 var adminTemplate = template.Must(template.New("admin.html").Funcs(template.FuncMap{

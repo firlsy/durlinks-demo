@@ -670,7 +670,7 @@ func TestPublishLinkRowsHaveCheckAction(t *testing.T) {
 	err := adminTemplate.ExecuteTemplate(&out, "linkRows", linkRowsOf([]LinkDto{{
 		ID: 42, Title: "示例", URL: "https://example.com",
 		CheckStatus: checkUnreachable, CheckStatusLabel: "无法访问", CheckError: "域名解析失败",
-	}}, true, true))
+	}}, true, true, false, false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -690,7 +690,7 @@ func TestGroupedLinkRowsOmitCheckColumn(t *testing.T) {
 	err := adminTemplate.ExecuteTemplate(&out, "linkRows", linkRowsOf([]LinkDto{{
 		ID: 7, Title: "分组页", URL: "https://example.com",
 		CheckStatus: checkBroken, CheckStatusLabel: "失效",
-	}}, false, false))
+	}}, false, true, false, true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -716,17 +716,18 @@ func TestLinkTableColumnParity(t *testing.T) {
 		name       string
 		withCheck  bool
 		withSelect bool
+		withRowAI  bool
 		columns    int
 	}{
-		{"发布库", true, true, 13},
-		{"分组页", false, false, 11},
-		{"精选", true, false, 12},
+		{"发布库", true, true, false, 13},
+		{"分组页", false, true, true, 12},
+		{"精选", true, true, true, 13},
 	} {
 		var head, body bytes.Buffer
-		if err := adminTemplate.ExecuteTemplate(&head, "linksTableHead", linkRowsOf(row, tc.withCheck, tc.withSelect)); err != nil {
+		if err := adminTemplate.ExecuteTemplate(&head, "linksTableHead", linkRowsOf(row, tc.withCheck, tc.withSelect, false, tc.withRowAI)); err != nil {
 			t.Fatalf("%s 表头渲染失败：%v", tc.name, err)
 		}
-		if err := adminTemplate.ExecuteTemplate(&body, "linkRows", linkRowsOf(row, tc.withCheck, tc.withSelect)); err != nil {
+		if err := adminTemplate.ExecuteTemplate(&body, "linkRows", linkRowsOf(row, tc.withCheck, tc.withSelect, false, tc.withRowAI)); err != nil {
 			t.Fatalf("%s 行渲染失败：%v", tc.name, err)
 		}
 		// "<thead" 也以 "<th" 开头，所以分开数带属性与不带属性的单元格
@@ -744,10 +745,10 @@ func TestLinkTableColumnParity(t *testing.T) {
 		}
 		// 单行 AI 补料按钮只从发布管理移除；精选与分组页保留并并入操作列。
 		hasAI := strings.Contains(body.String(), "enrichOne(")
-		if tc.withSelect && hasAI {
+		if !tc.withRowAI && hasAI {
 			t.Fatalf("%s 不应再渲染单行 AI 按钮", tc.name)
 		}
-		if !tc.withSelect && !hasAI {
+		if tc.withRowAI && !hasAI {
 			t.Fatalf("%s 应保留单行 AI 按钮", tc.name)
 		}
 		// 操作列只剩「更多 ▾」下拉（2026-12-16）：其余动作都在菜单里，
@@ -769,7 +770,7 @@ func TestStarredRowNameMark(t *testing.T) {
 	err := adminTemplate.ExecuteTemplate(&out, "linkRows", linkRowsOf([]LinkDto{{
 		ID: 9, Title: "精选示例", URL: "https://example.com", IsStarred: true,
 		CheckStatusLabel: "未检测",
-	}}, true, true))
+	}}, true, true, false, false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -798,7 +799,7 @@ func TestCheckFailedDrivesDeadRow(t *testing.T) {
 		{ID: 1, Title: "坏链", URL: "https://dead.example.com", IconURL: "https://dead.example.com/favicon.ico",
 			CheckStatus: checkBroken, CheckStatusLabel: "失效"},
 		{ID: 2, Title: "好链", URL: "https://ok.example.com", CheckStatus: checkOK, CheckStatusLabel: "有效"},
-	}, true, true))
+	}, true, true, false, false))
 	if err != nil {
 		t.Fatal(err)
 	}

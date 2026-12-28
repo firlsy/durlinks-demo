@@ -658,6 +658,118 @@
     if (item && opsOpen.menu.contains(item)) closeOpsMenu(false);
   });
 
+  // Pending-submission rows (publish/featured/categories 更多 menu):
+  // jump to 前端管理 and auto-open that link's submission batch review
+  // dialog, highlighting the link itself (initSubmissions reads the
+  // batch/link params). A pending row without a batch number (legacy
+  // data) just lands on the review list.
+  window.goReview = function (batchId, linkId) {
+    var href = '/console?view=submissions';
+    if (batchId > 0) href += '&batch=' + batchId + (linkId > 0 ? '&link=' + linkId : '');
+    go(href);
+  };
+
+  // 更多 menu 标记可用/标记失效 + 工具栏批量 (publish/featured/
+  // categories): same manual-ok endpoints as the task-center check
+  // list, but rows are updated in place — menu label, 人工可用 badge,
+  // 检测 badge, dead-row styling and the 自动隐藏 state — instead of
+  // reloading the page.
+  function applyManualOkRow(tr, id, marked, d) {
+    d = d || {};
+    if (!tr) return;
+    var btn = tr.querySelector('.ops-menu .manual-ok-btn');
+    if (btn) {
+      btn.setAttribute('data-manual-ok', marked ? '1' : '0');
+      btn.textContent = marked ? '标记失效' : '标记可用';
+      btn.title = marked ? '标记失效：取消人工标记，恢复以检测结果判定'
+        : '人工标记可用：检测误判时标记后检测结果不再改变状态';
+    }
+    var nameCell = tr.querySelector('.cell-name');
+    var badge = nameCell ? nameCell.querySelector('.badge.manual-ok') : null;
+    if (marked && nameCell && !badge) {
+      badge = document.createElement('span');
+      badge.className = 'badge manual-ok';
+      badge.textContent = '人工可用';
+      var parts = [];
+      if (d.manualOkBy) parts.push('标记人 ' + d.manualOkBy);
+      if (d.manualOkAt) parts.push(fmtCheckTime(d.manualOkAt) || d.manualOkAt);
+      badge.title = '人工标记可用：检测结果不再改变状态' + (parts.length ? ' · ' + parts.join(' · ') : '');
+      var anchor = nameCell.querySelector('.badge.content-changed') || nameCell.querySelector('.cell-title');
+      if (anchor && anchor.nextSibling) nameCell.insertBefore(badge, anchor.nextSibling);
+      else nameCell.appendChild(badge);
+    } else if (!marked && badge) {
+      badge.remove();
+    }
+    var checkBadgeEl = tr.querySelector('.publish-check-cell .badge');
+    if (checkBadgeEl) {
+      var labels = { '': '未检测', ok: '有效', broken: '失效', blocked: '受限', warn: '异常', unreachable: '无法访问', timeout: '超时', unsupported: '不支持' };
+      var st = d.checkStatus != null ? d.checkStatus : (marked ? 'ok' : '');
+      checkBadgeEl.className = 'badge ' + (st ? 'check-' + st : 'check-none');
+      checkBadgeEl.textContent = labels[st] || st;
+      checkBadgeEl.title = '';
+    }
+    if (marked) {
+      tr.classList.remove('row-dead', 'row-autohidden');
+      tr.removeAttribute('title');
+      var stateCell = tr.querySelector('.link-state-cell');
+      if (stateCell && stateCell.textContent === '自动隐藏') {
+        stateCell.textContent = d.isHidden ? '已隐藏' : '可见';
+      }
+      var hideBtn = tr.querySelector('.ops-menu .hide-btn');
+      if (hideBtn) {
+        hideBtn.textContent = d.isHidden ? '显示' : '隐藏';
+        hideBtn.setAttribute('onclick', 'setHidden(' + id + ',' + (d.isHidden ? 'false' : 'true') + ')');
+      }
+    }
+  }
+  window.toggleManualOkMenu = function (id, btn) {
+    if (!btn || btn.disabled) return;
+    var on = btn.getAttribute('data-manual-ok') !== '1';
+    btn.disabled = true;
+    api('/api/admin/links/' + id + '/manual-ok', 'POST', { manualOk: on }).then(function (r) {
+      btn.disabled = false;
+      if (!r.ok) { flash(r.data.message || '操作失败', true); return; }
+      var d = r.data || {};
+      var marked = !!d.manualOk;
+      flash(marked ? '已标记为人工可用，检测结果不再改变其状态' : '已取消人工可用标记，恢复以检测结果为准');
+      applyManualOkRow(btn.closest ? btn.closest('tr') : null, id, marked, d);
+    }).catch(function () { btn.disabled = false; flash('操作失败，请重试', true); });
+  };
+  // Toolbar batch: reuses the task-center batch endpoint (cap 1000,
+  // over-limit confirms then sends the first 1000, same as there).
+  // Selected rows on this page flip in place; counts come from the
+  // server (affected/unchanged/skipped), like batchStar's flash.
+  var batchManualOkBusy = false;
+  window.batchManualOkMenu = function (on) {
+    if (batchManualOkBusy) return;
+    var ids = needSel(); if (!ids) return;
+    var submit = function (sendIds) {
+      batchManualOkBusy = true;
+      api('/api/admin/links/batch/manual-ok', 'POST', { ids: sendIds, manualOk: !!on }).then(function (r) {
+        batchManualOkBusy = false;
+        if (!r.ok) { flash(r.data.message || '操作失败', true); return; }
+        var d = r.data || {};
+        var affected = d.affected || 0, unchanged = d.unchanged || 0, skipped = d.skippedSiteHidden || 0;
+        var missing = sendIds.length - affected - unchanged - skipped;
+        sendIds.forEach(function (id) {
+          var tr = document.querySelector('tr[data-link-id="' + id + '"]');
+          if (tr) applyManualOkRow(tr, id, !!on, {});
+        });
+        flash('已批量' + (on ? '标记可用' : '标记失效') + '：生效 ' + affected + ' 条，未改动 ' +
+          unchanged + ' 条（已是' + (on ? '人工可用' : '未标记') + '），跳过 ' + skipped + ' 条（全站隐藏库）' +
+          (missing > 0 ? '，其余 ' + missing + ' 条不存在或已删除' : ''));
+      }).catch(function () { batchManualOkBusy = false; flash('操作失败，请重试', true); });
+    };
+    if (ids.length > 1000) {
+      ask(on ? '批量标记可用' : '批量标记失效',
+        '已选 ' + ids.length + ' 条，本轮最多' + (on ? '标记' : '标记失效') + '前 1000 条（按编号顺序），其余 ' +
+        (ids.length - 1000) + ' 条本次不处理，需再勾选跑下一轮。继续？',
+        'confirm', '', function () { submit(ids.slice(0, 1000)); });
+      return;
+    }
+    submit(ids);
+  };
+
   window.setHidden = function (id, hide) {
     api('/api/admin/links/' + id + '/hidden', 'PATCH', { hidden: hide }).then(function (r) {
       if (r.ok) { showUndo(r.data.undo); reloadSoon(hide ? '已隐藏' : '已显示'); } else flash(r.data.message || '操作失败', true);
@@ -6375,7 +6487,11 @@
     // v2: 操作 collapsed to the 更多 button (2026-12-16); widths saved
     // under v1 would resurrect the old wide 操作 column at the same
     // column count, so they are deliberately not read.
-    var STORE_KEY = 'durlinks_link_col_widths_v2';
+    // Per-view key: publish and featured are both 13 columns since the
+    // checkbox column landed on featured/categories, so a shared key
+    // would apply one page's widths to the other.
+    var STORE_KEY = 'durlinks_link_col_widths_v3_' +
+      (new URLSearchParams(location.search).get('view') || 'publish');
     var defaults = [], i;
     for (i = 0; i < heads.length; i++) defaults.push(Math.round(heads[i].getBoundingClientRect().width));
 
@@ -6881,7 +6997,7 @@
       '</div>';
   }
 
-  window.openBatch = function (id) {
+  window.openBatch = function (id, focusLinkId) {
     subCurrent = id;
     // A new batch starts with no recognition results: clear the stash and
     // the adopt checkbox (unchecked + disabled) so nothing stale can leak
@@ -6917,6 +7033,15 @@
             batchItemInnerHTML(it, i) + '</div>';
         }
         body.innerHTML = html;
+        // Arriving via a pending row's 去审核 jump: highlight that link
+        // inside the batch and scroll it into view.
+        if (focusLinkId > 0) {
+          var focusEl = body.querySelector('.batch-item[data-linkid="' + focusLinkId + '"]');
+          if (focusEl) {
+            focusEl.classList.add('review-focus');
+            focusEl.scrollIntoView({ block: 'center' });
+          }
+        }
         // Restore archived recognition previews (识别→关闭→重开仍在）:
         // pending + fresh archives go back into subRecogMap so 采用勾选
         // and 编辑预填 work exactly as right after recognition; stale
@@ -7811,6 +7936,18 @@
       });
     }
     loadBatches();
+    // 去审核 jump from a pending row elsewhere: auto-open its batch
+    // review dialog (highlighting the link), then drop the params so a
+    // refresh after closing does not reopen it.
+    var jump = new URLSearchParams(location.search);
+    var jumpBatch = Number(jump.get('batch')) || 0;
+    if (jumpBatch > 0) {
+      var jumpLink = Number(jump.get('link')) || 0;
+      jump.delete('batch');
+      jump.delete('link');
+      history.replaceState(null, '', location.pathname + '?' + jump.toString());
+      openBatch(jumpBatch, jumpLink);
+    }
   };
   if (document.getElementById('subBatchList')) {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initSubmissions);

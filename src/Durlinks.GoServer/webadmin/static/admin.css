@@ -1186,6 +1186,8 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; -webkit-
 #subBatchModal .modal-body { padding:12px 16px; max-height:74vh; }
 #subBatchModal .modal-foot { padding:10px 16px; }
 .batch-item { border:1px solid #eef2f7; border-radius:10px; padding:10px 12px; margin-bottom:8px; background:#fff; }
+/* The link a 去审核 jump landed on, inside its batch review dialog. */
+.batch-item.review-focus { border-color:var(--brand, #0e7c86); box-shadow:0 0 0 2px var(--brand-line, #bfe3d4); }
 .batch-item-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:8px; }
 .batch-item-head b { font-size:13px; color:#1f2937; overflow-wrap:anywhere; }
 /* Per-item review buttons (item 4): small, right-aligned next to the state badge. */

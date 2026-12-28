@@ -1213,8 +1213,12 @@ h1, h2, h3 { letter-spacing: -.01em; }
 .console .grid .multi-cell { max-width: none; }
 .console .links-grid { --ops-w: 76px; }
 .console .links-column .publish-links-grid { min-width: 1020px; }
-.console .links-column .featured-links-grid { min-width: 1180px; }
-.console .catlinks-column .links-grid { min-width: 980px; }
+.console .links-column .featured-links-grid { min-width: 1210px; }
+.console .catlinks-column .links-grid { min-width: 1010px; }
+/* Bulk manual-ok group on featured/categories (publish has its own
+   top-bar styling in admin.css): same pill group look. */
+.console .bulk-group { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; flex-wrap: nowrap; padding: 3px 6px; background: var(--surface-2, #f8fafc); border: 1px solid var(--line, #eef0f3); border-radius: 7px; }
+.console .catlinks-bulk-bar { align-items: center; gap: 8px; margin-bottom: 8px; }
 .console .grid .star-mark {
   color: #c2570b; font-size: 12px; margin-right: 4px;
 }
