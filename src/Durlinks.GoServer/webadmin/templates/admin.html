@@ -81,7 +81,7 @@
                     <div class="ops-menu" role="menu" hidden>
                     {{ if $withCheck }}<button type="button" role="menuitem" onclick="runCheckOne({{ .ID }},this)" title="检测这条链接是否有效">检测</button>{{ end }}
                     <button type="button" role="menuitem" class="manual-ok-btn" data-manual-ok="{{ if .ManualOkAt }}1{{ else }}0{{ end }}" onclick="toggleManualOkMenu({{ .ID }},this)" title="{{ if .ManualOkAt }}标记失效：取消人工标记，恢复以检测结果判定{{ else }}人工标记可用：检测误判时标记后检测结果不再改变状态{{ end }}">{{ if .ManualOkAt }}标记失效{{ else }}标记可用{{ end }}</button>
-                    {{ if eq .SubmissionState 1 }}<button type="button" role="menuitem" onclick="goReview({{ .SubmissionID }},{{ .ID }})" title="待审核的投稿不能更改隐藏状态；点击去前端管理审核这条投稿">去审核</button>{{ else }}<button type="button" role="menuitem" class="hide-btn" onclick="setHidden({{ .ID }},{{ if .IsHidden }}false{{ else }}true{{ end }})">{{ if .IsHidden }}显示{{ else }}隐藏{{ end }}</button>{{ end }}
+                    {{ if eq .SubmissionState 1 }}<button type="button" role="menuitem" onclick="goReview({{ .SubmissionID }},{{ .ID }})" title="待审核的投稿不能更改隐藏状态；点击在当前页弹窗审核这条投稿">去审核</button>{{ else }}<button type="button" role="menuitem" class="hide-btn" onclick="setHidden({{ .ID }},{{ if .IsHidden }}false{{ else }}true{{ end }})">{{ if .IsHidden }}显示{{ else }}隐藏{{ end }}</button>{{ end }}
                     <button type="button" role="menuitem" class="star-btn{{ if .IsStarred }} on{{ end }}" data-starred="{{ if .IsStarred }}1{{ else }}0{{ end }}" onclick="setStar({{ .ID }},this)" title="{{ if .IsStarred }}取消精选{{ else }}加入精选{{ end }}">{{ if .IsStarred }}★ 精选{{ else }}☆ 精选{{ end }}</button>
                     {{ if $withStarSort }}<button type="button" role="menuitem" onclick="moveStarred({{ .ID }},-1,this)" title="精选排序上移">↑ 上移</button><button type="button" role="menuitem" onclick="moveStarred({{ .ID }},1,this)" title="精选排序下移">↓ 下移</button>{{ end }}
                     {{ if .ContentChangedAt }}<button type="button" role="menuitem" onclick="confirmContentChange({{ .ID }},this)" title="确认内容变更无误，清除「内容已变」标记并以最新页面为新基线">确认无误</button>{{ end }}
@@ -831,22 +831,6 @@
           </div>
           <div id="fbList" class="fb-list"><div class="sub-empty">正在加载问题反馈…</div></div>
           <div id="fbPager" class="pager" style="display:none"></div>
-        </div>
-      </div>
-
-      <div class="modal-mask" id="subBatchModal" style="display:none">
-        <div class="modal wide" onclick="event.stopPropagation()">
-          <div class="modal-head">
-            <span id="subBatchTitle">投稿明细</span>
-            <button class="modal-x" onclick="closeModal('subBatchModal')">×</button>
-          </div>
-          <div class="modal-body" id="subBatchBody"></div>
-          <div class="modal-foot">
-            <label class="sub-ai-adopt" id="subAdoptAiLabel" style="display:none" title="先点 AI 识别，识别出结果后可勾选"><input type="checkbox" id="subAdoptAi" disabled> 采用 AI 识别结果</label>
-            <button onclick="closeModal('subBatchModal')">关闭</button>
-            <button class="danger-solid" id="subBatchReject" onclick="decideBatch(0)">整批拒绝</button>
-            <button class="primary" id="subBatchApprove" onclick="decideBatch(1)">整批通过</button>
-          </div>
         </div>
       </div>
 
@@ -1640,6 +1624,25 @@
       </div>
     </div>
 
+    <!-- ========== Submission batch review modal (global: 前端管理 list and the
+         去审核 entry in publish/featured/categories 更多 menus open it in place;
+         linkModal below stacks above it for the per-item editor) ========== -->
+    <div class="modal-mask" id="subBatchModal" style="display:none">
+      <div class="modal wide" onclick="event.stopPropagation()">
+        <div class="modal-head">
+          <span id="subBatchTitle">投稿明细</span>
+          <button class="modal-x" onclick="closeModal('subBatchModal')">×</button>
+        </div>
+        <div class="modal-body" id="subBatchBody"></div>
+        <div class="modal-foot">
+          <label class="sub-ai-adopt" id="subAdoptAiLabel" style="display:none" title="先点 AI 识别，识别出结果后可勾选"><input type="checkbox" id="subAdoptAi" disabled> 采用 AI 识别结果</label>
+          <button onclick="closeModal('subBatchModal')">关闭</button>
+          <button class="danger-solid" id="subBatchReject" onclick="decideBatch(0)">整批拒绝</button>
+          <button class="primary" id="subBatchApprove" onclick="decideBatch(1)">整批通过</button>
+        </div>
+      </div>
+    </div>
+
     <!-- ========== Link new/edit modal (new = wide batch-draft layout, edit = single form, same as the .NET version) ========== -->
     <div class="modal-mask" id="linkModal" style="display:none">
       <div class="modal" id="linkModalBox" onclick="event.stopPropagation()">
@@ -1664,7 +1667,7 @@
               <div><label>分组（可多选）</label>
                 <div class="multi" id="msGroup">
                   <div class="multi-chips" id="msGroupChips"></div>
-                  <input class="multi-input" id="msGroupInput" placeholder="点击选择，或输入后回车" autocomplete="off" spellcheck="false">
+                  <input class="multi-input" id="msGroupInput" placeholder="点击选择，或输入后回车 / # 分隔，可粘贴多行" autocomplete="off" spellcheck="false">
                   <div class="multi-menu" id="msGroupMenu"></div>
                 </div>
                 <input type="hidden" id="lfGroup">
@@ -1682,7 +1685,7 @@
               <div><label>平台（可多选）</label>
                 <div class="multi" id="msPlatform">
                   <div class="multi-chips" id="msPlatformChips"></div>
-                  <input class="multi-input" id="msPlatformInput" placeholder="点击选择，或输入后回车" autocomplete="off" spellcheck="false">
+                  <input class="multi-input" id="msPlatformInput" placeholder="点击选择，或输入后回车 / # 分隔，可粘贴多行" autocomplete="off" spellcheck="false">
                   <div class="multi-menu" id="msPlatformMenu"></div>
                 </div>
                 <input type="hidden" id="lfPlatform">
@@ -1691,10 +1694,10 @@
             </div>
             <label>附属链接（多个用换行或逗号分隔，对应导入模板第 10 列）</label>
             <textarea id="lfSubLinks" rows="2" placeholder="https://…&#10;https://…"></textarea>
-            <label>标签（可多选，点选已有标签或输入新标签）</label>
+            <label>标签（可多选，点选已有标签或输入新标签；可粘贴多行，或用 # 分隔）</label>
             <div class="multi" id="msTags">
               <div class="multi-chips" id="msTagsChips"></div>
-              <input class="multi-input" id="msTagsInput" placeholder="点击选择，或输入后回车" autocomplete="off" spellcheck="false">
+              <input class="multi-input" id="msTagsInput" placeholder="点击选择，或输入后回车 / # 分隔" autocomplete="off" spellcheck="false">
               <div class="multi-menu" id="msTagsMenu"></div>
             </div>
             <input type="hidden" id="lfTags">

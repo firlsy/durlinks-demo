@@ -6,8 +6,11 @@ import (
 	"testing"
 )
 
-// 待审核行的「更多」菜单是可点的「去审核」（带投稿批次号直达审核弹窗），
-// 非待审核行仍是隐藏/显示；批次号只进管理端 DTO，公开查询不带。
+// 待审核行的「更多」菜单是可点的「去审核」（带投稿批次号，在当前页
+// 弹窗审核，不跳前端管理），非待审核行仍是隐藏/显示；批次号只进
+// 管理端 DTO，公开查询不带。审核弹窗是全局渲染的：发布/精选/分组/
+// 前端管理四处都在，且排在 linkModal 之前（编辑弹窗叠在它上面，
+// ESC 先关编辑层）。
 func TestGoReviewMenuItem(t *testing.T) {
 	pending := LinkDto{ID: 11, Title: "待审", URL: "https://example.com/p", CheckStatusLabel: "未检测",
 		LinkType: "普通网址", SubmissionState: SubmissionPending, SubmissionID: 7}
@@ -38,6 +41,21 @@ func TestGoReviewMenuItem(t *testing.T) {
 	if !strings.Contains(html, `data-manual-ok="1" onclick="toggleManualOkMenu( 13 ,this)"`) ||
 		!strings.Contains(html, ">标记失效</button>") {
 		t.Fatal("已标记行缺少取消标记菜单项")
+	}
+	// 审核弹窗全局渲染（去审核原地弹窗）：四处视图各一份、只一份，
+	// 且在 linkModal 之前，编辑弹窗才能叠在它上面。
+	for _, view := range []string{"publish", "featured", "categories", "submissions"} {
+		var buf bytes.Buffer
+		if err := adminTemplate.Execute(&buf, adminData{View: view}); err != nil {
+			t.Fatalf("%s 视图渲染失败：%v", view, err)
+		}
+		h := buf.String()
+		if strings.Count(h, `id="subBatchModal"`) != 1 {
+			t.Fatalf("%s 视图应恰有一份投稿审核弹窗", view)
+		}
+		if strings.Index(h, `id="subBatchModal"`) > strings.Index(h, `id="linkModal"`) {
+			t.Fatalf("%s 视图审核弹窗应在 linkModal 之前（编辑层叠在上面）", view)
+		}
 	}
 }
 

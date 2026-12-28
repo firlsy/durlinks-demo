@@ -200,6 +200,9 @@
     // Leaving the link editor by any path (取消 / ×) ends a submission
     // review edit; a stale subEditId would hijack the next plain save.
     if (id === 'linkModal') subEditId = 0;
+    // Closing the review dialog by hand ends an in-place 去审核 session
+    // (finishInPlaceReview clears the flag itself before closing).
+    if (id === 'subBatchModal') subReviewInPlace = false;
     // Empty-scan cleanup stays in the modal so several kinds can be cleaned
     // in one session; closing it reloads once so the left list catches up.
     if (id === 'catManageModal' && catEmptyDirty) {
@@ -659,14 +662,18 @@
   });
 
   // Pending-submission rows (publish/featured/categories 更多 menu):
-  // jump to 前端管理 and auto-open that link's submission batch review
-  // dialog, highlighting the link itself (initSubmissions reads the
-  // batch/link params). A pending row without a batch number (legacy
-  // data) just lands on the review list.
+  // open that link's submission batch review dialog in place on the
+  // current page (the modal is rendered globally), highlighting the
+  // link itself — no jump to 前端管理. Deciding there closes the
+  // dialog and syncs the list behind it without a reload (see
+  // subReviewInPlace). A pending row without a batch number (legacy
+  // data) still lands on the review list.
   window.goReview = function (batchId, linkId) {
-    var href = '/console?view=submissions';
-    if (batchId > 0) href += '&batch=' + batchId + (linkId > 0 ? '&link=' + linkId : '');
-    go(href);
+    if (batchId > 0 && document.getElementById('subBatchModal')) {
+      openBatch(batchId, linkId, true);
+      return;
+    }
+    go('/console?view=submissions');
   };
 
   // 更多 menu 标记可用/标记失效 + 工具栏批量 (publish/featured/
@@ -1520,13 +1527,17 @@
     }
   }
 
-  // Refresh the publish page behind the dialog (sidebar cards/counts, link
+  // Refresh the list page behind the dialog (sidebar cards/counts, link
   // table, toolbar) without a page reload: fetch the same SSR page and swap
-  // only .publish-layout, so the open dialog's DOM is never touched and
-  // there is no white flash. Scroll positions are preserved and the few
-  // element-bound listeners inside the swapped region are rebound.
+  // only the list region (.publish-layout on publish/categories, the
+  // .links-column panel on featured), so the open dialog's DOM is never
+  // touched and there is no white flash. Scroll positions are preserved
+  // and the few element-bound listeners inside the swapped region are
+  // rebound. The sidebar 前端管理 badge is synced from the fetched page
+  // too (in-place review decisions change the pending count).
   function refreshPublishBackground(url) {
-    var cur = document.querySelector('.publish-layout');
+    var sel = document.querySelector('.publish-layout') ? '.publish-layout' : '.links-column';
+    var cur = document.querySelector(sel);
     if (!cur) return Promise.resolve(false);
     return fetch(url, {
       credentials: 'same-origin',
@@ -1535,16 +1546,26 @@
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.text();
     }).then(function (html) {
-      var next = new DOMParser().parseFromString(html, 'text/html').querySelector('.publish-layout');
+      var doc = new DOMParser().parseFromString(html, 'text/html');
+      var next = doc.querySelector(sel);
       if (!next) return false;
       var winY = window.scrollY;
       var scrolls = {};
-      ['.lib-list', '.table-wrap'].forEach(function (sel) {
-        var el = cur.querySelector(sel);
-        if (el) scrolls[sel] = [el.scrollTop, el.scrollLeft];
+      ['.lib-list', '.table-wrap', '.table-scroll'].forEach(function (s) {
+        var el = cur.querySelector(s);
+        if (el) scrolls[s] = [el.scrollTop, el.scrollLeft];
       });
       cur.replaceWith(document.importNode(next, true));
-      var fresh = document.querySelector('.publish-layout');
+      var fresh = document.querySelector(sel);
+      var navOld = document.getElementById('frontNavCount');
+      var navNew = doc.getElementById('frontNavCount');
+      if (navOld && navNew) {
+        navOld.textContent = navNew.textContent;
+        navOld.title = navNew.title;
+        navOld.style.display = navNew.style.display;
+      } else if (navOld && !navNew) {
+        navOld.style.display = 'none';
+      }
       Object.keys(scrolls).forEach(function (sel) {
         var el = fresh && fresh.querySelector(sel);
         if (el) { el.scrollTop = scrolls[sel][0]; el.scrollLeft = scrolls[sel][1]; }
@@ -1730,6 +1751,11 @@
   // Instantiated per element: the edit modal uses fixed ids, each new draft row gets its own set.
   // opts.max = 1 turns it into a single-value picker (link type): same menu, but a new
   // choice replaces the old one instead of appending.
+  // opts.hash (multi-value fields: tags/group/platform): pasted text splits on
+  // newlines and '#', and typing '#' commits the current entry like Enter. Only
+  // fresh input is split this way — set() and chip editing keep existing values
+  // verbatim, so a stored value containing '#' survives. opts.label names the
+  // field in the interior-space reminder.
   //
   // Every committed value is a real, clickable chip, never dead text:
   //   · click a chip       -> edit it in place (Enter/blur commits, Esc cancels, emptying it deletes it)
@@ -1742,6 +1768,8 @@
     if (!root || !hidden) return null;
     opts = opts || {};
     var max = Number(opts.max) > 0 ? Number(opts.max) : 0;
+    var hash = !!opts.hash;
+    var fieldLabel = opts.label || '标签';
     var input = root.querySelector('.multi-input');
     var menu = root.querySelector('.multi-menu');
     var chips = root.querySelector('.multi-chips');
@@ -1750,6 +1778,16 @@
     // symbol, otherwise the text is clipped to an unreadable two characters.
     var filledHint = root.getAttribute('data-hint') || (max === 1 ? '点击更换' : '继续添加…');
     var values = [];
+    // Multi-value fields: a value whose interior contains a space (e.g. "阿里 云CDT") is
+    // kept exactly as entered — never split on spaces or rewritten — but the chip
+    // is highlighted and named in a hint under the box so it is not missed.
+    var spaceHint = null;
+    if (hash) {
+      spaceHint = document.createElement('div');
+      spaceHint.className = 'multi-space-hint';
+      spaceHint.style.display = 'none';
+      root.appendChild(spaceHint);
+    }
     var editing = -1;   // index of the chip whose inline editor is open
     var armed = -1;     // index marked by one Backspace: the next press removes it
     var dupTimer = 0;
@@ -1763,6 +1801,16 @@
     }
     function splitList(s) {
       return String(s || '').split(/[,;，；\n\r]/).map(clean).filter(Boolean);
+    }
+    // Fresh typed/pasted input only: tags additionally split on '#'/'＃', so
+    // "开源 #工具#效率", "#开源 #工具", "#阿里云CDT#运维面板#Docker" (no spaces
+    // needed, '#' itself never lands in a name) and one-tag-per-line pastes all
+    // land as chips. A pasted "标签：" / "分组：" / "Tags:" label prefix is dropped.
+    function splitInput(s) {
+      if (!hash) return splitList(s);
+      return String(s || '')
+        .replace(/(^|[\n\r])\s*(?:标签|分组|平台|tags?|groups?|platforms?)\s*[:：]\s*/gi, '$1')
+        .split(/[,;，；\n\r#＃]/).map(clean).filter(Boolean);
     }
     function dedupe(list) {
       var out = [];
@@ -1797,7 +1845,8 @@
       chips.innerHTML = '';
       values.forEach(function (v, i) {
         var c = document.createElement('span');
-        c.className = 'multi-chip' + (i === editing ? ' editing' : '') + (i === armed ? ' armed' : '');
+        c.className = 'multi-chip' + (i === editing ? ' editing' : '') + (i === armed ? ' armed' : '') +
+          (hash && /\s/.test(v) ? ' has-space' : '');
         c.setAttribute('data-index', String(i));
         if (i === editing) {
           var box = document.createElement('input');
@@ -1826,7 +1875,7 @@
         }
         c.setAttribute('role', 'button');
         c.setAttribute('tabindex', '0');
-        c.title = '点击编辑，× 删除';
+        c.title = (hash && /\s/.test(v)) ? '该' + fieldLabel + '内部含空格（未做修改），点击编辑，× 删除' : '点击编辑，× 删除';
         var t = document.createElement('span'); t.textContent = v;
         var x = document.createElement('button');
         x.type = 'button'; x.className = 'multi-x'; x.textContent = '×';
@@ -1855,6 +1904,12 @@
         });
         chips.appendChild(c);
       });
+      if (spaceHint) {
+        var spaced = values.filter(function (v) { return /\s/.test(v); });
+        spaceHint.textContent = spaced.length
+          ? '提醒：' + fieldLabel + '「' + spaced.join('」、「') + '」内部含空格，未做修改，可点击该' + fieldLabel + '编辑。' : '';
+        spaceHint.style.display = spaced.length ? '' : 'none';
+      }
     }
 
     function commit(vals) {
@@ -1941,13 +1996,15 @@
     }
     function renderMenu() {
       var kw = (input.value || '').trim().toLowerCase();
+      if (hash) kw = kw.replace(/[#＃]/g, '').trim();
       var all = options();
       var matched = all.filter(function (v) { return !kw || v.toLowerCase().indexOf(kw) >= 0; });
       // Picked values stay listed (ticked): an existing entry can be clicked again to
       // un-pick it, instead of having to delete and retype the whole thing.
       var picked = matched.filter(function (v) { return values.indexOf(v) >= 0; });
       var fresh = matched.filter(function (v) { return values.indexOf(v) < 0; });
-      var typed = clean(input.value || '');
+      var typedParts = splitInput(input.value || '');
+      var typed = typedParts.join('、');
       menu.innerHTML = '';
       function row(v, on) {
         var d = document.createElement('div');
@@ -1987,13 +2044,17 @@
       menu.classList.add('open');
       placeMenu();
     }
-    function addTyped() {
-      var parts = splitList(input.value);
-      if (!parts.length) return;
+    function addParts(parts) {
       var next = values.slice();
-      parts.forEach(function (p) { if (next.indexOf(p) < 0) next.push(p); });
+      (parts || []).forEach(function (p) { if (p && next.indexOf(p) < 0) next.push(p); });
+      if (next.length !== values.length) commit(next);
+      else if (menu.classList.contains('open')) renderMenu();
+    }
+    function addTyped() {
+      var parts = splitInput(input.value);
+      if (!parts.length) return;
       input.value = '';
-      commit(next);
+      addParts(parts);
       input.focus();
     }
     // Clicking the box must always reopen the menu. focus() alone is not enough:
@@ -2006,13 +2067,42 @@
       if (!menu.classList.contains('open')) renderMenu();
     });
     input.addEventListener('focus', renderMenu);
-    input.addEventListener('input', function () {
+    input.addEventListener('input', function (e) {
       if (armed >= 0) { armed = -1; renderChips(); }
+      // '#' that slipped past keydown (some IMEs / autofill): everything before the
+      // last separator is finished entries, the tail stays as the in-progress one.
+      if (hash && !isComposing(e) && /[#＃]/.test(input.value)) {
+        var segs = input.value.split(/[#＃]/);
+        input.value = segs.pop();
+        addParts(splitInput(segs.join('#')));
+      }
+      renderMenu();
+    });
+    // Pasting a tag list (one per line, or '#'-separated) lands as chips in one go,
+    // merged with whatever was already typed around the caret.
+    input.addEventListener('paste', function (e) {
+      if (!hash) return;
+      var text = '';
+      try { text = (e.clipboardData || window.clipboardData).getData('text'); } catch (err) {}
+      if (!text || !/[\n\r#＃]/.test(text)) return;   // plain single tag: normal paste
+      e.preventDefault();
+      var start = input.selectionStart == null ? input.value.length : input.selectionStart;
+      var end = input.selectionEnd == null ? start : input.selectionEnd;
+      var full = input.value.slice(0, start) + text + input.value.slice(end);
+      input.value = '';
+      addParts(splitInput(full));
+      input.focus();
       renderMenu();
     });
     input.addEventListener('keydown', function (e) {
       if (isComposing(e)) return;   // never eat the Enter that accepts an IME candidate
       if (e.key === 'Enter') { e.preventDefault(); addTyped(); }
+      else if (hash && (e.key === '#' || e.key === '＃')) {
+        // '#' confirms the current tag and starts the next; a leading '#' (hashtag
+        // style) is just swallowed. Commas keep their old meaning (split on Enter).
+        e.preventDefault();
+        if (clean(input.value)) addTyped(); else input.value = '';
+      }
       else if (e.key === 'Escape') {
         if (armed >= 0) { armed = -1; renderChips(); }
         menu.classList.remove('open');
@@ -2066,9 +2156,9 @@
     // an unknown type was silently rewritten to 普通网址 on save. The picker keeps
     // the dropdown but allows typing a new form.
     type: createMulti(document.getElementById('msType'), 'cat-linktype-list', document.getElementById('lfLinkType'), { max: 1, onCommit: toggleNetdiskRow }),
-    group: createMulti(document.getElementById('msGroup'), 'cat-group-list', document.getElementById('lfGroup')),
-    platform: createMulti(document.getElementById('msPlatform'), 'cat-platform-list', document.getElementById('lfPlatform')),
-    tags: createMulti(document.getElementById('msTags'), 'cat-tag-list', document.getElementById('lfTags'))
+    group: createMulti(document.getElementById('msGroup'), 'cat-group-list', document.getElementById('lfGroup'), { hash: true, label: '分组' }),
+    platform: createMulti(document.getElementById('msPlatform'), 'cat-platform-list', document.getElementById('lfPlatform'), { hash: true, label: '平台' }),
+    tags: createMulti(document.getElementById('msTags'), 'cat-tag-list', document.getElementById('lfTags'), { hash: true, label: '标签' })
   };
 
   // Multi-selects in draft rows: each row's .multi[data-list] pairs with its in-row hidden input
@@ -2078,7 +2168,9 @@
       var m = list[i];
       var hidden = m.querySelector('input[type=hidden]');
       var max = Number(m.getAttribute('data-max') || 0);
-      var api = createMulti(m, m.getAttribute('data-list'), hidden, { max: max });
+      var labels = { 'cat-tag-list': '标签', 'cat-group-list': '分组', 'cat-platform-list': '平台' };
+      var api = createMulti(m, m.getAttribute('data-list'), hidden,
+        { max: max, hash: max !== 1, label: labels[m.getAttribute('data-list')] });
       if (api) api.set(hidden.value || '');
     }
   }
@@ -6682,6 +6774,20 @@
   // submission state; closeModal and the editor functions read it through
   // the same closure.
   var subEditId = 0;
+  // subReviewInPlace: the batch dialog was opened from a pending row's
+  // 去审核 entry on publish/featured/categories (not from the 前端管理
+  // list). A decision then closes the dialog and syncs the list behind
+  // it in place instead of reloading the batch list.
+  var subReviewInPlace = false;
+  // finishInPlaceReview closes the dialog after an in-place decision
+  // and refreshes the current list rows behind it (no reload/flash).
+  function finishInPlaceReview() {
+    subReviewInPlace = false;
+    closeModal('subBatchModal');
+    refreshPublishBackground(location.href).then(function (ok) {
+      if (!ok) flash('已处理，列表未能同步，请刷新页面查看', true);
+    });
+  }
   // lfManualOkInitial is the 人工可用 switch value as loaded into the
   // shared link editor (null = not loaded / new-link form). The save
   // payload carries manualOk only when the switch differs from it.
@@ -6997,8 +7103,9 @@
       '</div>';
   }
 
-  window.openBatch = function (id, focusLinkId) {
+  window.openBatch = function (id, focusLinkId, inPlace) {
     subCurrent = id;
+    subReviewInPlace = !!inPlace;
     // A new batch starts with no recognition results: clear the stash and
     // the adopt checkbox (unchecked + disabled) so nothing stale can leak
     // into this batch's approval.
@@ -7033,8 +7140,9 @@
             batchItemInnerHTML(it, i) + '</div>';
         }
         body.innerHTML = html;
-        // Arriving via a pending row's 去审核 jump: highlight that link
-        // inside the batch and scroll it into view.
+        // Opened via a pending row's 去审核 entry (in place, or the
+        // ?batch=&link= deep link): highlight that link inside the
+        // batch and scroll it into view.
         if (focusLinkId > 0) {
           var focusEl = body.querySelector('.batch-item[data-linkid="' + focusLinkId + '"]');
           if (focusEl) {
@@ -7395,6 +7503,7 @@
           var msg = approve ? '已通过 ' + (d.affected || 0) + ' 条' : '已拒绝 ' + (d.affected || 0) + ' 条';
           if (approve && d.adopted) msg += '，其中 ' + d.adopted + ' 条采用 AI 识别结果';
           flash(msg);
+          if (subReviewInPlace) { finishInPlaceReview(); return; }
           closeModal('subBatchModal');
           loadBatches();
         })
@@ -7480,6 +7589,10 @@
           updateAdoptBox();
           flash(d.adopted > 0 ? '已通过 1 条，采用 AI 识别结果' :
             approve ? '已通过 1 条' : '已拒绝 1 条');
+          // In-place 去审核： the entry is decided, close the dialog
+          // and sync the list row behind it. From 前端管理 the dialog
+          // stays open for the rest of the batch.
+          if (subReviewInPlace) { finishInPlaceReview(); return; }
           loadBatches();
           refreshSubBatchStatus();
         })
@@ -7704,6 +7817,9 @@
           refreshSubItemRow(linkId);
           // C4: the batch list preview shows the first entry's title.
           loadBatches();
+          // In-place 去审核： keep the review dialog open, but sync the
+          // edited row in the list behind it.
+          if (subReviewInPlace) refreshPublishBackground(location.href);
           flash('已保存，仍待审核');
           return;
         }
@@ -7714,10 +7830,13 @@
             // P2-2: approval already landed server-side; only close the
             // editor if it is still this entry's.
             if (stillCurrent()) closeModal('linkModal');
+            flash('已保存并通过导入');
+            // In-place 去审核： decided, close the review dialog too
+            // and sync the list behind it.
+            if (subReviewInPlace) { finishInPlaceReview(); return; }
             refreshSubItemRow(linkId);
             loadBatches();
             refreshSubBatchStatus();
-            flash('已保存并通过导入');
           })
           .catch(function (e) {
             // The edit is saved even when approval fails (e.g. another
