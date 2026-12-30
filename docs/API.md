@@ -392,7 +392,7 @@ Query：`channel`（同 4.1）。响应 `200 LibraryDto[]`：`{id, name, descrip
 
 **POST /api/admin/links/{id}/manual-ok** 单条人工可用标记。请求体 `{"manualOk": bool}` 必填。标记后固定 `checkStatus=ok, checkSource=manual`，此后探针结论只记历史不改判；仅自动隐藏行同时取消隐藏，手动隐藏不触碰；重复标记幂等保留原时间/操作人。取消标记回未检测；从未标记时 no-op。响应 `200 {id, manualOk, manualOkAt, manualOkBy, checkStatus, checkSource, isHidden, unchanged}`，不发 undo。
 
-**POST /api/admin/links/batch/manual-ok** 批量人工可用。`{"ids", "manualOk"}`，校验同批量精选（去重后 ≤1000）。响应 `200 {affected, unchanged, skippedSiteHidden, manualOk}`。
+**POST /api/admin/links/batch/manual-ok** 批量人工可用。`{"ids", "manualOk"}`，校验同批量精选（去重后 ≤1000）。响应 `200 {affected, unchanged, skippedSiteHidden, manualOk, rows}`，`rows` 为每个合格 id 的操作后状态 `{id, manualOk, checkStatus, isHidden}`（新标记另带 `manualOkBy`），跳过/不存在的 id 不在其中，前端据此就地翻转对应行。
 
 **POST /api/admin/links/{id}/content-confirm** 确认内容变更无误。无请求体。把最近观测提升为内容监测基线、清「内容已变」标记，幂等。id 无效 400，不存在/已删/隐藏库 404。响应 `200 {ok:true, changed: bool}`。
 

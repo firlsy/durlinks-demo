@@ -339,6 +339,20 @@ func TestManualOkBatchIdempotentAndSiteHiddenSkip(t *testing.T) {
 	if code != http.StatusOK || out["affected"] != float64(2) || out["unchanged"] != float64(0) || out["skippedSiteHidden"] != float64(1) {
 		t.Fatalf("批量标记 code=%d out=%v, want affected2/unchanged0/skipped1", code, out)
 	}
+	// rows carries the post-state of eligible ids only: the
+	// site-hidden skip and the missing id must not appear, or list
+	// pages would flip them in place until the next refresh.
+	rows, _ := out["rows"].([]any)
+	if len(rows) != 2 {
+		t.Fatalf("批量标记 rows=%v, want 2 条合格行", out["rows"])
+	}
+	for _, raw := range rows {
+		row, _ := raw.(map[string]any)
+		if row["id"] == float64(three) || row["id"] == float64(999999) ||
+			row["manualOk"] != true || row["checkStatus"] != checkOK || row["manualOkBy"] != "alice" {
+			t.Fatalf("批量标记 row=%v, want 合格行 ok/alice 且不含跳过/不存在", row)
+		}
+	}
 	first := readManualOkRow(t, a, one)
 	code, out = callBatchManualOk(t, a, body, "bob")
 	if code != http.StatusOK || out["affected"] != float64(0) || out["unchanged"] != float64(2) || out["skippedSiteHidden"] != float64(1) {
@@ -356,6 +370,19 @@ func TestManualOkBatchIdempotentAndSiteHiddenSkip(t *testing.T) {
 	}
 	if r := readManualOkRow(t, a, one); r.manualAt != nil || r.status != "" {
 		t.Fatalf("批量取消后应未检测： %+v", r)
+	}
+	// Clearing a never-marked row is unchanged and its row state
+	// keeps the probe verdict, so the page does not flash 未检测.
+	if _, err := a.db.sql.Exec(a.db.Rebind(`UPDATE "Links" SET "CheckStatus" = 'broken' WHERE "Id" = ?`), one); err != nil {
+		t.Fatal(err)
+	}
+	code, out = callBatchManualOk(t, a, fmt.Sprintf(`{"ids":[%d],"manualOk":false}`, one), "alice")
+	rows, _ = out["rows"].([]any)
+	if code != http.StatusOK || out["unchanged"] != float64(1) || len(rows) != 1 {
+		t.Fatalf("未标记批量取消 code=%d out=%v, want unchanged1/rows1", code, out)
+	}
+	if row, _ := rows[0].(map[string]any); row["manualOk"] != false || row["checkStatus"] != "broken" {
+		t.Fatalf("未标记批量取消 row=%v, want manualOk=false/checkStatus=broken", row)
 	}
 }
 

@@ -222,7 +222,12 @@ func (a *App) handleSetManualOk(w http.ResponseWriter, r *http.Request) {
 // does not refresh ManualOkAt/By). Eligibility matches the single
 // endpoint: undeleted and not in a site-hidden library (skipped and
 // counted); pending submissions may be marked. Deleted and
-// nonexistent ids are simply absent from every count.
+// nonexistent ids are simply absent from every count. The response
+// also carries rows: the post-state of every eligible id (affected
+// and unchanged alike), so list pages flip exactly those rows in
+// place — skipped/missing rows keep their real state instead of
+// flipping until the next refresh, and an unchanged clear keeps its
+// probe verdict instead of reading 未检测.
 func (a *App) handleBatchManualOk(w http.ResponseWriter, r *http.Request) {
 	var dto BatchManualOkDto
 	if err := decodeJSON(r, &dto, 8<<20); err != nil {
@@ -294,6 +299,8 @@ func (a *App) handleBatchManualOk(w http.ResponseWriter, r *http.Request) {
 	}
 	var writes []int
 	unchanged := 0
+	// Post-state per eligible id, emitted in request order below.
+	rowState := map[int]map[string]any{}
 	for _, id := range ids {
 		state, eligible := states[id]
 		if !eligible {
@@ -301,6 +308,10 @@ func (a *App) handleBatchManualOk(w http.ResponseWriter, r *http.Request) {
 		}
 		if (*dto.ManualOk && !state.needsMark()) || (!*dto.ManualOk && !state.needsClear()) {
 			unchanged++
+			rowState[id] = map[string]any{
+				"id": id, "manualOk": state.marked,
+				"checkStatus": state.status, "isHidden": state.hidden,
+			}
 			continue
 		}
 		writes = append(writes, id)
@@ -326,6 +337,18 @@ func (a *App) handleBatchManualOk(w http.ResponseWriter, r *http.Request) {
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
 			affected++
+			state := states[id]
+			if *dto.ManualOk {
+				rowState[id] = map[string]any{
+					"id": id, "manualOk": true, "manualOkBy": operator,
+					"checkStatus": checkOK, "isHidden": state.hidden && !state.autoHidden,
+				}
+			} else {
+				rowState[id] = map[string]any{
+					"id": id, "manualOk": false,
+					"checkStatus": "", "isHidden": state.hidden,
+				}
+			}
 		} else {
 			// Left the eligible scope between snapshot and write
 			// (deleted / library site-hidden concurrently).
@@ -344,9 +367,16 @@ func (a *App) handleBatchManualOk(w http.ResponseWriter, r *http.Request) {
 	}
 	a.auditLog(r, action, "link", "", auditDetailf("%s %d 条（已是该状态 %d 条，全站隐藏库跳过 %d 条）；%s",
 		verb, affected, unchanged, skippedSiteHidden, auditIDListDetail(ids)))
+	rows := make([]map[string]any, 0, len(rowState))
+	for _, id := range ids {
+		if row, ok := rowState[id]; ok {
+			rows = append(rows, row)
+		}
+	}
 	writeOK(w, map[string]any{
 		"affected": affected, "unchanged": unchanged,
 		"skippedSiteHidden": skippedSiteHidden, "manualOk": *dto.ManualOk,
+		"rows": rows,
 	})
 }
 

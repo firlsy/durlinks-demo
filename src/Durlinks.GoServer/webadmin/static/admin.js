@@ -744,8 +744,10 @@
   };
   // Toolbar batch: reuses the task-center batch endpoint (cap 1000,
   // over-limit confirms then sends the first 1000, same as there).
-  // Selected rows on this page flip in place; counts come from the
-  // server (affected/unchanged/skipped), like batchStar's flash.
+  // The server returns each eligible row's post-state; only those
+  // rows flip in place, so site-hidden-library skips and missing ids
+  // keep their real state. Counts come from the server
+  // (affected/unchanged/skipped), like batchStar's flash.
   var batchManualOkBusy = false;
   window.batchManualOkMenu = function (on) {
     if (batchManualOkBusy) return;
@@ -758,10 +760,17 @@
         var d = r.data || {};
         var affected = d.affected || 0, unchanged = d.unchanged || 0, skipped = d.skippedSiteHidden || 0;
         var missing = sendIds.length - affected - unchanged - skipped;
-        sendIds.forEach(function (id) {
-          var tr = document.querySelector('tr[data-link-id="' + id + '"]');
-          if (tr) applyManualOkRow(tr, id, !!on, {});
-        });
+        if (Array.isArray(d.rows)) {
+          d.rows.forEach(function (row) {
+            var tr = document.querySelector('tr[data-link-id="' + row.id + '"]');
+            if (tr) applyManualOkRow(tr, row.id, !!row.manualOk, row);
+          });
+        } else {
+          sendIds.forEach(function (id) {
+            var tr = document.querySelector('tr[data-link-id="' + id + '"]');
+            if (tr) applyManualOkRow(tr, id, !!on, {});
+          });
+        }
         flash('已批量' + (on ? '标记可用' : '标记失效') + '：生效 ' + affected + ' 条，未改动 ' +
           unchanged + ' 条（已是' + (on ? '人工可用' : '未标记') + '），跳过 ' + skipped + ' 条（全站隐藏库）' +
           (missing > 0 ? '，其余 ' + missing + ' 条不存在或已删除' : ''));
