@@ -53,7 +53,7 @@
 - 管理端口除白名单（`/api/auth/login`、`/api/auth/mfa/login`、`/api/auth/captcha`、`/api/auth/captcha/image`、`/api/auth/mfa/check`）外，`/api/*` 必须带凭证：`Authorization: Bearer <token>`（`bearer` 前缀大小写不敏感），凭证可以是登录 JWT，也可以是 API Token（见下条与 5.3）。
 - 仅 GET/HEAD 可用登录 Cookie `durlinks_token` 代替 Bearer（为下载直链设计）；**写操作必须用 Bearer**。Cookie 只认 JWT，API Token 塞进 Cookie 不受理。原生客户端应统一用 Bearer，不要依赖 Cookie。
 - JWT 为 HS256，有效期 **12 小时**，无刷新接口；过期只能重新登录（含验证码/MFA）。登出、改密、MFA 开关、角色变更、禁用都会使该账号**全部已发 JWT 立即失效**（TokenVersion 机制），无单设备会话概念。此条只针对 JWT，API Token 的失效规则见下条，两者不同。
-- **API Token**（原生客户端，见 5.3）：管理员在控制台「个人设置」创建，明文形如 `dl_...`，仅创建时显示一次，服务端只存 SHA-256 哈希。带 `Authorization: Bearer dl_...` 调管理接口，权限跟随所属账号角色（普通管理员 token 不能用超管接口）；创建时可选只读（`read`，仅 GET/HEAD，写操作 403，且不能导出/下载数据）或可写（`write`），有效期自选（含长期，最长 10 年），每账号最多 50 个。失效规则：token 过期/被吊销立即失效；**超管重置该账号密码、禁用该账号、或删除该账号时，其全部 API Token 被连带吊销**（禁用后再启用不复活）；本人改密、登出、MFA 开关、角色变更不影响 token（角色变更后权限按新角色）。Token 不能管理 Token、不能改密/操作 MFA/登出、不能做用户管理写操作（403），敏感操作（删库、备份恢复、数据包等）的密码二次确认保持不变。
+- **API Token**（原生客户端，见 5.3）：管理员在控制台「个人设置」创建，明文形如 `dl_...`，仅创建时显示一次，服务端只存 SHA-256 哈希。带 `Authorization: Bearer dl_...` 调管理接口，权限跟随所属账号角色（普通管理员 token 不能用超管接口）；创建时可选只读（`read`，仅 GET/HEAD，写操作 403，且不能导出/下载数据）或可写（`write`），有效期自选（含长期，最长 10 年），每账号最多 50 个。失效规则：token 过期/被吊销立即失效；**超管重置该账号密码、禁用该账号、或删除该账号时，其全部 API Token 被连带吊销**（禁用后再启用不复活）；本人改密、登出、MFA 开关、角色变更不影响 token（角色变更后权限按新角色）。Token 不能管理 Token、不能改密/操作 MFA/登出、不能做用户管理写操作、不能访问整库备份/恢复接口（`/api/admin/data/*` 全方法）、不能改通知配置或发测试通知（`PUT /api/admin/notify`、两个 notify test 接口），以上一律 403、只认登录会话；删库、数据包等敏感操作的密码二次确认保持不变。
 - 未登录/令牌无效/账号状态变化 → `401 {"message": "..."}`（文案分别为「未登录」「登录已过期，请重新登录」「登录状态已失效，请重新登录」）；普通管理员调用超级管理员接口 → `403 {"message":"需要超级管理员权限"}`。
 
 ### 2.2 响应与错误格式
@@ -126,7 +126,7 @@ GET {public}/api/links?channel=client&page=1&pageSize=50&libraryId=1&q=关键词
 
 ### 3.3 管理模式（填写 API Token 后）
 
-走管理端口，请求带 `Authorization: Bearer dl_...`（token 在管理控制台「个人设置 → API Token」创建，见 5.3）。只读 token 只能 GET，写操作返回 403，且导出/下载类 GET（备份下载、审计导出、OPML、补料 Excel）同样 403；权限跟随账号角色，客户端应按 `GET /api/me` 返回的 `capabilities` 隐藏无权入口。敏感操作（删库、备份恢复、数据包导入导出等）仍需输入账号密码二次确认，客户端需弹密码框。
+走管理端口，请求带 `Authorization: Bearer dl_...`（token 在管理控制台「个人设置 → API Token」创建，见 5.3）。只读 token 只能 GET，写操作返回 403，且导出/下载类 GET（审计导出、OPML、补料 Excel）同样 403；整库备份/恢复（`/api/admin/data/*`）、通知配置写入与测试通知对任何 token 一律 403，只认登录会话，客户端不要提供这些入口。权限跟随账号角色，客户端应按 `GET /api/me` 返回的 `capabilities` 隐藏无权入口。敏感操作（删库、数据包导入导出等）仍需输入账号密码二次确认，客户端需弹密码框。
 
 不用 token、直接账密登录也可以（JWT，12 小时），登录必须先取验证码（JSON 形式最适合客户端）：
 
@@ -143,7 +143,7 @@ POST {admin}/api/auth/login  {username, password, captchaId, captchaCode}
 - MFA 挑战 5 分钟有效、最多试 5 次；返回 `code:"challenge_dead"` 时回登录第一步重走。
 - 收到 401 即凭证失效（JWT 过期/改密/禁用，或 token 过期/被吊销/账号被禁用删除/被超管重置密码），清本地凭证并回前端模式或引导重新登录；403 为权限不足（普通管理员调用超级管理员功能，或只读 token 写操作），客户端应按 `role`/`capabilities` 隐藏相应入口。
 - 异步任务（识别任务、检测任务、Excel 大文件导入、补图标、批量补料）无推送，靠轮询状态接口；官方前端轮询间隔 1–2.5 秒，客户端建议不短于 1 秒、任务结束即停。
-- 下载类（模板、导出、备份、审计 CSV）是 GET，可用 Bearer 拉流；**只读 token 除空白导入模板外不能下载/导出**（403），需导出请用可写 token 或登录会话。数据包导出/导入是 POST 且需当前密码二次确认，UI 需密码输入框。
+- 下载类（模板、导出、审计 CSV）是 GET，可用 Bearer 拉流；**只读 token 除空白导入模板外不能下载/导出**（403），需导出请用可写 token 或登录会话；整库备份下载对任何 token 都 403，只认登录会话。数据包导出/导入是 POST 且需当前密码二次确认，UI 需密码输入框。
 - 写操作普遍**不幂等**（重复提交可能重复创建/重复计数），无幂等键机制；网络超时后不要盲目重试写请求，先查询确认结果。
 
 ### 3.4 示例
@@ -329,9 +329,9 @@ Query：`channel`（同 4.1）。响应 `200 LibraryDto[]`：`{id, name, descrip
 
 ### 5.3 API Token（原生客户端）
 
-管理员在管理控制台「个人设置 → API Token」创建，填入原生客户端后客户端显示管理端功能（双模式见第 3 节）。明文形如 `dl_` + 43 位 base64url，**仅创建响应返回一次**，服务端只存 SHA-256 哈希，列表永不返回明文/哈希。权限跟随所属账号角色（每次请求回查，降权立即生效）；`scope=read` 只允许 GET/HEAD，写操作 403，且导出/下载类 GET（`GET /api/admin/data/backups/{name}` 备份下载、`GET /api/admin/audit-logs/export`、`GET /api/admin/export/opml`、`GET /api/admin/ai/enrich/export`）同样 403（空白导入模板 `GET /api/admin/import/template` 无数据，不在此列）；`scope=write` 可写（仍受超管门控与敏感操作密码二次确认）。有效期创建时自选，缺省长期、最长 10 年；每账号最多 50 个（已过期的也占用名额，吊销后释放）。过期/吊销后 401。
+管理员在管理控制台「个人设置 → API Token」创建，填入原生客户端后客户端显示管理端功能（双模式见第 3 节）。明文形如 `dl_` + 43 位 base64url，**仅创建响应返回一次**，服务端只存 SHA-256 哈希，列表永不返回明文/哈希。权限跟随所属账号角色（每次请求回查，降权立即生效）；`scope=read` 只允许 GET/HEAD，写操作 403，且导出/下载类 GET（`GET /api/admin/audit-logs/export`、`GET /api/admin/export/opml`、`GET /api/admin/ai/enrich/export`）同样 403（空白导入模板 `GET /api/admin/import/template` 无数据，不在此列）；`scope=write` 可写（仍受超管门控与敏感操作密码二次确认）。整库备份/恢复与通知配置写入/测试对两种 scope 一律 403，见下条禁区。有效期创建时自选，缺省长期、最长 10 年；每账号最多 50 个（已过期的也占用名额，吊销后释放）。过期/吊销后 401。
 
-失效与禁区（与 JWT 区分）：**超管重置所属账号密码、禁用该账号、删除该账号时，其全部 API Token 连带吊销**（禁用后再启用不复活，需重新创建）；本人改密、登出、MFA 开关不影响 token。Token 调用以下接口一律 403：token 管理三接口、改密、MFA setup/verify/disable、登出、**用户管理写接口**（`POST /api/auth/users` 及 `{id}` 下的删除/重置密码/改角色/禁用/关 MFA；`GET /api/auth/users` 列表可读，仍受超管门控）。
+失效与禁区（与 JWT 区分）：**超管重置所属账号密码、禁用该账号、删除该账号时，其全部 API Token 连带吊销**（禁用后再启用不复活，需重新创建）；本人改密、登出、MFA 开关不影响 token。Token 调用以下接口一律 403：token 管理三接口、改密、MFA setup/verify/disable、登出、**用户管理写接口**（`POST /api/auth/users` 及 `{id}` 下的删除/重置密码/改角色/禁用/关 MFA；`GET /api/auth/users` 列表可读，仍受超管门控）、**整库备份/恢复全部接口**（`/api/admin/data/*`，含备份列表与下载，不分 scope）、**通知配置写入与测试**（`PUT /api/admin/notify`、`POST /api/admin/notify/test`、`POST /api/admin/notify/digest/test`；`GET /api/admin/notify` 读配置可，仍受超管门控）。
 
 | 接口 | 端口/鉴权 | 说明 |
 |---|---|---|
@@ -658,7 +658,7 @@ Excel 解析规则（同步/异步共用）：取第一个名字含「导入」�
 
 `NotifyConfigDto` 字段：`dingEnabled, dingWebhook, dingSecret, mailEnabled, smtpHost, smtpPort, smtpUser, smtpPassword, mailFrom, mailTo, useTls, template, hasPassword, digestEnabled, digestCron, digestLastSentAt, digestLastDeliveredAt, digestNextRun, matrix{submissionDing, submissionMail, checkDing, checkMail, feedbackDing, feedbackMail}, checkTemplate, feedbackTemplate`。
 
-脱敏：`dingSecret`/`smtpPassword` 有值恒 `"********"`；`dingWebhook` 仅掩码 query 中的 access_token。`digestCron` 空回填默认 `"0 9 * * 1"`（周一 9 点）。`matrix` 默认六格全 true，渠道总开关关闭时矩阵再开也不发。
+脱敏：`dingSecret`/`smtpPassword` 有值恒 `"********"`；`dingWebhook` 仅掩码 query 中的 access_token。`digestCron` 空回填默认 `"0 9 * * 1"`（周一 9 点）。`matrix` 默认六格全 true，渠道总开关关闭时矩阵再开也不发。`PUT` 保存与两个 test 接口只认登录 JWT 会话，API Token 一律 403；`GET` 读配置 token 可用（仍受超管门控）。
 
 | 接口 | 说明 |
 |---|---|
@@ -669,7 +669,7 @@ Excel 解析规则（同步/异步共用）：取第一个名字含「导入」�
 
 ### 10.4 /api/admin/data — 数据备份（5 个）
 
-备份条目 `{name, size, createdAt, kind: "postgres"|"sqlite"}`。PostgreSQL 用 pg_dump（`.dump`），SQLite 用 VACUUM INTO（`.db`）。备份/恢复/删除互斥，忙时 `409`。
+备份条目 `{name, size, createdAt, kind: "postgres"|"sqlite"}`。PostgreSQL 用 pg_dump（`.dump`），SQLite 用 VACUUM INTO（`.db`）。备份/恢复/删除互斥，忙时 `409`。本节 5 个接口只认登录 JWT 会话，API Token（不分 scope）一律 403。
 
 | 接口 | 说明 |
 |---|---|

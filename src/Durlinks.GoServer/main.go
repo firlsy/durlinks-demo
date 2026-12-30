@@ -406,8 +406,9 @@ func (a *App) authMiddleware(next http.Handler) http.Handler {
 		// credential acts as its owner account with a read/write scope.
 		// Header only — the cookie fallback below stays JWT-only, so a
 		// token planted in a cookie can never authenticate. Token
-		// management, credential self-service, and user-management
-		// writes refuse token callers; read-scope tokens may only
+		// management, credential self-service, user-management
+		// writes, backup/restore, and notify config writes/tests
+		// refuse token callers; read-scope tokens may only
 		// GET/HEAD and may not export/download bulk data.
 		if strings.HasPrefix(token, apiTokenPrefix) {
 			tok, u, err := a.authenticateApiToken(token)

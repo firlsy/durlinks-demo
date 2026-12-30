@@ -449,7 +449,6 @@ func TestApiTokenReadCannotExportOrDownload(t *testing.T) {
 	writeTok, _ := createApiTokenViaAPI(t, a, rootJWT, `{"name":"su-rw","scope":"write"}`)
 
 	for _, path := range []string{
-		"/api/admin/data/backups/whatever.db",
 		"/api/admin/audit-logs/export",
 		"/api/admin/export/opml",
 		"/api/admin/ai/enrich/export",
@@ -457,18 +456,58 @@ func TestApiTokenReadCannotExportOrDownload(t *testing.T) {
 		if rec := apiTokenAdminReq(a, http.MethodGet, path, readTok, ""); rec.Code != http.StatusForbidden {
 			t.Fatalf("read token GET %s: got %d want 403 (%s)", path, rec.Code, rec.Body.String())
 		}
-		// Write token is not refused by this rule (original gates apply:
-		// a missing backup file is a 404, exports succeed).
+		// Write token is not refused by this rule (exports succeed).
 		if rec := apiTokenAdminReq(a, http.MethodGet, path, writeTok, ""); rec.Code == http.StatusForbidden {
 			t.Fatalf("write token GET %s refused by read-export rule: %s", path, rec.Body.String())
 		}
 	}
 	// Ordinary read surfaces stay open to the read token, including the
-	// backup list (no segment) and the blank import template.
-	for _, path := range []string{"/api/admin/stats", "/api/admin/data/backups", "/api/admin/import/template", "/api/auth/users"} {
+	// blank import template. (The backup list is not one of them: the
+	// whole /api/admin/data/ tree is session-only, see
+	// TestApiTokenCannotBackupRestoreOrNotify.)
+	for _, path := range []string{"/api/admin/stats", "/api/admin/import/template", "/api/auth/users"} {
 		if rec := apiTokenAdminReq(a, http.MethodGet, path, readTok, ""); rec.Code != http.StatusOK {
 			t.Fatalf("read token GET %s: got %d want 200 (%s)", path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+// Whole-database backup/restore and notify config writes/tests are
+// session-only: even a super-admin write token must be refused, while
+// the JWT session keeps working and read surfaces stay open.
+func TestApiTokenCannotBackupRestoreOrNotify(t *testing.T) {
+	a := authFixApp(t)
+	insertTestUser(t, a, "root2", RoleSuperAdmin)
+	rootJWT := jwtFor(t, a, "root2")
+	writeTok, _ := createApiTokenViaAPI(t, a, rootJWT, `{"name":"su-rw","scope":"write"}`)
+	readTok, _ := createApiTokenViaAPI(t, a, rootJWT, `{"name":"su-ro","scope":"read"}`)
+
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodGet, "/api/admin/data/backups", ""},
+		{http.MethodPost, "/api/admin/data/backup", ""},
+		{http.MethodGet, "/api/admin/data/backups/whatever.db", ""},
+		{http.MethodDelete, "/api/admin/data/backups/whatever.db", ""},
+		{http.MethodPost, "/api/admin/data/restore", `{"name":"whatever.db","confirm":"恢复"}`},
+		{http.MethodPut, "/api/admin/notify", `{}`},
+		{http.MethodPost, "/api/admin/notify/test", `{}`},
+		{http.MethodPost, "/api/admin/notify/digest/test", `{}`},
+	} {
+		for _, tok := range []string{writeTok, readTok} {
+			if rec := apiTokenAdminReq(a, tc.method, tc.path, tok, tc.body); rec.Code != http.StatusForbidden {
+				t.Fatalf("token %s %s: got %d want 403 (%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	// JWT session is unaffected: backup list and notify config read OK,
+	// and a notify save reaches the handler (not the token refusal).
+	if rec := apiTokenAdminReq(a, http.MethodGet, "/api/admin/data/backups", rootJWT, ""); rec.Code != http.StatusOK {
+		t.Fatalf("jwt GET backups: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := apiTokenAdminReq(a, http.MethodGet, "/api/admin/notify", writeTok, ""); rec.Code != http.StatusOK {
+		t.Fatalf("write token GET notify config: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := apiTokenAdminReq(a, http.MethodPut, "/api/admin/notify", rootJWT, `{}`); rec.Code == http.StatusForbidden {
+		t.Fatalf("jwt PUT notify refused: %s", rec.Body.String())
 	}
 }
 

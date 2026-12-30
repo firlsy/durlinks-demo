@@ -5,6 +5,7 @@ import (
 	"crypto/sha1"
 	"embed"
 	"encoding/hex"
+	"html"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -201,10 +202,21 @@ type webData struct {
 func (d webData) T(key string) string { return tr(d.Lang, key) }
 
 // Tf is T with fmt arguments, returned as HTML for the few lines
-// that embed markup (the result count's <b>). Arguments are
-// numbers or already-escaped values at every call site.
+// that embed markup (the result count's <b>). The message text is
+// trusted (it carries that markup), but arguments are not: string
+// arguments are HTML-escaped first, since call sites pass the raw
+// search keyword and the admin-set site name. Numeric arguments
+// pass through untouched.
 func (d webData) Tf(key string, args ...any) template.HTML {
-	return template.HTML(trf(d.Lang, key, args...))
+	escaped := make([]any, len(args))
+	for i, arg := range args {
+		if s, ok := arg.(string); ok {
+			escaped[i] = html.EscapeString(s)
+		} else {
+			escaped[i] = arg
+		}
+	}
+	return template.HTML(trf(d.Lang, key, escaped...))
 }
 
 // Link builds a URL with the current query conditions; ("libraryId", 0) removes that

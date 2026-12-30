@@ -233,15 +233,30 @@ func claimsForApiToken(tok *apiTokenRow, u *User) *JWTClaims {
 // apiTokenForbiddenPath reports whether an API-token caller must be refused
 // on this admin-port path+method: token management itself (no
 // self-replication), credential self-service (password / MFA / logout),
-// and user-management writes. The last one matters most for a leaked
-// super-admin write token: creating a fresh admin account (or resetting
-// another admin's password) would plant a back door that survives
-// revoking the token. Listing users (GET) stays available; the role
-// gate still applies. path is already lowercased by the middleware.
+// user-management writes, whole-database backup/restore, and notify
+// config writes/tests. The user-management refusal matters most for a
+// leaked super-admin write token: creating a fresh admin account (or
+// resetting another admin's password) would plant a back door that
+// survives revoking the token. Backup download hands out password
+// hashes, MFA secrets and token hashes, restore replaces the whole
+// database on a confirm string alone, and a notify-config write can
+// point SMTP at an attacker's host and exfiltrate the stored SMTP
+// password via a test send — all session-only, whatever the token
+// scope. Listing users (GET) and reading the notify config stay
+// available; the role gate still applies. path is already lowercased
+// by the middleware.
 func apiTokenForbiddenPath(path, method string) bool {
 	switch path {
 	case "/api/auth/logout", "/api/auth/password",
 		"/api/auth/mfa/setup", "/api/auth/mfa/verify", "/api/auth/mfa/disable":
+		return true
+	case "/api/admin/notify/test", "/api/admin/notify/digest/test":
+		return true
+	}
+	if path == "/api/admin/notify" && method == http.MethodPut {
+		return true
+	}
+	if path == "/api/admin/data" || strings.HasPrefix(path, "/api/admin/data/") {
 		return true
 	}
 	if path == "/api/admin/api-tokens" || strings.HasPrefix(path, "/api/admin/api-tokens/") {
@@ -256,12 +271,13 @@ func apiTokenForbiddenPath(path, method string) bool {
 
 // readTokenExportPath reports whether a GET/HEAD is an export/download
 // of bulk data, which read-scope tokens must not do even though the
-// method is read-only: the whole-database backup file (password hashes,
-// MFA secrets, token hashes), the audit-log CSV, the OPML export, and
-// the enrichment xlsx. These are all the data-bearing download GETs in
-// the route table; the import template GET is a blank form with no
-// data and stays allowed, as do ordinary list/detail GETs (including
-// the backup *list*). path is already lowercased by the middleware.
+// method is read-only: the audit-log CSV, the OPML export, and the
+// enrichment xlsx. (The whole-database backup tree is refused for
+// every token scope by apiTokenForbiddenPath, before this check; the
+// backup-download branch below is belt-and-braces.) The import
+// template GET is a blank form with no data and stays allowed, as do
+// ordinary list/detail GETs. path is already lowercased by the
+// middleware.
 func readTokenExportPath(path string) bool {
 	switch path {
 	case "/api/admin/audit-logs/export",
